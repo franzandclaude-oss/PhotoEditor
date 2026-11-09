@@ -42,17 +42,18 @@ Later: negative conversion, camera RAW, infrared dust layer, per-colour saturati
 
 ## Your computers
 - **Mac:** MacBook Pro with an M1 Pro chip and 32 GB memory. Plenty powerful.
-- **Windows PC:** you'll confirm the details from the PC.
+- **Windows PC:** ASUS VivoBook Flip 14 laptop with an AMD Ryzen 5 chip, 8 GB memory and built-in graphics.
+  It's fine for everyday use but much tighter than the Mac, so the app must be careful with memory when
+  opening big medium-format scans. We'll test speed on this laptop, not just the Mac.
 
 ## Still to do in the design session
-1. Your Windows PC details.
-2. Collecting a few of your real scans to test with.
+1. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
 
 ## Where we stopped (9 Nov 2026)
 **On your Windows PC:**
-1. Tell Claude the PC's details. It can find them for you.
+1. ~~Tell Claude the PC's details.~~ Done.
 2. Pick 6–10 untouched scans: clean colour, dusty colour, black & white with dust/hairs, a scratched one,
    one with Newton rings if you have it, and at least one 35mm and one medium format.
 3. Copy those scans to the Mac, into the `samples` folder in this project (USB stick or OneDrive is fine).

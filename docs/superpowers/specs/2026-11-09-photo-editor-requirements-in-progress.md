@@ -30,7 +30,7 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 | 17 | Healing method | Healing brush (user-picked source; texture from source + gradient-domain/Poisson tone matching), spot healing (auto source), patch-based content-aware fill (PatchMatch-style) for larger areas, plus a **film-grain matching** step. **No generative/AI fill** (must not invent detail). |
 | 18 | Healing quality bar | User's eye at 100% zoom is the final judge **plus** an automated regression harness: synthetic dust/hairs/scratches applied to clean regions of real scans, healed, and scored against the untouched original (incl. grain statistics), tracked over time. |
 | 19 | Build order | 1 Foundation (16-bit TIFF I/O, viewer, undo, sidecar, export, colour management, Mac+Win CI) → 2 Tone & colour (histogram, levels, curves, sat/vibrance) → 3 Healing I (healing + spot brush, grain matching, quality harness) → 4 Healing II (auto-dust + review overlay, hair tool, scratch tool) → 5 Newton rings → 6 Crop/rotate/straighten, sharpen, resize → 7 Polish (look, installers). Deferred: negative inversion, camera RAW, IR channel, HSL. |
-| 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC: TO CONFIRM** (age, CPU, RAM, GPU: dedicated or integrated). |
+| 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC:** ASUS VivoBook Flip 14 (TP420UA, 2-in-1 touchscreen laptop), AMD Ryzen 5 5500U (6 cores / 12 threads), **8 GB RAM** (2×4 GB DDR4-3200, ~7.4 GB usable), **integrated** AMD Radeon graphics (512 MB reserved, shares system RAM), 1920×1080 display, 256 GB NVMe SSD (~93 GB free), Windows 11 Home 64-bit build 26300. Recorded 2026-11-09. |
 
 ## Implied technical requirements
 - Full **16-bit pipeline** end to end (no silent 8-bit conversion); high-precision float processing internally.
@@ -38,14 +38,15 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 - **Shared cross-platform image engine** with a thin per-OS shell; one codebase for both platforms.
 - Colour management: respect embedded ICC profiles; export with correct profiles (sRGB for JPEG).
 - Windows builds produced automatically; Windows testing requires the user or their reviewer on a real PC.
+- **The Windows PC is the constrained target** (8 GB RAM shared with an integrated GPU). A medium-format 16-bit scan can be several hundred MB, and a 32-bit float working copy roughly 2-4× that, so the engine must be memory-aware: tiled processing, no full-image float copies per edit, compact undo (store parameters/heal-spot data, not pixel snapshots), and GPU textures sized to fit shared memory. Performance must be checked on this machine, not only the Mac.
+- Windows display is 1080p (vs. Retina on the Mac): the UI must scale cleanly across DPI.
 
 ## Still to decide
-1. Windows PC specs (user confirming from the PC).
-2. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
+1. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
 
 ## Next step (session ended 2026-11-09)
 On the Windows PC:
-1. Record the PC specs (CPU, RAM, GPU dedicated/integrated, Windows version) in decision #14.
+1. ~~Record the PC specs (CPU, RAM, GPU dedicated/integrated, Windows version) in decision #14.~~ Done 2026-11-09.
 2. Gather 6–10 unedited Epson Scan TIFFs: clean colour, dusty colour, B&W with dust/hairs, scratched, Newton rings (if any), at least one 35mm and one medium format.
    Sample scans are **not** committed (`samples/` is gitignored); get them onto the Mac in `samples/` (e.g. USB/cloud drive).
 3. Back on the Mac: inspect the samples (bit depth, dimensions, ICC profile, compression), then write the final design spec for approval, then the implementation plan.
