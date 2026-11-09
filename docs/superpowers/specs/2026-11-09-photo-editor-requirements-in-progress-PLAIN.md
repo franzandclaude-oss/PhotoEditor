@@ -46,8 +46,16 @@ Later: negative conversion, camera RAW, infrared dust layer, per-colour saturati
   It's fine for everyday use but much tighter than the Mac, so the app must be careful with memory when
   opening big medium-format scans. We'll test speed on this laptop, not just the Mac.
 
+## What your existing scans told us (9 Nov 2026)
+- You scan with **SilverFast**, not Epson's own software. That's good news: SilverFast can save the scanner's
+  **infrared dust layer**, which makes finding dust far more reliable on colour film. Your current scans don't
+  include it (it's a scan setting), so we need to decide whether the app should use it.
+- Your scans are **8-bit** colour TIFFs in the **Adobe RGB** colour space. The app will open these, and 16-bit ones too.
+- They're all **colour 35mm**. There's **no black & white or medium format** yet, so those still need scanning.
+
 ## Still to do in the design session
-1. Collecting a few of your real scans to test with.
+1. Decide whether to use SilverFast's infrared dust layer.
+2. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
 
