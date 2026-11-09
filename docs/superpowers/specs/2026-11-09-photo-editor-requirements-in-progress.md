@@ -1,0 +1,46 @@
+# PhotoEditor: Requirements (design session in progress)
+
+**Status:** Brainstorming, 14 questions in. Not yet an approved design. No code written.
+**Date:** 2026-11-09
+**Plain-English version:** `2026-11-09-photo-editor-requirements-in-progress-PLAIN.md`
+
+## Goal
+Standalone desktop photo editor for **Mac and Windows** that fully replaces the user's
+Photoshop subscription for editing film scans. Healing quality is the top priority.
+
+## Decisions so far
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | Input state | Scans arrive as **positives** (already inverted). Future: negative→positive conversion, so the architecture must allow it without rework. |
+| 2 | Film type | **Colour and B&W.** |
+| 3 | Formats | **35mm and medium format** (120/620/127). |
+| 4 | Capture | **Epson V600** flatbed for now. **Future: camera scanning**, so the input layer must not be TIFF-only (camera RAW/DNG later), and that pairs with the future negative-inversion work. |
+| 5 | Healing workflow | **Both** auto dust detection (with review overlay and per-fix undo) **and** a manual healing brush, chosen per photo. |
+| 6 | Infrared (ICE) | V600 has Digital ICE, but Epson Scan does not export the IR channel. **Primary dust detection must work from image data alone** (required for B&W anyway). Optional future: read the IR channel from VueScan/SilverFast 64-bit RGBI TIFFs. |
+| 7 | Workflow | **One photo at a time.** No batch/sync for now. |
+| 8 | Originals | **Non-destructive.** Original never modified; edits (including individual heal spots) stored in a sidecar and fully re-editable; export produces new files. |
+| 9 | Levels | Master + **per-channel R/G/B** levels + **black/white/grey eyedroppers**. |
+| 10 | Saturation | **Saturation + Vibrance** (skin-tone protecting). HSL deferred. |
+| 11 | Output | **16-bit TIFF** (print, archive) and **JPEG** (web/phone). |
+| 12 | Other tools | **Crop / rotate / straighten**, **sharpening**, **curves (full-featured, heavily used)**, **resize** for web/print. |
+| 13 | Damage types | **Dust**, **hairs/fibres**, **scratches** (long linear), **Newton rings**. User accepts that Newton rings can be reduced but not perfectly removed. |
+| 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC: TO CONFIRM** (age, CPU, RAM, GPU: dedicated or integrated). |
+
+## Implied technical requirements
+- Full **16-bit pipeline** end to end (no silent 8-bit conversion); high-precision float processing internally.
+- Must handle large files: a 16-bit medium-format V600 scan can reach several hundred MB uncompressed.
+- **Shared cross-platform image engine** with a thin per-OS shell; one codebase for both platforms.
+- Colour management: respect embedded ICC profiles; export with correct profiles (sRGB for JPEG).
+- Windows builds produced automatically; Windows testing requires the user or their reviewer on a real PC.
+
+## Still to decide
+1. Windows PC specs (user confirming from the PC).
+2. Technology approach: 2–3 options to present with a recommendation.
+3. App layout and look (visual companion likely useful here).
+4. Healing detail: quality bar and how grain matching is judged.
+5. Breaking the project into sub-projects and their build order.
+6. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
+
+## Next step
+User confirms the Windows PC specs, then the session continues from "Still to decide".
