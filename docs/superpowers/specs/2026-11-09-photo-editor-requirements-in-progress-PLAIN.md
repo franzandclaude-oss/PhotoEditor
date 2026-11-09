@@ -23,15 +23,19 @@ The most important part is making dust and scratches disappear invisibly.
 - The app draws its own screen using the graphics chip. That's fastest for big scans and it looks the same on Mac and Windows.
   It has its own style (like Lightroom) rather than the standard Mac look.
 
+## Look and healing (decided)
+- Starts with a standard layout: photo in the middle, adjustments on the right, tools along the bottom. We change the look once you can see it.
+- Healing works like Photoshop's proven tools (healing brush, spot healing, content-aware), **plus** a step that matches the film grain
+  so repairs don't look smooth. No AI that invents detail.
+- Quality is judged by **your eye at 100% zoom**, plus an **automatic test** that adds fake dust to clean scans, heals it, and checks the result.
+
 ## Your computers
 - **Mac:** MacBook Pro with an M1 Pro chip and 32 GB memory. Plenty powerful.
 - **Windows PC:** you'll confirm the details from the PC.
 
 ## Still to do in the design session
 1. Your Windows PC details.
-2. How the app looks and is laid out.
-3. Exactly how good the healing needs to be, and how we'll test it.
-4. Splitting the big project into stages and choosing the order.
-5. Collecting a few of your real scans to test with.
+2. Splitting the big project into stages and choosing the order.
+3. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.

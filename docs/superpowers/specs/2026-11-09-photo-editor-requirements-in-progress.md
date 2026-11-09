@@ -26,6 +26,9 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 | 12 | Other tools | **Crop / rotate / straighten**, **sharpening**, **curves (full-featured, heavily used)**, **resize** for web/print. |
 | 13 | Damage types | **Dust**, **hairs/fibres**, **scratches** (long linear), **Newton rings**. User accepts that Newton rings can be reduced but not perfectly removed. |
 | 15 | Technology | **Rust end to end.** Shared Rust image engine plus a Rust GPU-rendered UI (custom-drawn, e.g. egui/wgpu: Metal on Mac, DirectX/Vulkan on Windows). Rejected: Tauri (web UI; WebKit/WebView2 inconsistencies, IPC overhead for large images) and C++/Qt (memory-safety risk, harder to review). Accepted trade-off: custom, non-native look. |
+| 16 | Layout | Standard photo-editor layout to start: image centre (zoom/pan/before-after), adjustment panel right (histogram, levels, curves, saturation, sharpen…), toolbar bottom. Look to be refined after the first build. |
+| 17 | Healing method | Healing brush (user-picked source; texture from source + gradient-domain/Poisson tone matching), spot healing (auto source), patch-based content-aware fill (PatchMatch-style) for larger areas, plus a **film-grain matching** step. **No generative/AI fill** (must not invent detail). |
+| 18 | Healing quality bar | User's eye at 100% zoom is the final judge **plus** an automated regression harness: synthetic dust/hairs/scratches applied to clean regions of real scans, healed, and scored against the untouched original (incl. grain statistics), tracked over time. |
 | 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC: TO CONFIRM** (age, CPU, RAM, GPU: dedicated or integrated). |
 
 ## Implied technical requirements
@@ -37,10 +40,8 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 
 ## Still to decide
 1. Windows PC specs (user confirming from the PC).
-2. App layout and look (visual companion likely useful here).
-3. Healing detail: quality bar and how grain matching is judged.
-4. Breaking the project into sub-projects and their build order.
-5. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
+2. Breaking the project into sub-projects and their build order.
+3. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
 
 ## Next step
 User confirms the Windows PC specs, then the session continues from "Still to decide".
