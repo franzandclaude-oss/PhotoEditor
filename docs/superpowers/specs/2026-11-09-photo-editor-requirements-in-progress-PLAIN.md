@@ -29,13 +29,23 @@ The most important part is making dust and scratches disappear invisibly.
   so repairs don't look smooth. No AI that invents detail.
 - Quality is judged by **your eye at 100% zoom**, plus an **automatic test** that adds fake dust to clean scans, heals it, and checks the result.
 
+## Build order (decided)
+1. Basics: open, view, undo, save edits, export
+2. Levels, Curves, Saturation/Vibrance
+3. Healing brush with grain matching, plus the automatic quality test
+4. Automatic dust finding, hair and scratch tools
+5. Newton rings tool
+6. Crop, rotate, sharpen, resize
+7. Polish the look and make proper installers
+
+Later: negative conversion, camera RAW, infrared dust layer, per-colour saturation.
+
 ## Your computers
 - **Mac:** MacBook Pro with an M1 Pro chip and 32 GB memory. Plenty powerful.
 - **Windows PC:** you'll confirm the details from the PC.
 
 ## Still to do in the design session
 1. Your Windows PC details.
-2. Splitting the big project into stages and choosing the order.
-3. Collecting a few of your real scans to test with.
+2. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
