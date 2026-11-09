@@ -49,3 +49,12 @@ Later: negative conversion, camera RAW, infrared dust layer, per-colour saturati
 2. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
+
+## Where we stopped (9 Nov 2026)
+**On your Windows PC:**
+1. Tell Claude the PC's details. It can find them for you.
+2. Pick 6–10 untouched scans: clean colour, dusty colour, black & white with dust/hairs, a scratched one,
+   one with Newton rings if you have it, and at least one 35mm and one medium format.
+3. Copy those scans to the Mac, into the `samples` folder in this project (USB stick or OneDrive is fine).
+
+**Then on the Mac:** Claude checks the scans, writes the final design for you to approve, and building begins.

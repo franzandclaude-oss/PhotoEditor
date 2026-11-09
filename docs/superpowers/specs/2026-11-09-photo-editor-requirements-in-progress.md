@@ -43,5 +43,9 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 1. Windows PC specs (user confirming from the PC).
 2. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
 
-## Next step
-User confirms the Windows PC specs, then the session continues from "Still to decide".
+## Next step (session ended 2026-11-09)
+On the Windows PC:
+1. Record the PC specs (CPU, RAM, GPU dedicated/integrated, Windows version) in decision #14.
+2. Gather 6–10 unedited Epson Scan TIFFs: clean colour, dusty colour, B&W with dust/hairs, scratched, Newton rings (if any), at least one 35mm and one medium format.
+   Sample scans are **not** committed (`samples/` is gitignored); get them onto the Mac in `samples/` (e.g. USB/cloud drive).
+3. Back on the Mac: inspect the samples (bit depth, dimensions, ICC profile, compression), then write the final design spec for approval, then the implementation plan.
