@@ -1,6 +1,6 @@
 # PhotoEditor: Requirements (design session in progress)
 
-**Status:** Brainstorming, 14 questions in. Not yet an approved design. No code written.
+**Status:** Brainstorming, 14 questions answered; technology chosen. Not yet an approved design. No code written.
 **Date:** 2026-11-09
 **Plain-English version:** `2026-11-09-photo-editor-requirements-in-progress-PLAIN.md`
 
@@ -25,6 +25,7 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 | 11 | Output | **16-bit TIFF** (print, archive) and **JPEG** (web/phone). |
 | 12 | Other tools | **Crop / rotate / straighten**, **sharpening**, **curves (full-featured, heavily used)**, **resize** for web/print. |
 | 13 | Damage types | **Dust**, **hairs/fibres**, **scratches** (long linear), **Newton rings**. User accepts that Newton rings can be reduced but not perfectly removed. |
+| 15 | Technology | **Rust end to end.** Shared Rust image engine plus a Rust GPU-rendered UI (custom-drawn, e.g. egui/wgpu: Metal on Mac, DirectX/Vulkan on Windows). Rejected: Tauri (web UI; WebKit/WebView2 inconsistencies, IPC overhead for large images) and C++/Qt (memory-safety risk, harder to review). Accepted trade-off: custom, non-native look. |
 | 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC: TO CONFIRM** (age, CPU, RAM, GPU: dedicated or integrated). |
 
 ## Implied technical requirements
@@ -36,11 +37,10 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 
 ## Still to decide
 1. Windows PC specs (user confirming from the PC).
-2. Technology approach: 2–3 options to present with a recommendation.
-3. App layout and look (visual companion likely useful here).
-4. Healing detail: quality bar and how grain matching is judged.
-5. Breaking the project into sub-projects and their build order.
-6. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
+2. App layout and look (visual companion likely useful here).
+3. Healing detail: quality bar and how grain matching is judged.
+4. Breaking the project into sub-projects and their build order.
+5. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
 
 ## Next step
 User confirms the Windows PC specs, then the session continues from "Still to decide".

@@ -18,16 +18,20 @@ The most important part is making dust and scratches disappear invisibly.
   Saturation and Vibrance, Crop/Rotate/Straighten, Sharpening and Resize.
 - **Exports:** full-quality TIFF for printing and archiving; JPEG for sharing.
 
+## How it will be built (decided)
+- Written in **Rust**, a modern language built for speed and avoiding crashes.
+- The app draws its own screen using the graphics chip. That's fastest for big scans and it looks the same on Mac and Windows.
+  It has its own style (like Lightroom) rather than the standard Mac look.
+
 ## Your computers
 - **Mac:** MacBook Pro with an M1 Pro chip and 32 GB memory. Plenty powerful.
 - **Windows PC:** you'll confirm the details from the PC.
 
 ## Still to do in the design session
 1. Your Windows PC details.
-2. I suggest 2–3 ways to build it and recommend one.
-3. How the app looks and is laid out.
-4. Exactly how good the healing needs to be, and how we'll test it.
-5. Splitting the big project into stages and choosing the order.
-6. Collecting a few of your real scans to test with.
+2. How the app looks and is laid out.
+3. Exactly how good the healing needs to be, and how we'll test it.
+4. Splitting the big project into stages and choosing the order.
+5. Collecting a few of your real scans to test with.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
