@@ -30,6 +30,7 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 | 17 | Healing method | Healing brush (user-picked source; texture from source + gradient-domain/Poisson tone matching), spot healing (auto source), patch-based content-aware fill (PatchMatch-style) for larger areas, plus a **film-grain matching** step. **No generative/AI fill** (must not invent detail). |
 | 18 | Healing quality bar | User's eye at 100% zoom is the final judge **plus** an automated regression harness: synthetic dust/hairs/scratches applied to clean regions of real scans, healed, and scored against the untouched original (incl. grain statistics), tracked over time. |
 | 19 | Build order | 1 Foundation (16-bit TIFF I/O, viewer, undo, sidecar, export, colour management, Mac+Win CI) → 2 Tone & colour (histogram, levels, curves, sat/vibrance) → 3 Healing I (healing + spot brush, grain matching, quality harness) → 4 Healing II (auto-dust + review overlay, hair tool, scratch tool) → 5 Newton rings → 6 Crop/rotate/straighten, sharpen, resize → 7 Polish (look, installers). Deferred: negative inversion, camera RAW, IR channel, HSL. |
+| 20 | Input formats | **TIFF only** for opening (plus camera RAW/DNG when camera scanning arrives). **No JPEG input**: the user always scans/shoots to TIFF. JPEG remains an **export** format only (#11). Decided 2026-11-11. |
 | 14 | Hardware | **Mac:** MacBook Pro, Apple M1 Pro (10-core CPU, 16-core GPU), 32 GB RAM, Retina 3456×2234, macOS 26.5. **Windows PC:** ASUS VivoBook Flip 14 (TP420UA, 2-in-1 touchscreen laptop), AMD Ryzen 5 5500U (6 cores / 12 threads), **8 GB RAM** (2×4 GB DDR4-3200, ~7.4 GB usable), **integrated** AMD Radeon graphics (512 MB reserved, shares system RAM), 1920×1080 display, 256 GB NVMe SSD (~93 GB free), Windows 11 Home 64-bit build 26300. Recorded 2026-11-09. |
 
 ## Implied technical requirements
@@ -53,6 +54,12 @@ Header survey of the user's existing scans (`Desktop\scans` on the Windows PC: 6
 ## Still to decide
 1. Whether to make the SilverFast IR channel (64-bit RGBI) a first-class input (see decision #6).
 2. Testing approach, including sample scans from the user (clean, dusty, scratched, Newton rings; colour and B&W).
+
+## Sample collection (2026-11-11)
+- `samples/` created with `35mm-colour/`, `35mm-bw/`, `120-colour/`, `120-bw/` (`120` = any medium format). User is sourcing test scans from an external drive.
+- **Untouched SilverFast TIFFs** (dusty, hairs, scratches, Newton rings) are the primary test material. The quality harness takes clean regions from these, so separate untouched "clean" scans are not required.
+- The user's clean scans are all Photoshop-edited. They are welcome but must have **`edited` in the filename**: use them for tone/colour reference and as a Photoshop-written-TIFF compatibility test, **never for grain statistics**.
+- The user's B&W scans may exist only as JPEG. JPEGs are visual/damage reference only (compression destroys grain). At least 2–3 untouched B&W SilverFast TIFFs are needed for healing tests; re-scan if none exist.
 
 ## Next step (session ended 2026-11-09)
 On the Windows PC:

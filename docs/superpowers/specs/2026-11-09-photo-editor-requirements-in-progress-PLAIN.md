@@ -17,6 +17,7 @@ The most important part is making dust and scratches disappear invisibly.
 - **Tools:** Levels (with colour controls and click-to-fix eyedroppers), Curves (a proper full version),
   Saturation and Vibrance, Crop/Rotate/Straighten, Sharpening and Resize.
 - **Exports:** full-quality TIFF for printing and archiving; JPEG for sharing.
+- **Opening files:** TIFF only (and camera RAW later). The app won't open JPGs, because you always scan or shoot to TIFF.
 
 ## How it will be built (decided)
 - Written in **Rust**, a modern language built for speed and avoiding crashes.
@@ -56,6 +57,12 @@ Later: negative conversion, camera RAW, infrared dust layer, per-colour saturati
 ## Still to do in the design session
 1. Decide whether to use SilverFast's infrared dust layer.
 2. Collecting a few of your real scans to test with.
+
+## Test scans (11 Nov 2026)
+- The `samples` folder is ready, with four folders: `35mm-colour`, `35mm-bw`, `120-colour`, `120-bw`.
+- Most useful: untouched scans straight from SilverFast with dust, hairs, scratches or Newton rings.
+- Edited clean scans are welcome. Put **"edited"** in the filename.
+- Black & white JPGs are fine to show your look, but a few untouched black & white TIFFs are needed to test healing.
 
 Nothing has been built yet. Once the design is finished and you've approved it, building starts.
 
