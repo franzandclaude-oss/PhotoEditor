@@ -1,6 +1,6 @@
 # PhotoEditor: Final Design and Technical Plan
 
-**Status:** Draft for user approval. No code written.
+**Status:** **Approved by the user 2026-11-11.** All 18 calls in section 17 were reviewed one by one and confirmed as written (crop stays at stage 7; the user always edits the whole frame; cyanotype negatives are printed from the Windows laptop). No code written.
 **Date:** 2026-11-11
 **Plain-English version:** `2026-11-11-photo-editor-design-PLAIN.md`
 **Source of decisions:** `2026-11-09-photo-editor-requirements-in-progress.md` (decisions #1–#25, sample findings). That document stays as the record of *why*; this one is what gets built. Where they disagree, this one wins.
@@ -462,7 +462,7 @@ Deferred beyond stage 10: camera RAW/DNG, HSL, tricolour cyanotype negatives.
 | IR on souped film with lifted emulsion | May flag intended texture | Review overlay, exclusion brush; verify with a souped HDRi sample |
 | UI toolkit limits for the curves editor and brush overlays | These are custom-drawn widgets | Built early in stage 2 and 4; they are ordinary custom painting in egui |
 
-## 17. Calls made in this design, for the user to check
+## 17. Calls made in this design (all confirmed by the user 2026-11-11)
 
 These are the choices not explicitly decided in the requirements sessions. Each is marked **(call)** where it appears above.
 

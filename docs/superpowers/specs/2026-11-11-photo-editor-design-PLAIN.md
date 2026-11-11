@@ -1,6 +1,6 @@
 # PhotoEditor: the final design (plain English)
 
-**Status:** waiting for your approval. Nothing has been built yet.
+**Status:** approved by you on 11 Nov 2026. We went through all 18 decisions below one by one and you agreed each. Nothing has been built yet.
 **Date:** 11 Nov 2026
 The technical version is `2026-11-11-photo-editor-design.md`. It says the same things in more detail.
 
@@ -37,7 +37,7 @@ Even if everything else works, the app has failed if it:
 
 What you see on screen at 100% is exactly what gets exported.
 
-## Decisions I made while writing this. Please check them.
+## Decisions I made while writing this (all agreed 11 Nov 2026)
 
 You decided the big things in our earlier sessions. These are smaller choices I made to fill the gaps.
 Tell me if any are wrong.
