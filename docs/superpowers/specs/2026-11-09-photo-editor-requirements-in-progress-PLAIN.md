@@ -21,6 +21,10 @@ The most important part is making dust and scratches disappear invisibly.
 - **Colour spaces:** the app reads whatever colour profile is in the file (Adobe RGB, sRGB, greyscale black & white,
   ProPhoto and others), so colours always look right. JPEG exports are always sRGB; TIFF exports keep the original's colour space.
   Files with no profile get a sensible standard (your black & white scans have none), and the app tells you.
+- **You soup film** (soak it in liquids before developing), mostly colour, sometimes black & white, and get every kind of effect.
+  The app must **never "fix" soup effects**. A **"souped film" setting** makes dust finding much more cautious, and on colour
+  scans the infrared layer tells real dust (on the surface) apart from soup effects (in the film). Negative conversion
+  won't automatically correct away the soup's colour shifts.
 - **Sharpening** is done in the app, at the end. Switch it off in SilverFast for future scans so healing works better.
 - **Opening files:** TIFF only (and camera RAW later). The app won't open JPGs, because you always scan or shoot to TIFF.
 
@@ -79,6 +83,19 @@ All four folders in `samples` have scans, and Claude has checked every one:
 | 35mm black & white | Long scratches, grey Newton rings, drying marks |
 | 120 colour | Lots of hairs and dust (`BAD.tif`), and rainbow Newton rings |
 | 120 black & white | Cloudy texture, a test that dust finding doesn't mistake it for dust |
+| souped colour / souped black & white | Soup effects that must **not** be treated as damage: 3 colour negatives (one redscaled), 3 Provia slides, and a strongly reacted black & white strip |
+
+**What the souped scans showed:** on negatives, real dust always shows up **bright** (it blocks light), while your
+soup spots are **dark** and usually soft-edged. So in "souped film" mode the app only looks for bright, sharp marks
+and leaves everything else alone. You still review every fix.
+
+**Souped slide film is the exception.** On your Provia slides the soup made thousands of small dark specks that look
+just like dust (on slides, dust is dark too). Only the infrared layer can reliably tell them apart. So souped slides
+should be scanned with **64 Bit HDRi RAW**, and you can do that as soon as the app can open those files (stage 1),
+because raw slide scans are already positives. Without infrared, automatic dust finding on souped slides stays off,
+and you fix dust by hand.
+
+**Redscale** (film loaded backwards, like Pokhara) is also part of your work. The app won't "correct" its red look.
 
 - Edited scans have "edited" in the name and are only used as a reference for your look.
 - `Few.tif` and `Lots.tif` (35mm colour) are small. Swap them for full-size scans if you like, but it isn't essential.
