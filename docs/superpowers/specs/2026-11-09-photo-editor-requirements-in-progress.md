@@ -23,7 +23,7 @@ Photoshop subscription for editing film scans. Healing quality is the top priori
 | 9 | Levels | Master + **per-channel R/G/B** levels + **black/white/grey eyedroppers**. |
 | 10 | Saturation | **Saturation + Vibrance** (skin-tone protecting). HSL deferred. |
 | 11 | Output | **16-bit TIFF** (print, archive) and **JPEG** (web/phone). |
-| 12 | Other tools | **Crop / rotate / straighten**, **sharpening**, **curves (full-featured, heavily used)**, **resize** for web/print. |
+| 12 | Other tools | **Crop / rotate / straighten**, **sharpening**, **curves (full-featured)** (correction 2026-11-11: **Levels**, not Curves, is the user's most-used tool), **resize** for web/print. |
 | 13 | Damage types | **Dust**, **hairs/fibres**, **scratches** (long linear), **Newton rings**. User accepts that Newton rings can be reduced but not perfectly removed. |
 | 15 | Technology | **Rust end to end.** Shared Rust image engine plus a Rust GPU-rendered UI (custom-drawn, e.g. egui/wgpu: Metal on Mac, DirectX/Vulkan on Windows). Rejected: Tauri (web UI; WebKit/WebView2 inconsistencies, IPC overhead for large images) and C++/Qt (memory-safety risk, harder to review). Accepted trade-off: custom, non-native look. |
 | 16 | Layout | Standard photo-editor layout to start: image centre (zoom/pan/before-after), adjustment panel right (histogram, levels, curves, saturation, sharpen…), toolbar bottom. Look to be refined after the first build. |

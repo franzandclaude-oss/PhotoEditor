@@ -73,7 +73,7 @@ Tell me if any are wrong.
 
 ## The tools
 
-**Tone and colour:** histogram, Levels (overall and per colour, with eyedroppers), Curves, colour balance, Saturation and Vibrance,
+**Tone and colour:** histogram, Levels (your most-used tool, so it sits at the top, right under the histogram; overall and per colour, with eyedroppers), Curves, colour balance, Saturation and Vibrance,
 black & white conversion with colour-filter style controls, toning (sepia, selenium, cyanotype blue or your own colour).
 Each one has an on/off switch to compare.
 

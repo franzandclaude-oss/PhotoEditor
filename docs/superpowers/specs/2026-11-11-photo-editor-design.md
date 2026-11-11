@@ -259,8 +259,9 @@ On first open, the app classifies the scan and fills in the per-photo **Film set
 ## 8. Tone and colour tools (stage 2)
 
 - **Histogram:** of the final image inside the crop, RGB overlaid plus luminance, computed from the fit-view pyramid level; optional clipping warning overlay. **(call on the clipping overlay.)**
+- **Levels is the user's most-used tool (corrected by the user 2026-11-11).** It is built first in stage 2, sits directly under the histogram, opens expanded, and gets the most attention to feel and responsiveness.
 - **Levels:** input black, gamma, white; output black, white; for master and each of R, G, B; black, white and grey eyedroppers that sample a small averaged area.
-- **Curves (heavily used, so "full-featured" means all of the following) (call on the exact list):**
+- **Curves ("full-featured" means all of the following; list confirmed by the user 2026-11-11):**
   master and per-channel R/G/B curves; unlimited points; drag, add by click, delete by dragging off or Delete key; arrow-key nudge; numeric input/output fields for the selected point; click-and-drag **on the image** to place and move a point for the tone under the cursor; the histogram drawn behind the curve; a live marker showing where the pixel under the cursor sits; smooth interpolation that behaves like Photoshop's; black/white/grey eyedroppers; per-channel and whole-tool reset; save and load curve presets.
 - **Colour balance:** temperature and tint.
 - **Saturation and Vibrance:** vibrance boosts muted colours more than saturated ones and protects skin tones.
@@ -338,7 +339,7 @@ Until stage 7 exists there is no free cropping: 90° rotation is available from 
 ### 11.1 Layout (decided as the starting point; look refined in stage 10)
 
 - **Centre:** the image. Zoom to fit, 100%, and arbitrary zoom about the cursor; pan by Space-drag; before/after by holding a key and as a split view.
-- **Right:** histogram, then collapsible panels in pipeline order: Film setup, Negative conversion (raw negatives only), Colour balance, Levels, Curves, Saturation, B&W and toning, Sharpen.
+- **Right:** histogram, then collapsible panels: Levels first (most used), then Film setup, Negative conversion (raw negatives only), Colour balance, Curves, Saturation, B&W and toning, Sharpen.
 - **Bottom:** the tool bar (hand, zoom, crop, clone, heal, spot, fill, hair, scratch, Newton, exclusion brush, eyedroppers) and the **thumbnail strip**.
 - **Top:** file name, version switcher, notices (assumed profile, souped mode), Export and Print.
 
