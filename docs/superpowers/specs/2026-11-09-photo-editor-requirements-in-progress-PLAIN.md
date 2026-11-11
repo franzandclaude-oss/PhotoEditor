@@ -1,5 +1,7 @@
 # PhotoEditor: where we've got to (plain English)
 
+**Update 11 Nov 2026:** the final design is now written. Read `2026-11-11-photo-editor-design-PLAIN.md` instead; this page is kept as the history of what you decided.
+
 **What we're building:** a photo editing app for your Mac and your Windows PC that does everything
 you used Photoshop for with your film scans, so you never need the subscription again.
 The most important part is making dust and scratches disappear invisibly.

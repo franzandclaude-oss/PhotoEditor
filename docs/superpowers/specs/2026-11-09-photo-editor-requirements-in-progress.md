@@ -1,6 +1,6 @@
 # PhotoEditor: Requirements (design session in progress)
 
-**Status:** Requirements gathering **complete** (all open questions decided, test samples collected and surveyed, 2026-11-11). **Next: write the final design spec for user approval.** Not yet an approved design. No code written.
+**Status:** Requirements gathering **complete**. **Superseded for building purposes by the final design, `2026-11-11-photo-editor-design.md` (awaiting user approval).** This document remains the record of decisions and sample findings. No code written.
 **Date:** 2026-11-09 (last updated 2026-11-11)
 **Plain-English version:** `2026-11-09-photo-editor-requirements-in-progress-PLAIN.md`
 
