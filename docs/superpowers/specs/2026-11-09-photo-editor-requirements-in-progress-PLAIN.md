@@ -28,6 +28,22 @@ The most important part is making dust and scratches disappear invisibly.
 - **Sharpening** is done in the app, at the end. Switch it off in SilverFast for future scans so healing works better.
 - **Opening files:** TIFF only (and camera RAW later). The app won't open JPGs, because you always scan or shoot to TIFF.
 
+## Extra features (added 11 Nov 2026)
+- **Clone stamp**, alongside the healing tools.
+- **Black & white conversion** of colour scans, and **toning** (such as sepia).
+- **Versions:** keep more than one edit of the same scan, such as a colour one and a black & white one.
+- **Save settings and apply them to another photo**, for example one negative conversion for a whole roll.
+- **A strip of thumbnails** for the folder you're working in, with next and previous.
+- **Printing from the app**, like any normal app: the usual print window, any printer, any paper size (mostly A4),
+  on both the Mac and the Windows PC. For photo prints and for cyanotype negatives on film, including printing with
+  **no colour adjustment**, which your cyanoneg calibration depends on.
+- **Cyanotype negatives:** first the app exports a file ready for cyanoneg (no more resizing in Photoshop). Later the app
+  makes the negative itself from your cyanoneg profile. Calibrating a new paper stays in cyanoneg.
+- **Optional details saved inside exported files:** film, camera, location and copyright. Nothing is ever drawn on the
+  picture. The app offers to fill these in from the filename.
+- Also included: flip and mirror, colour balance, a "don't touch" brush for dust finding, trimming the film border, Photoshop-style shortcuts.
+- Not included: white borders, visible watermarks, touch or pen control, scanning from the app, grain reduction, lens correction.
+
 ## How it will be built (decided)
 - Written in **Rust**, a modern language built for speed and avoiding crashes.
 - The app draws its own screen using the graphics chip. That's fastest for big scans and it looks the same on Mac and Windows.
@@ -40,14 +56,16 @@ The most important part is making dust and scratches disappear invisibly.
 - Quality is judged by **your eye at 100% zoom**, plus an **automatic test** that adds fake dust to clean scans, heals it, and checks the result.
 
 ## Build order (decided)
-1. Basics: open, view, undo, save edits, export
-2. Levels, Curves, Saturation/Vibrance
+1. Basics: open, view, thumbnail strip, undo, save edits and versions, export (with optional details, and a cyanoneg-ready file)
+2. Levels, Curves, Saturation/Vibrance, colour balance, black & white conversion, toning, reusing settings
 3. **Negative conversion**: turning SilverFast's raw 16-bit negatives (colour and black & white) into positives
-4. Healing brush with grain matching, plus the automatic quality test
-5. Automatic dust finding (using SilverFast's infrared dust layer when a scan has one), hair and scratch tools
+4. Healing brush and clone stamp with grain matching, plus the automatic quality test
+5. Automatic dust finding (using SilverFast's infrared dust layer when a scan has one), souped film setting, hair and scratch tools
 6. Newton rings tool
-7. Crop, rotate, sharpen, resize
-8. Polish the look and make proper installers
+7. Crop, rotate, flip, sharpen, resize
+8. **Printing**
+9. **Cyanotype negatives** made in the app from your cyanoneg profile
+10. Polish the look and make proper installers
 
 Later: camera RAW, per-colour saturation.
 
