@@ -5,8 +5,9 @@ you used Photoshop for with your film scans, so you never need the subscription 
 The most important part is making dust and scratches disappear invisibly.
 
 ## What you've told me
-- Your scans come off the **Epson V600** already as positives. Later you might switch to **camera scanning**
-  and want to convert negatives yourself, so the app will be built so that can be added.
+- You scan on the **Epson V600** with **SilverFast**. Today the scans come out already as positives. Once the app can
+  convert negatives itself (stage 3), you'll switch to 16-bit RAW scans (see *How you'll scan*). The same conversion
+  will later work for **camera scanning**.
 - **Colour and black & white**, **35mm and medium format**.
 - **Dust fixing:** the app can find and fix dust automatically (you check its work and undo anything you don't like),
   or you can fix spots by hand with a brush. You choose per photo.
@@ -19,7 +20,8 @@ The most important part is making dust and scratches disappear invisibly.
 - **Exports:** full-quality TIFF for printing and archiving; JPEG for sharing.
 - **Colour spaces:** the app reads whatever colour profile is in the file (Adobe RGB, sRGB, greyscale black & white,
   ProPhoto and others), so colours always look right. JPEG exports are always sRGB; TIFF exports keep the original's colour space.
-  Files with no profile are treated as sRGB, and the app tells you.
+  Files with no profile get a sensible standard (your black & white scans have none), and the app tells you.
+- **Sharpening** is done in the app, at the end. Switch it off in SilverFast for future scans so healing works better.
 - **Opening files:** TIFF only (and camera RAW later). The app won't open JPGs, because you always scan or shoot to TIFF.
 
 ## How it will be built (decided)
@@ -36,13 +38,27 @@ The most important part is making dust and scratches disappear invisibly.
 ## Build order (decided)
 1. Basics: open, view, undo, save edits, export
 2. Levels, Curves, Saturation/Vibrance
-3. Healing brush with grain matching, plus the automatic quality test
-4. Automatic dust finding, hair and scratch tools
-5. Newton rings tool
-6. Crop, rotate, sharpen, resize
-7. Polish the look and make proper installers
+3. **Negative conversion**: turning SilverFast's raw 16-bit negatives (colour and black & white) into positives
+4. Healing brush with grain matching, plus the automatic quality test
+5. Automatic dust finding (using SilverFast's infrared dust layer when a scan has one), hair and scratch tools
+6. Newton rings tool
+7. Crop, rotate, sharpen, resize
+8. Polish the look and make proper installers
 
-Later: negative conversion, camera RAW, infrared dust layer, per-colour saturation.
+Later: camera RAW, per-colour saturation.
+
+## How you'll scan (decided 11 Nov 2026)
+1. **For now:** keep scanning exactly as you do (SilverFast makes the positive, 8-bit).
+2. **Once negative conversion works (stage 3):** switch new scans to **64 Bit HDRi RAW** for colour and **16 Bit HDR RAW**
+   for black & white. You get full 16-bit quality, the best possible originals to keep, and the infrared dust layer on every colour scan.
+   Files are bigger (about 120 MB per 35mm frame, about 300 MB for medium format).
+
+## Infrared dust layer (decided 11 Nov 2026)
+- The app finds dust from the photo itself, so it always works, including on traditional black & white, where infrared can't help.
+- If a colour scan includes SilverFast's infrared layer, the app uses it to find dust far more reliably.
+  It's only used to *find* damage: the app does the repair, and you check every fix.
+- Your SilverFast (SE edition) has the **64 Bit HDRi RAW** option. The test scan worked, and the infrared layer is excellent:
+  dust and hairs show as sharp black marks. The scan comes out as a raw negative, which is why negative conversion moved to stage 3.
 
 ## Your computers
 - **Mac:** MacBook Pro with an M1 Pro chip and 32 GB memory. Plenty powerful.
@@ -51,27 +67,25 @@ Later: negative conversion, camera RAW, infrared dust layer, per-colour saturati
   opening big medium-format scans. We'll test speed on this laptop, not just the Mac.
 
 ## What your existing scans told us (9 Nov 2026)
-- You scan with **SilverFast**, not Epson's own software. That's good news: SilverFast can save the scanner's
-  **infrared dust layer**, which makes finding dust far more reliable on colour film. Your current scans don't
-  include it (it's a scan setting), so we need to decide whether the app should use it.
-- Your scans are **8-bit** colour TIFFs in the **Adobe RGB** colour space. The app will open these, and 16-bit ones too.
-- They're all **colour 35mm**. There's **no black & white or medium format** yet, so those still need scanning.
+- You scan with **SilverFast**, not Epson's own software, so the infrared dust layer is available (now decided, see above).
+- Your colour scans are **8-bit** TIFFs in **Adobe RGB**. Your black & white scans are **8-bit greyscale** with no colour profile.
 
-## Still to do in the design session
-1. Decide whether to use SilverFast's infrared dust layer.
-2. Collecting a few of your real scans to test with.
+## Test scans (collected 11 Nov 2026)
+All four folders in `samples` have scans, and Claude has checked every one:
 
-## Test scans (11 Nov 2026)
-- The `samples` folder is ready, with four folders: `35mm-colour`, `35mm-bw`, `120-colour`, `120-bw`.
-- Most useful: untouched scans straight from SilverFast with dust, hairs, scratches or Newton rings.
-- Edited clean scans are welcome. Put **"edited"** in the filename.
-Nothing has been built yet. Once the design is finished and you've approved it, building starts.
+| Folder | What it tests |
+|---|---|
+| 35mm colour | Dust, a 16-bit edited file, and the 64 Bit HDRi RAW test scan with infrared |
+| 35mm black & white | Long scratches, grey Newton rings, drying marks |
+| 120 colour | Lots of hairs and dust (`BAD.tif`), and rainbow Newton rings |
+| 120 black & white | Cloudy texture, a test that dust finding doesn't mistake it for dust |
 
-## Where we stopped (9 Nov 2026)
-**On your Windows PC:**
-1. ~~Tell Claude the PC's details.~~ Done.
-2. Pick 6–10 untouched scans: clean colour, dusty colour, black & white with dust/hairs, a scratched one,
-   one with Newton rings if you have it, and at least one 35mm and one medium format.
-3. Copy those scans to the Mac, into the `samples` folder in this project (USB stick or OneDrive is fine).
+- Edited scans have "edited" in the name and are only used as a reference for your look.
+- `Few.tif` and `Lots.tif` (35mm colour) are small. Swap them for full-size scans if you like, but it isn't essential.
+- The `samples` folder isn't stored with the project, so it **only exists on your Windows PC**. Copy it to the Mac
+  (USB stick or OneDrive) before working there.
 
-**Then on the Mac:** Claude checks the scans, writes the final design for you to approve, and building begins.
+## Where we stopped (11 Nov 2026)
+**All the design questions are answered and the test scans are in.** Nothing has been built yet.
+
+**Next session:** Claude writes the **final design** for you to approve, then a step-by-step plan for stage 1, and building begins.
