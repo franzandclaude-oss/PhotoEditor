@@ -8,7 +8,7 @@ Numbers the stage 1 plan (`2026-11-11-stage-1-foundation.md`) asks to be measure
 
 When a photo's numbers are converted into the app's internal colour space and straight back again, they should come back unchanged. For three of the four profiles tested (sRGB, ProPhoto, Gray Gamma 2.2) they do, exactly, for every possible value. For Adobe RGB, a colour channel that is almost pure black can come back very slightly different (at most 19 parts in 65,535) when the other channels of the same pixel are bright. That is far too small to see. Everything that is not almost black comes back within one part in 65,535.
 
-These figures are from the Mac only. **Windows: not yet measured.**
+The Mac and the Windows laptop give exactly the same figures.
 
 ### What was measured
 
@@ -57,16 +57,18 @@ Worst case on macOS: **threshold 120, largest error 19 steps.** Both are inside 
 
 ### Windows
 
-**Windows: not yet measured.** Run the same command on the Windows laptop and add its table here.
+AMD Ryzen 5 5500U (x86_64, 7.4 GB), Windows 11 Home, rustc 1.99.1, the same lcms2 versions, measured 2026-11-12 (debug build).
+
+**Every one of the 28 rows is identical to the macOS table above**, figure for figure: the same errors at the same input values. Worst case on Windows: **threshold 120, largest error 19 steps**, the same as the Mac.
 
 ### Constants committed
 
-`crates/pe-color/src/precision.rs`, each the macOS figure rounded up to the next power of two:
+`crates/pe-color/src/precision.rs`, each the measured figure rounded up to the next power of two:
 
-- `NEAR_BLACK_THRESHOLD_U16 = 128` (measured 120)
-- `NEAR_BLACK_MAX_ERROR_U16 = 32` (measured 19)
+- `NEAR_BLACK_THRESHOLD_U16 = 128` (measured 120 on both computers)
+- `NEAR_BLACK_MAX_ERROR_U16 = 32` (measured 19 on both computers)
 
-The plan asks for the larger of the two platforms' figures. These are provisional until the Windows run: if Windows gives a larger rounded figure, the constants go up to match.
+The plan asks for the larger of the two platforms' figures. Both give the same figures, so the constants stand and are no longer provisional.
 
 ## Task 6b: real-sample smoke test and load times
 
@@ -76,7 +78,7 @@ Every one of the 21 sample scans opens and loads in full, each is the kind of fi
 
 On the Mac, loading is fast. The slowest sample (the compressed 120 colour scan `BAD.tif`) takes about 0.7 seconds; the uncompressed ones, including the HDRi RAW and the very wide strip, take a few hundredths of a second. The memory used is almost exactly the size of the picture's own buffers: nothing large is held on the side.
 
-These figures are from the Mac only, which is much faster than the Windows laptop the targets are set for. **Windows: not yet measured.** The targets (35mm 8-bit under 2 s, 120 HDRi RAW under 6 s) are judged on the laptop.
+The Mac is much faster than the Windows laptop the targets are set for. The targets (35mm 8-bit under 2 s, 120 HDRi RAW under 6 s) are judged on the laptop: its figures are in the Windows section below, and every sample is inside its target there too.
 
 ### What was run
 
@@ -123,4 +125,49 @@ Task 6 says the largest expected scan (120 HDRi RAW) uses about 220 MB for level
 
 ### Windows
 
-**Windows: not yet measured.** Run both commands above on the Windows laptop and add its table here. `open_bench` reports the peak working set there.
+AMD Ryzen 5 5500U (x86_64, 7.4 GB), Windows 11 Home, rustc 1.99.1, release build, measured 2026-11-12. Five runs each, file already in the system's cache; the median is given. Ledger budget 2 GiB. Peak memory is the process's peak working set.
+
+**In plain English:** on the laptop every sample opens well inside its target. An ordinary 35mm scan loads in about a tenth of a second or less, and the HDRi RAW in a tenth of a second (targets: 2 s and 6 s). The slowest file is the compressed 120 colour scan `BAD.tif` at 2.0 s. The laptop is about three times slower than the Mac on compressed files, and memory use is the same as on the Mac.
+
+`samples.rs`: **21 of 21 pass; all 21 files unchanged**, as on the Mac.
+
+| Sample | Image | Stored as | Load (s) | Ledger (MB) | Peak working set (MB) |
+|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | 2285×1517 RGB 8-bit | uncompressed | 0.068 | 13.8 | 19.2 |
+| `120-colour/BAD.tif` | 5373×6793 RGB 8-bit | LZW, predictor | 2.007 | 145.9 | 151.6 |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` | 4569×3018 RGB 16-bit + IR | uncompressed | 0.101 | 137.8 | 142.9 |
+| `souped-bw/22 - … Nico_2.tif` (the 23,651 px strip) | 23651×3021 grey 8-bit | uncompressed | 0.109 | 95.3 | 100.1 |
+| `35mm-colour/Edited.tif` | 3000×2186 RGB 16-bit | LZW | 0.719 | 52.3 | 57.8 |
+| `120-colour/OK_WITH_NEWTON.tif` | 5445×6793 RGB 8-bit | uncompressed | 0.213 | 147.8 | 153.3 |
+| `35mm-bw/OK.tif` | 4550×2980 grey 8-bit | uncompressed | 0.026 | 18.1 | 22.9 |
+| `120-bw/… HP5_8.tif` | 2685×3430 grey 8-bit | LZW, predictor | 0.211 | 12.2 | 17.1 |
+
+By class of sample (all 21 files, median of five runs): 35mm 8-bit, colour or black and white, 0.03 to 0.23 s and 19 to 23 MB; 35mm 16-bit, 0.10 to 0.72 s and 58 to 143 MB; 120 black and white, 0.02 to 0.21 s and about 17 MB; 120 colour, 0.21 to 2.0 s and about 150 MB; souped colour, 0.11 to 0.75 s and about 61 MB; the wide strip, 0.11 s and 100 MB.
+
+Against the targets:
+
+- **35mm 8-bit under 2 s:** met with room to spare (slowest 0.23 s, the compressed `Few.tif`).
+- **120 HDRi RAW under 6 s:** no such sample exists yet (Task 17 step 3 synthesises one). The 35mm HDRi RAW loads in 0.10 s; SilverFast writes these uncompressed, so a 120 one, 2.7 times the size, should take well under a second.
+- **The 16-bit LZW question (above):** `Edited.tif` takes 0.72 s on the laptop, under the 1 s line set above. At that rate a 16-bit LZW 120 frame would take about 4 s, inside the 6 s target, so strips are still **not** decoded in parallel. The question is closed unless a real file shows otherwise.
+- **Worth knowing, no target set:** an 8-bit LZW 120 colour scan (`BAD.tif`) takes 2.0 s. The 2 s target is for 35mm, so nothing is missed, but compressed 120 scans are the slowest thing to open on the laptop.
+
+Peak memory is 5 to 6 MB above the ledger in every case, so the ledger is an honest account on Windows too.
+
+## Task 10: a JPEG's details as Windows shows them
+
+### In plain English
+
+A JPEG written by the app, with a copyright of `© 2026 Renée Test` and a camera of `Minolta Café X-700`, shows both correctly in Windows: the `©` and the accented letters are right. The film shows too, as a tag and in the title.
+
+### What was checked
+
+Windows 11 Home, 2026-11-12. A 64×48 JPEG was written with `pe_io::write_jpeg` and its details read back through the Windows shell, which is where Explorer's Properties, Details page gets them:
+
+| Windows property | Shown |
+|---|---|
+| Copyright (`System.Copyright`) | `© 2026 Renée Test` |
+| Camera model (`System.Photo.CameraModel`) | `Minolta Café X-700` |
+| Tags (`System.Keywords`) | `Ilford HP5` |
+| Title (`System.Title`) | `Film: Ilford HP5` |
+
+The file carries each of these twice, in the Exif block and in the XMP block, and Windows does not say which copy it read. What is confirmed is that the result on screen is right.

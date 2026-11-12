@@ -22,22 +22,20 @@
 //!   another channel is bright);
 //! * sRGB, ProPhoto and Gray Gamma 2.2: no error at all, anywhere.
 //!
-//! **Windows: not yet measured.** The plan calls for the larger of the two
-//! platforms' figures. When the Windows run is done, raise these constants if
-//! its figures round up to something larger, and add them here.
+//! Measured on Windows (AMD Ryzen 5 5500U, x86_64), 2026-11-12: every figure
+//! is identical to the macOS one. The plan calls for the larger of the two
+//! platforms' figures; they are the same, so the constants stand.
 
 /// A channel whose 16-bit value is at or below this may come back from a
 /// round trip through the working space more than one step off.
 ///
-/// Measured 120 on macOS, rounded up to the next power of two.
-/// Windows: not yet measured.
+/// Measured 120 on macOS and on Windows, rounded up to the next power of two.
 pub const NEAR_BLACK_THRESHOLD_U16: u16 = 128;
 
 /// The most 16-bit steps such a near-black channel may be off by. Channels
 /// above [`NEAR_BLACK_THRESHOLD_U16`] must be within one step.
 ///
-/// Measured 19 on macOS, rounded up to the next power of two.
-/// Windows: not yet measured.
+/// Measured 19 on macOS and on Windows, rounded up to the next power of two.
 pub const NEAR_BLACK_MAX_ERROR_U16: u16 = 32;
 
 /// 8-bit output: a channel whose 8-bit value is at or below this may come
@@ -55,11 +53,11 @@ pub const NEAR_BLACK_MAX_ERROR_U16: u16 = 32;
 /// Checked by the test `eight_bit_identity_is_exact_except_adobe_near_black`
 /// in `tests/color.rs`. On its grid (macOS, Apple M1 Pro, aarch64,
 /// 2026-11-12) only channels at 0 changed; 1 is kept as the limit because a
-/// channel at 1 is also returned slightly high.
-/// Windows: not yet measured.
+/// channel at 1 is also returned slightly high. The same test passes on
+/// Windows (AMD Ryzen 5 5500U, x86_64, 2026-11-12).
 pub const NEAR_BLACK_THRESHOLD_U8: u8 = 1;
 
 /// The most 8-bit steps such a near-black channel may change by.
 ///
-/// Measured 1 on macOS. Windows: not yet measured.
+/// Measured 1 on macOS; the test holding it to 1 passes on Windows too.
 pub const NEAR_BLACK_MAX_ERROR_U8: u8 = 1;
