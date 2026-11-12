@@ -2365,7 +2365,7 @@ version = "0.1.0"
 dependencies = [
  "pe-testkit",
  "thiserror 2.0.21",
- "tiff",
+ "weezl 0.2.1",
 ]
 
 [[package]]

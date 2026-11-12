@@ -14,7 +14,7 @@ pub enum SampleDepth {
 }
 
 impl SampleDepth {
-    fn bytes(self) -> u64 {
+    pub(super) fn bytes(self) -> u64 {
         match self {
             SampleDepth::U8 => 1,
             SampleDepth::U16 => 2,
@@ -30,7 +30,7 @@ pub enum Channels {
 }
 
 impl Channels {
-    fn count(self) -> u64 {
+    pub(super) fn count(self) -> u64 {
         match self {
             Channels::Gray => 1,
             Channels::Rgb => 3,
@@ -97,8 +97,6 @@ pub(crate) struct Classified {
     pub image: usize,
     /// Index of the first `Infrared` page.
     pub infrared: Option<usize>,
-    /// Size in bytes of the largest decoded strip of any readable page.
-    pub largest_strip: u64,
 }
 
 /// A page as its directory describes it, before any role is known.
@@ -348,7 +346,6 @@ pub(crate) fn classify<R: Read + Seek>(file: &RawFile, r: &mut R) -> Result<Clas
     let mut pages = Vec::with_capacity(described.len());
     let mut layouts = Vec::with_capacity(described.len());
     let mut infrared = None;
-    let mut largest_strip = 0;
     for (index, (page, dir)) in described.iter().zip(&file.ifds).enumerate() {
         let is_infrared = index != image
             && page.problem.is_none()
@@ -370,9 +367,6 @@ pub(crate) fn classify<R: Read + Seek>(file: &RawFile, r: &mut R) -> Result<Clas
             };
             (PageRole::Thumbnail, layout)
         };
-        if let Some(layout) = &layout {
-            largest_strip = largest_strip.max(u64::from(layout.rows_per_strip) * page.row_bytes());
-        }
         pages.push(PageInfo {
             index,
             width: page.width,
@@ -389,7 +383,6 @@ pub(crate) fn classify<R: Read + Seek>(file: &RawFile, r: &mut R) -> Result<Clas
         layouts,
         image,
         infrared,
-        largest_strip,
     })
 }
 

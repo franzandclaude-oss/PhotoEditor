@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 thiserror = "2"
-tiff = { version = "0.11.3", default-features = false }
+weezl = "0.2.1"
 
 [dev-dependencies]
 pe-testkit = { path = "../pe-testkit" }

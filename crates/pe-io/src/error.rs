@@ -31,17 +31,4 @@ impl IoError {
             IoError::Os(err)
         }
     }
-
-    /// An error from the `tiff` crate, in our own words.
-    pub(crate) fn from_tiff(err: tiff::TiffError) -> Self {
-        use tiff::TiffError;
-        match err {
-            TiffError::IoError(err) => IoError::from_read(err),
-            TiffError::UnsupportedError(err) => IoError::Unsupported {
-                found: err.to_string(),
-            },
-            TiffError::LimitsExceeded => IoError::TooLarge("a part of it is too big".to_string()),
-            other => IoError::Read(other.to_string()),
-        }
-    }
 }

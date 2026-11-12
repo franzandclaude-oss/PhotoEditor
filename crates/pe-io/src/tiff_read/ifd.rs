@@ -1,8 +1,7 @@
 //! A first, distrustful pass over the raw directories (IFDs) of a TIFF file.
 //!
 //! This pass exists so that every count, offset and length is checked
-//! against the real length of the file before any library, or any buffer,
-//! is sized from it. It keeps only the handful of entries the reader uses,
+//! against the real length of the file before any buffer is sized from it. It keeps only the handful of entries the reader uses,
 //! so a directory padded with thousands of entries costs no memory.
 
 use crate::IoError;
@@ -18,7 +17,9 @@ pub(crate) const STRIP_OFFSETS: u16 = 273;
 pub(crate) const SAMPLES_PER_PIXEL: u16 = 277;
 pub(crate) const ROWS_PER_STRIP: u16 = 278;
 pub(crate) const STRIP_BYTE_COUNTS: u16 = 279;
+pub(crate) const X_RESOLUTION: u16 = 282;
 pub(crate) const PLANAR_CONFIGURATION: u16 = 284;
+pub(crate) const RESOLUTION_UNIT: u16 = 296;
 pub(crate) const SOFTWARE: u16 = 305;
 pub(crate) const PREDICTOR: u16 = 317;
 pub(crate) const TILE_WIDTH: u16 = 322;
@@ -31,7 +32,7 @@ pub(crate) const XMP: u16 = 700;
 pub(crate) const ICC_PROFILE: u16 = 34675;
 
 /// The only tags kept from a directory.
-const WANTED: [u16; 20] = [
+const WANTED: [u16; 22] = [
     IMAGE_WIDTH,
     IMAGE_LENGTH,
     BITS_PER_SAMPLE,
@@ -41,7 +42,9 @@ const WANTED: [u16; 20] = [
     SAMPLES_PER_PIXEL,
     ROWS_PER_STRIP,
     STRIP_BYTE_COUNTS,
+    X_RESOLUTION,
     PLANAR_CONFIGURATION,
+    RESOLUTION_UNIT,
     SOFTWARE,
     PREDICTOR,
     TILE_WIDTH,
@@ -57,6 +60,7 @@ const WANTED: [u16; 20] = [
 const TYPE_BYTE: u16 = 1;
 const TYPE_SHORT: u16 = 3;
 const TYPE_LONG: u16 = 4;
+const TYPE_RATIONAL: u16 = 5;
 
 /// One directory entry as it lies in the file.
 #[derive(Debug, Clone, Copy)]
@@ -259,6 +263,26 @@ impl RawFile {
             return Err(IoError::Truncated);
         }
         Ok(Some(offset))
+    }
+
+    /// The numerator and denominator of an entry holding exactly one
+    /// RATIONAL. `None` for anything else, or if it cannot be read.
+    pub(crate) fn rational<R: Read + Seek>(
+        &self,
+        r: &mut R,
+        entry: &RawEntry,
+    ) -> Option<(u32, u32)> {
+        if entry.typ != TYPE_RATIONAL || entry.count != 1 {
+            return None;
+        }
+        let offset = self.data_offset(entry).ok()??;
+        let mut raw = [0u8; 8];
+        r.seek(SeekFrom::Start(offset)).ok()?;
+        r.read_exact(&mut raw).ok()?;
+        Some((
+            self.u32([raw[0], raw[1], raw[2], raw[3]]),
+            self.u32([raw[4], raw[5], raw[6], raw[7]]),
+        ))
     }
 
     /// All values of a BYTE, SHORT or LONG entry.
