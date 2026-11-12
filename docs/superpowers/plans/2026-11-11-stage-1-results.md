@@ -67,3 +67,60 @@ Worst case on macOS: **threshold 120, largest error 19 steps.** Both are inside 
 - `NEAR_BLACK_MAX_ERROR_U16 = 32` (measured 19)
 
 The plan asks for the larger of the two platforms' figures. These are provisional until the Windows run: if Windows gives a larger rounded figure, the constants go up to match.
+
+## Task 6b: real-sample smoke test and load times
+
+### In plain English
+
+Every one of the 21 sample scans opens and loads in full, each is the kind of file the plan expected (with one correction to the plan's table, below), and none of them is altered by being opened: each file was checked byte for byte before and after.
+
+On the Mac, loading is fast. The slowest sample (the compressed 120 colour scan `BAD.tif`) takes about 0.7 seconds; the uncompressed ones, including the HDRi RAW and the very wide strip, take a few hundredths of a second. The memory used is almost exactly the size of the picture's own buffers: nothing large is held on the side.
+
+These figures are from the Mac only, which is much faster than the Windows laptop the targets are set for. **Windows: not yet measured.** The targets (35mm 8-bit under 2 s, 120 HDRi RAW under 6 s) are judged on the laptop.
+
+### What was run
+
+```
+cargo test -p pe-engine --test samples -- --nocapture
+cargo run --release -p pe-engine --example open_bench -- <file>
+```
+
+`samples.rs` hashes every TIFF under `samples/` (blake3, whole file), then for each: `peek_meta`, the header, the page roles, and a full `load_scan` with `Linearizer::identity()`; checks channels, depth, size and pages against the table in Task 17 step 1; checks that the memory ledger holds exactly `scan_bytes_needed` while the scan is alive and nothing once it is dropped; then hashes every file again. Result: **21 of 21 pass; all 21 files unchanged.** No reader fix was needed, so no fixture was added to Task 4's matrix.
+
+`open_bench` times the open sequence (open, stamp, header, fingerprint, load of every row, all reduced levels built) in a process of its own and prints the process's peak resident memory. Reduced levels are averaged through the embedded profile where there is one, as the app will do.
+
+### macOS
+
+Apple M1 Pro (aarch64, 32 GB), macOS 26.5.1, rustc 1.99.1, release build, measured 2026-11-12. Five runs each, file already in the system's cache (so this is decode and pyramid time, not disk time); the median is given. Ledger budget 2 GiB, as on the 8 GB laptop.
+
+| Sample | Image | Stored as | Load (s) | Ledger (MB) | Peak resident (MB) |
+|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | 2285×1517 RGB 8-bit | uncompressed | 0.026 | 13.8 | 17.9 |
+| `120-colour/BAD.tif` | 5373×6793 RGB 8-bit | LZW, predictor | 0.689 | 145.9 | 151.0 |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` | 4569×3018 RGB 16-bit + IR | uncompressed | 0.034 | 137.8 | 140.9 |
+| `souped-bw/22 - … Nico_2.tif` (the 23,651 px strip) | 23651×3021 grey 8-bit | uncompressed | 0.030 | 95.3 | 97.8 |
+| `35mm-colour/Edited.tif` | 3000×2186 RGB 16-bit | LZW | 0.229 | 52.3 | 56.7 |
+| `120-colour/OK_WITH_NEWTON.tif` | 5445×6793 RGB 8-bit | uncompressed | 0.069 | 147.8 | 152.6 |
+| `35mm-bw/OK.tif` | 4550×2980 grey 8-bit | uncompressed | 0.010 | 18.1 | 20.6 |
+| `120-bw/… HP5_8.tif` | 2685×3430 grey 8-bit | LZW, predictor | 0.077 | 12.2 | 14.8 |
+
+By class of sample (all 21 files, single runs): 35mm 8-bit, colour or black and white, 0.01 to 0.12 s and 14 to 21 MB; 35mm 16-bit, 0.03 to 0.26 s and 57 to 141 MB; 120 black and white, 0.02 to 0.10 s and about 15 MB; 120 colour, 0.07 to 0.92 s and about 150 MB; souped colour, 0.05 to 0.35 s and about 60 MB; the wide strip, 0.03 to 0.17 s and 98 MB.
+
+"Ledger" is what the memory ledger counted: level 0, the reduced levels and the infrared page. Peak resident memory is 2.5 to 5 MB above it in every case, so the ledger is an honest account of what a loaded scan costs.
+
+### The 16-bit LZW file (`Edited.tif`)
+
+The plan asks whether LZW decoding is slow enough to threaten the 6 s target at 120 size. On the Mac its 39 MB of pixels (level 0) are decoded, and the levels built, in 0.23 s. A 120 frame at 16 bits is about 220 MB, 5.6 times as much, so about 1.3 s on this machine at the same rate. That leaves room for a laptop four times slower, so strips are **not** decoded in parallel. This is to be confirmed on the laptop: if this same file takes more than about 1 s there (6 s × 39 / 220), the question is open again.
+
+### Where the plan's table and the real files differ
+
+- **`souped-bw/22 - …_2.tif` has two pages, not one.** The table in Task 17 step 1 lists no second page for the wide strip. The file has a 3427×437 reduced image after the main one, marked as a reduced image by SilverFast; the reader classes it as a thumbnail, which is right. `samples.rs` expects it. The table in the plan should say so.
+- Everything else in the table matches. Of the six souped colour scans, three have a thumbnail page and three do not.
+
+### The plan's memory figures, checked
+
+Task 6 says the largest expected scan (120 HDRi RAW) uses about 220 MB for level 0, 73 MB for the reduced levels and 73 MB for the infrared page, about 367 MB in all. Worked out with `scan_bytes_needed` for 5400×6800: 220.3 MB + 73.1 MB + 73.4 MB = 366.9 MB. The figures stand. (There is no 120 HDRi RAW sample yet; Task 17 step 3 synthesises one.)
+
+### Windows
+
+**Windows: not yet measured.** Run both commands above on the Windows laptop and add its table here. `open_bench` reports the peak working set there.

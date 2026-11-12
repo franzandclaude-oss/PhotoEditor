@@ -2442,6 +2442,7 @@ name = "pe-engine"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "libc",
  "pe-color",
  "pe-io",
  "pe-testkit",
@@ -2450,6 +2451,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "winapi-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
