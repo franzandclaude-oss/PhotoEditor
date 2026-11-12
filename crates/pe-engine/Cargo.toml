@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 blake3 = "1.8.7"
 pe-color = { version = "0.1.0", path = "../pe-color" }
 pe-io = { version = "0.1.0", path = "../pe-io" }
@@ -27,4 +28,5 @@ libc = "0.2.191"
 
 [dev-dependencies]
 pe-testkit = { path = "../pe-testkit" }
+serde_json = "1.0.154"
 tempfile = "3.27.0"

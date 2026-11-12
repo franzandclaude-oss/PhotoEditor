@@ -1,0 +1,68 @@
+//! The edit document: everything the user has decided about one photo. It
+//! is what undo steps through and what the sidecar stores.
+//!
+//! The stored form is read back by later versions of the program and on the
+//! other computer, so it only ever grows: a field that is missing takes its
+//! default, and a field this version does not know is ignored. Names of
+//! fields and variants are part of the file format.
+
+use crate::geometry::Geometry;
+use serde::{Deserialize, Serialize};
+
+/// What kind of scan the file holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanType {
+    /// A finished positive image, ready to look at.
+    #[default]
+    DevelopedPositive,
+    /// Linear scanner data of a negative, not yet inverted.
+    RawNegative,
+    /// Linear scanner data of a positive.
+    RawPositive,
+}
+
+/// The film that was scanned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilmKind {
+    #[default]
+    ColourNegative,
+    BwNegative,
+    Slide,
+}
+
+/// What the photo was shot and scanned as.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilmSetup {
+    pub scan_type: ScanType,
+    pub film: FilmKind,
+    /// The film was soaked ("souped") before development.
+    pub souped: bool,
+}
+
+/// Which colour profile the scan's samples are read with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputProfileChoice {
+    /// The embedded profile, or a standard one that suits the scan.
+    #[default]
+    Auto,
+    Srgb,
+    AdobeRgb,
+    GrayGamma22,
+    LinearAdobeRgb,
+    /// A profile the user picked from a file: stored by value so the sidecar
+    /// works on the other computer.
+    Custom {
+        name: String,
+        icc_base64: String,
+    },
+}
+
+/// Every edit made to one photo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditDoc {
+    pub film: FilmSetup,
+    pub input_profile: InputProfileChoice,
+    pub geometry: Geometry,
+}

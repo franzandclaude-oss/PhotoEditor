@@ -1,14 +1,19 @@
 //! The engine's foundations: pixel buffers at native depth, the pyramid of
 //! reduced levels, loading a scan, its fingerprint, and the memory ledger
-//! that every whole-image buffer in the process is counted by.
+//! that every whole-image buffer in the process is counted by; and the edit
+//! document, with the film setup, input profile and rotation it records.
 //!
 //! No whole-image buffer is allocated before the ledger ([`ScanMemory`]) has
 //! granted its bytes, and the bytes go back only when the buffer is dropped.
 //! Buffers are shared (`Arc`), never copied, between the open photo, a
 //! rebuild of the reduced levels and an export.
 
+mod classify;
+mod doc;
 mod error;
 mod fingerprint;
+mod geometry;
+mod input_profile;
 mod linearize;
 mod memory;
 mod pyramid;
@@ -16,8 +21,12 @@ mod raster;
 mod scan;
 mod source;
 
+pub use classify::classify;
+pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
 pub use fingerprint::Fingerprint;
+pub use geometry::Geometry;
+pub use input_profile::{Notice, resolve_input_profile};
 pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};
