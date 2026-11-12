@@ -216,9 +216,32 @@ impl FromWorking {
             FromInner::RgbToRgb(link) => link.run(rgb(src), rgb_mut(dst)),
             FromInner::RgbToGray(link) => link.run(rgb(src), dst),
         }
-        for v in dst {
+        for v in dst.iter_mut() {
             // `clamp` alone would leave a NaN as NaN.
             *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        }
+        if matches!(self.inner, FromInner::GrayToRgb(_)) {
+            make_neutrals_exact(rgb_mut(dst));
+        }
+    }
+}
+
+/// How close a pixel's three channels must be for the pixel to count as a
+/// neutral grey whose channels differ only by float rounding.
+const NEUTRAL_EPSILON: f32 = 1e-4;
+
+/// Grey sent to an ordinary RGB profile should come out with three equal
+/// channels, but float rounding leaves them a hair apart (up to about 1.6e-5
+/// measured). That is enough for the shared dither noise to tip one channel
+/// and not the others, which shows as colour speckle. Where the channels are
+/// that close, all three take the green value. A profile whose neutral really
+/// is uneven (a calibrated display with a curve per channel) differs by far
+/// more and is left alone.
+fn make_neutrals_exact(pixels: &mut [[f32; 3]]) {
+    for px in pixels {
+        let [r, g, b] = *px;
+        if r.max(g).max(b) - r.min(g).min(b) <= NEUTRAL_EPSILON {
+            *px = [g; 3];
         }
     }
 }

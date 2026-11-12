@@ -16,7 +16,11 @@ fn dither_noise(x: u32, row: u32) -> f32 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^= z >> 31;
-    // The top 24 bits, centred: exactly representable in f32, in (−0.5, 0.5).
+    // The top 24 bits, centred on the middle of each of 2^24 slots. The half
+    // added here is not exactly representable in f32 once the integer
+    // reaches 2^23, so those sums are rounded to a whole number. That is
+    // harmless: the noise still stays within ±0.4995 of a step and its mean
+    // is off by less than 0.001 of a step.
     let unit = ((z >> 40) as f32 + 0.5) / 16_777_216.0;
     (unit - 0.5) * (1.0 - 2.0 * DITHER_MARGIN)
 }

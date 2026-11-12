@@ -39,3 +39,27 @@ pub const NEAR_BLACK_THRESHOLD_U16: u16 = 128;
 /// Measured 19 on macOS, rounded up to the next power of two.
 /// Windows: not yet measured.
 pub const NEAR_BLACK_MAX_ERROR_U16: u16 = 32;
+
+/// 8-bit output: a channel whose 8-bit value is at or below this may come
+/// back from a round trip through the working space changed. Channels above
+/// it come back exactly as they went in.
+///
+/// This happens with Adobe RGB only. A channel at 0 or 1 beside bright
+/// channels returns from the working space up to 0.074 of an 8-bit step
+/// high (worst case found: `[0, 215, 225]`), which is more than the dither
+/// in `quantize_u8` allows for, so the dither turns some of those 0s into
+/// 1s. sRGB, ProPhoto, Display P3 and Gray Gamma 2.2 are exact everywhere.
+/// The value is left as it is rather than snapped: this is a recorded limit,
+/// not something corrected.
+///
+/// Checked by the test `eight_bit_identity_is_exact_except_adobe_near_black`
+/// in `tests/color.rs`. On its grid (macOS, Apple M1 Pro, aarch64,
+/// 2026-11-12) only channels at 0 changed; 1 is kept as the limit because a
+/// channel at 1 is also returned slightly high.
+/// Windows: not yet measured.
+pub const NEAR_BLACK_THRESHOLD_U8: u8 = 1;
+
+/// The most 8-bit steps such a near-black channel may change by.
+///
+/// Measured 1 on macOS. Windows: not yet measured.
+pub const NEAR_BLACK_MAX_ERROR_U8: u8 = 1;

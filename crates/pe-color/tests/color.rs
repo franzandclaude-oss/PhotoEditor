@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use lcms2::{CIExyY, CIExyYTRIPLE, Profile, ToneCurve};
+use pe_color::precision::{NEAR_BLACK_MAX_ERROR_U8, NEAR_BLACK_THRESHOLD_U8};
 use pe_color::{Ch, ColorError, FromWorking, IccProfile, ToWorking, quantize_u8, quantize_u16};
 use rayon::prelude::*;
 
@@ -293,6 +294,220 @@ fn grey_to_rgb_output_is_neutral() {
     for px in out.as_chunks::<3>().0 {
         assert!((px[0] - px[1]).abs() < 1e-4 && (px[1] - px[2]).abs() < 1e-4);
     }
+
+    // A full grey ramp, both evenly spaced in linear light and as every
+    // 16-bit Gray Gamma 2.2 value, must come out with r == g == b exactly in
+    // 8 bits, whatever the dither noise at that pixel.
+    let mut ramp: Vec<f32> = (0..=65535u16).map(|v| f32::from(v) / 65535.0).collect();
+    let encoded: Vec<u16> = (0..=65535u16).collect();
+    let mut from_gamma = vec![0f32; encoded.len()];
+    ToWorking::new(&IccProfile::gray_gamma22(), Ch::Gray)
+        .unwrap()
+        .apply_u16(&encoded, &mut from_gamma);
+    ramp.extend_from_slice(&from_gamma);
+
+    let destinations = [
+        ("sRGB", IccProfile::srgb()),
+        ("Adobe RGB", IccProfile::adobe_rgb()),
+        ("ProPhoto", IccProfile::prophoto()),
+        ("Display P3", IccProfile::display_p3()),
+        ("Linear Adobe RGB", IccProfile::linear_adobe_rgb()),
+    ];
+    for (name, profile) in destinations {
+        let from = FromWorking::new(&profile, Ch::Gray, Ch::Rgb).unwrap();
+        let mut rgb = vec![0f32; ramp.len() * 3];
+        from.apply(&ramp, &mut rgb);
+        for px in rgb.as_chunks::<3>().0 {
+            assert!(
+                px[0] == px[1] && px[1] == px[2],
+                "{name}: grey came out as {px:?} before quantising"
+            );
+        }
+        let mut out = vec![0u8; rgb.len()];
+        for row in 0..8 {
+            quantize_u8(&rgb, &mut out, 0, row, 3);
+            let speckled = out
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|px| px[0] != px[1] || px[1] != px[2])
+                .count();
+            assert_eq!(
+                speckled,
+                0,
+                "{name}, row {row}: {speckled} of {} grey pixels are not neutral",
+                ramp.len()
+            );
+        }
+    }
+}
+
+/// An RGB profile with sRGB primaries and a different gamma per channel, as a
+/// calibrated display profile can have. Its neutral grey is not r == g == b.
+fn uneven_gamma_rgb() -> IccProfile {
+    let white = CIExyY {
+        x: 0.3127,
+        y: 0.3290,
+        Y: 1.0,
+    };
+    let primaries = CIExyYTRIPLE {
+        Red: CIExyY {
+            x: 0.64,
+            y: 0.33,
+            Y: 1.0,
+        },
+        Green: CIExyY {
+            x: 0.30,
+            y: 0.60,
+            Y: 1.0,
+        },
+        Blue: CIExyY {
+            x: 0.15,
+            y: 0.06,
+            Y: 1.0,
+        },
+    };
+    let (r, g, b) = (
+        ToneCurve::new(1.8),
+        ToneCurve::new(2.2),
+        ToneCurve::new(2.6),
+    );
+    let profile = Profile::new_rgb(&white, &primaries, &[&r, &g, &b]).unwrap();
+    IccProfile::from_bytes(&profile.icc().unwrap()).unwrap()
+}
+
+#[test]
+fn grey_to_rgb_keeps_a_genuinely_uneven_neutral() {
+    let from = FromWorking::new(&uneven_gamma_rgb(), Ch::Gray, Ch::Rgb).unwrap();
+    let greys = [0.05f32, 0.18, 0.5, 0.8];
+    let mut out = [0f32; 12];
+    from.apply(&greys, &mut out);
+    for (grey, px) in greys.iter().zip(out.as_chunks::<3>().0) {
+        // Encoded value is grey^(1/gamma), so a lower gamma gives a lower one.
+        let want = [
+            grey.powf(1.0 / 1.8),
+            grey.powf(1.0 / 2.2),
+            grey.powf(1.0 / 2.6),
+        ];
+        assert_close(px, &want, 2e-3);
+        assert!(
+            px[1] - px[0] > 0.01 && px[2] - px[1] > 0.01,
+            "grey {grey} was flattened: {px:?}"
+        );
+    }
+}
+
+/// The colours swept by `eight_bit_identity_is_exact_except_adobe_near_black`:
+/// every fifth value in each channel, plus every colour with a 0 or a 1 in
+/// one channel and every third value (and 255) in the other two.
+fn eight_bit_grid() -> Vec<u8> {
+    let mut grid = Vec::new();
+    for r in (0..=255u8).step_by(5) {
+        for g in (0..=255u8).step_by(5) {
+            for b in (0..=255u8).step_by(5) {
+                grid.extend_from_slice(&[r, g, b]);
+            }
+        }
+    }
+    let others: Vec<u8> = (0..=255u8).step_by(3).collect();
+    for dark in [0u8, 1] {
+        for &p in &others {
+            for &q in &others {
+                grid.extend_from_slice(&[dark, p, q]);
+                grid.extend_from_slice(&[p, dark, q]);
+                grid.extend_from_slice(&[p, q, dark]);
+            }
+        }
+    }
+    grid
+}
+
+/// What an 8-bit round trip did to a set of values.
+#[derive(Debug, Default)]
+struct EightBitChanges {
+    /// How many values (pixel, channel, row) came back different.
+    changed: usize,
+    /// The largest change, in 8-bit steps.
+    max_error: u8,
+    /// The highest input value that came back different.
+    highest_changed_input: u8,
+    /// One example: (input pixel, output pixel).
+    example: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Sends 8-bit values to the working space, back to the same profile and
+/// through `quantize_u8` at several rows, so each pixel meets several
+/// different dither noises.
+fn eight_bit_round_trip(profile: &IccProfile, ch: Ch, src: &[u8]) -> EightBitChanges {
+    let channels = match ch {
+        Ch::Gray => 1,
+        Ch::Rgb => 3,
+    };
+    let to = ToWorking::new(profile, ch).unwrap();
+    let from = FromWorking::new(profile, ch, ch).unwrap();
+    let mut working = vec![0f32; src.len()];
+    to.apply_u8(src, &mut working);
+    let mut encoded = vec![0f32; src.len()];
+    from.apply(&working, &mut encoded);
+
+    let mut changes = EightBitChanges::default();
+    let mut out = vec![0u8; src.len()];
+    for row in 0..16 {
+        quantize_u8(&encoded, &mut out, 0, row, channels as u32);
+        for (want, got) in src.chunks_exact(channels).zip(out.chunks_exact(channels)) {
+            for (&w, &g) in want.iter().zip(got) {
+                if w != g {
+                    changes.changed += 1;
+                    changes.max_error = changes.max_error.max(w.abs_diff(g));
+                    changes.highest_changed_input = changes.highest_changed_input.max(w);
+                    changes
+                        .example
+                        .get_or_insert_with(|| (want.to_vec(), got.to_vec()));
+                }
+            }
+        }
+    }
+    changes
+}
+
+#[test]
+fn eight_bit_identity_is_exact_except_adobe_near_black() {
+    let grid = eight_bit_grid();
+    let exact = [
+        ("sRGB", IccProfile::srgb()),
+        ("ProPhoto", IccProfile::prophoto()),
+        ("Display P3", IccProfile::display_p3()),
+    ];
+    for (name, profile) in exact {
+        let changes = eight_bit_round_trip(&profile, Ch::Rgb, &grid);
+        assert_eq!(changes.changed, 0, "{name} is not exact: {changes:?}");
+    }
+
+    let greys: Vec<u8> = (0..=255u8).collect();
+    let changes = eight_bit_round_trip(&IccProfile::gray_gamma22(), Ch::Gray, &greys);
+    assert_eq!(
+        changes.changed, 0,
+        "Gray Gamma 2.2 is not exact: {changes:?}"
+    );
+
+    // The known limit: see `pe_color::precision`.
+    let changes = eight_bit_round_trip(&IccProfile::adobe_rgb(), Ch::Rgb, &grid);
+    println!("Adobe RGB 8-bit round trip: {changes:?}");
+    assert!(
+        changes.max_error <= NEAR_BLACK_MAX_ERROR_U8,
+        "Adobe RGB moved a value too far: {changes:?}"
+    );
+    assert!(
+        changes.highest_changed_input <= NEAR_BLACK_THRESHOLD_U8,
+        "Adobe RGB changed a channel that was not near black: {changes:?}"
+    );
+    // The worst case found in review, stated outright.
+    let changes = eight_bit_round_trip(&IccProfile::adobe_rgb(), Ch::Rgb, &[0, 215, 225]);
+    assert!(
+        changes.max_error <= NEAR_BLACK_MAX_ERROR_U8
+            && changes.highest_changed_input <= NEAR_BLACK_THRESHOLD_U8,
+        "{changes:?}"
+    );
 }
 
 /// One line of the near-black measurement.
