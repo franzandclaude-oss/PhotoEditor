@@ -11,6 +11,8 @@ pub enum IoError {
     Unsupported { found: String },
     #[error("The file appears to be damaged or incomplete.")]
     Truncated,
+    #[error("This file can't be written ({0}).")]
+    Write(String),
     #[error("This image is too large to open ({0}).")]
     TooLarge(String),
     /// Not a failure: another reader holds the one large decoded LZW strip.

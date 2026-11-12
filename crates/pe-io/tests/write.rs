@@ -1,0 +1,244 @@
+//! Writing JPEGs, and the details written into them. Each file is read
+//! back with a different library from the one that wrote it.
+//!
+//! The TIFF writer of this task is not built yet (it is not part of the
+//! first milestone); its tests join this file when it is.
+
+#![allow(clippy::unwrap_used)]
+
+use pe_io::{ExportMeta, IoError, JpegWriteOpts, build_xmp, write_jpeg};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+
+const W: u32 = 70;
+const H: u32 = 130;
+
+/// A smooth pattern, so that JPEG keeps it closely.
+fn pattern() -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((W * H * 3) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            rgb.extend_from_slice(&[(x * 3) as u8, (y * 255 / H) as u8, ((x + y) / 2) as u8]);
+        }
+    }
+    rgb
+}
+
+/// Bytes standing in for a profile: long enough to need two segments.
+fn fake_icc() -> Vec<u8> {
+    let mut x = 0x1234_5678u32;
+    (0..70_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+fn opts(meta: Option<ExportMeta>) -> JpegWriteOpts {
+    JpegWriteOpts {
+        width: W,
+        height: H,
+        quality: 92,
+        icc: fake_icc(),
+        ppi: Some(360.0),
+        meta,
+    }
+}
+
+fn details() -> ExportMeta {
+    ExportMeta {
+        film_stock: Some("Kodak Gold 200".into()),
+        camera: Some("Minolta X-700".into()),
+        location: Some("Whitby".into()),
+        copyright: Some("A & B <c>".into()),
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn jpeg_has_icc_and_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.jpg");
+    let file = std::fs::File::create(&path).unwrap();
+    write_jpeg(file, opts(None), &pattern()).unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    let pixels = decoder.decode().unwrap();
+    let info = decoder.info().unwrap();
+    assert_eq!((info.width, info.height), (70, 130));
+    assert_eq!(info.components, 3);
+    // The size on paper, read from the JFIF header itself: 360 per inch.
+    assert_eq!(&bytes[2..4], &[0xFF, 0xE0]);
+    assert_eq!(&bytes[6..11], b"JFIF\0");
+    assert_eq!(&bytes[13..18], &[1, 0x01, 0x68, 0x01, 0x68]);
+    assert_eq!(decoder.icc_profile().unwrap(), fake_icc());
+
+    // The picture is the one that went in, near enough.
+    let source = pattern();
+    assert_eq!(pixels.len(), source.len());
+    let worst = pixels
+        .iter()
+        .zip(&source)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 24, "worst difference {worst}");
+
+    // No details were given, so none are written.
+    assert!(decoder.exif().is_none());
+    assert!(decoder.xmp().is_none());
+    assert!(!contains(&bytes, b"Exif\0\0"));
+    assert!(!contains(&bytes, b"ns.adobe.com/xap"));
+}
+
+#[test]
+fn jpeg_to_memory() {
+    let mut bytes = Vec::new();
+    write_jpeg(&mut bytes, opts(Some(ExportMeta::default())), &pattern()).unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+    assert_eq!(&bytes[bytes.len() - 2..], &[0xFF, 0xD9]);
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    assert_eq!(decoder.decode().unwrap().len(), pattern().len());
+    // Empty details are no details.
+    assert!(!contains(&bytes, b"Exif\0\0"));
+    assert!(!contains(&bytes, b"ns.adobe.com/xap"));
+
+    // No profile and no size on paper is still a JPEG.
+    let plain = JpegWriteOpts {
+        icc: Vec::new(),
+        ppi: None,
+        ..opts(None)
+    };
+    let mut bytes = Vec::new();
+    write_jpeg(&mut bytes, plain, &pattern()).unwrap();
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    decoder.decode().unwrap();
+    assert!(decoder.icc_profile().is_none());
+}
+
+/// The strings of a little-endian Exif block's first directory, by tag.
+fn exif_strings(tiff: &[u8]) -> Vec<(u16, String)> {
+    let u16_at = |at: usize| u16::from_le_bytes([tiff[at], tiff[at + 1]]);
+    let u32_at = |at: usize| {
+        u32::from_le_bytes([tiff[at], tiff[at + 1], tiff[at + 2], tiff[at + 3]]) as usize
+    };
+    assert_eq!(&tiff[..4], b"II*\0");
+    let ifd = u32_at(4);
+    let count = usize::from(u16_at(ifd));
+    let mut found = Vec::new();
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12;
+        let (tag, kind, len) = (u16_at(entry), u16_at(entry + 2), u32_at(entry + 4));
+        assert_eq!(kind, 2, "ASCII");
+        let at = if len <= 4 {
+            entry + 8
+        } else {
+            u32_at(entry + 8)
+        };
+        let text = &tiff[at..at + len];
+        assert_eq!(text.last(), Some(&0), "ends with NUL");
+        found.push((tag, String::from_utf8(text[..len - 1].to_vec()).unwrap()));
+    }
+    assert_eq!(u32_at(ifd + 2 + count * 12), 0, "no further directory");
+    found
+}
+
+#[test]
+fn jpeg_exif_has_model_and_copyright() {
+    let mut bytes = Vec::new();
+    write_jpeg(&mut bytes, opts(Some(details())), &pattern()).unwrap();
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    decoder.decode().unwrap();
+
+    let exif = decoder.exif().unwrap().clone();
+    // Some readers hand the block over with its six-byte label, some without.
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
+    assert_eq!(
+        exif_strings(tiff),
+        vec![
+            (0x0110, "Minolta X-700".to_string()),
+            (0x8298, "A & B <c>".to_string()),
+        ]
+    );
+
+    let xmp = String::from_utf8(decoder.xmp().unwrap().clone()).unwrap();
+    assert!(xmp.contains("Kodak Gold 200"));
+    assert!(xmp.contains("Whitby"));
+
+    // Only what is set is written: a short camera name, and nothing else.
+    let only_camera = ExportMeta {
+        camera: Some("OM1".into()),
+        ..ExportMeta::default()
+    };
+    let mut bytes = Vec::new();
+    write_jpeg(&mut bytes, opts(Some(only_camera)), &pattern()).unwrap();
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    decoder.decode().unwrap();
+    let exif = decoder.exif().unwrap().clone();
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
+    assert_eq!(exif_strings(tiff), vec![(0x0110, "OM1".to_string())]);
+}
+
+#[test]
+fn xmp_escapes_markup() {
+    let packet = build_xmp(&details());
+    assert!(packet.contains("A &amp; B &lt;c&gt;"));
+    assert!(!packet.contains("A & B"));
+    assert!(packet.contains("<dc:subject>"));
+    assert!(packet.contains("Kodak Gold 200"));
+    assert!(packet.contains("Film: Kodak Gold 200"));
+    assert!(packet.contains("<tiff:Model>Minolta X-700</tiff:Model>"));
+    assert!(packet.contains("<Iptc4xmpCore:Location>Whitby</Iptc4xmpCore:Location>"));
+    assert!(packet.starts_with("<?xpacket begin="));
+    assert!(packet.trim_end().ends_with("<?xpacket end=\"w\"?>"));
+
+    // Only fields that are set appear.
+    let only_place = ExportMeta {
+        location: Some("Agonda \"Nico's\"".into()),
+        ..ExportMeta::default()
+    };
+    let packet = build_xmp(&only_place);
+    assert!(packet.contains("Agonda &quot;Nico&apos;s&quot;"));
+    assert!(!packet.contains("dc:rights"));
+    assert!(!packet.contains("dc:subject"));
+    assert!(!packet.contains("dc:description"));
+    assert!(!packet.contains("tiff:Model"));
+}
+
+#[test]
+fn jpeg_refuses_what_it_cannot_hold() {
+    // The wrong amount of pixels.
+    let mut bytes = Vec::new();
+    let short = &pattern()[3..];
+    assert!(matches!(
+        write_jpeg(&mut bytes, opts(None), short),
+        Err(IoError::Write(_))
+    ));
+    assert!(bytes.is_empty());
+
+    // Nothing to write.
+    let empty = JpegWriteOpts {
+        width: 0,
+        ..opts(None)
+    };
+    assert!(write_jpeg(&mut bytes, empty, &[]).is_err());
+
+    // A JPEG cannot be more than 65,535 pixels on a side.
+    let wide = JpegWriteOpts {
+        width: 70_000,
+        height: 1,
+        ..opts(None)
+    };
+    assert!(matches!(
+        write_jpeg(&mut bytes, wide, &vec![0u8; 210_000]),
+        Err(IoError::TooLarge(_))
+    ));
+    assert!(bytes.is_empty());
+}

@@ -9,8 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jpeg-encoder = "0.7.1"
+serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2"
 weezl = "0.2.1"
 
 [dev-dependencies]
 pe-testkit = { path = "../pe-testkit" }
+tempfile = "3.27.0"
+zune-jpeg = "0.5.15"
