@@ -2466,6 +2466,13 @@ name = "pe-app"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "pe-color",
+ "pe-engine",
+ "pe-io",
+ "pe-testkit",
+ "rayon",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
