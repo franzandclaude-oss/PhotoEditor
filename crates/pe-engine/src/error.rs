@@ -13,6 +13,9 @@ pub enum EngineError {
     SourceChanged,
     #[error("Cancelled.")]
     Cancelled,
+    /// A tile, level or row that the picture does not have was asked for.
+    #[error("That part of the picture doesn't exist.")]
+    OutOfRange,
 }
 
 impl From<std::io::Error> for EngineError {

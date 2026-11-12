@@ -1,13 +1,16 @@
 //! The engine's foundations: pixel buffers at native depth, the pyramid of
 //! reduced levels, loading a scan, its fingerprint, and the memory ledger
 //! that every whole-image buffer in the process is counted by; and the edit
-//! document, with the film setup, input profile and rotation it records.
+//! document, with the film setup, input profile and rotation it records;
+//! and the renderer, which turns a scan and a document into finished 8-bit
+//! tiles on the CPU, with the cache of working-space tiles behind it.
 //!
 //! No whole-image buffer is allocated before the ledger ([`ScanMemory`]) has
 //! granted its bytes, and the bytes go back only when the buffer is dropped.
 //! Buffers are shared (`Arc`), never copied, between the open photo, a
 //! rebuild of the reduced levels and an export.
 
+mod cache;
 mod classify;
 mod doc;
 mod error;
@@ -19,9 +22,11 @@ mod linearize;
 mod memory;
 mod pyramid;
 mod raster;
+mod render;
 mod scan;
 mod source;
 
+pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
@@ -33,5 +38,6 @@ pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};
 pub use raster::{Raster, ch_of, channel_count};
+pub use render::{DisplayTile, GUTTER, RenderStats, Renderer, render_preview};
 pub use scan::{LoadHooks, Progress, Scan, load_scan, load_scan_hooked, peek_meta, quick_preview};
 pub use source::{ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked};
