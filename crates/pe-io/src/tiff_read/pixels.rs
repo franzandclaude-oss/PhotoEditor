@@ -22,6 +22,10 @@ pub const LARGE_STRIP_BYTES: u64 = 16 * 1024 * 1024;
 /// File bytes are moved through a buffer of this size.
 const CHUNK: usize = 64 * 1024;
 
+/// A decoded strip's buffer starts at this size (or the strip's, if that is
+/// smaller) and doubles as the decoder fills it, up to the strip's size.
+const FIRST_DECODED_BYTES: usize = 256 * 1024;
+
 static LARGE_STRIP_HELD: AtomicBool = AtomicBool::new(false);
 
 /// The right to hold one large decoded LZW strip. Process-wide: held by at
@@ -162,13 +166,44 @@ impl<R: Read + Seek> TiffSource<R> {
         let n = (rows as usize)
             .checked_mul(shape.row_samples)
             .ok_or_else(|| read_error("too many rows were asked for"))?;
+        // If these rows need the large-strip permit, it is taken before the
+        // rows are allocated: a busy reader allocates nothing.
+        let mut permit = self.permit_for(page, y0, rows, &shape)?;
         let mut samples = Samples::try_with_len(shape.depth, n)?;
         let out = match &mut samples {
             Samples::U8(v) => Out::U8(v),
             Samples::U16(v) => Out::U16(v),
         };
-        self.read_into(page, y0, rows, out)?;
+        self.read_into(page, y0, rows, out, &mut permit)?;
         Ok(samples)
+    }
+
+    /// Takes the large-strip permit ahead of a read that is going to need
+    /// it and does not have it; `Busy` if another reader holds it. `None`
+    /// when the read can do without, or this reader holds the permit now.
+    fn permit_for(
+        &self,
+        page: usize,
+        y0: u32,
+        rows: u32,
+        shape: &Shape,
+    ) -> Result<Option<StripPermit>, IoError> {
+        if rows == 0 || !matches!(shape.compression, Compression::Lzw { .. }) {
+            return Ok(None);
+        }
+        let Some(rows_per_strip) = self.layouts[page].as_ref().map(|l| l.rows_per_strip) else {
+            return Ok(None);
+        };
+        // The first strip of the read is its largest: only the last strip of
+        // a page is shorter than the others.
+        let first_row = y0 / rows_per_strip * rows_per_strip;
+        let strip_rows = rows_per_strip.min(shape.height - first_row);
+        let large = u64::from(strip_rows) * shape.row_bytes as u64 > LARGE_STRIP_BYTES;
+        let holds_permit = self.cached.as_ref().is_some_and(|c| c.permit.is_some());
+        if large && !holds_permit {
+            return Ok(Some(try_large_strip_permit().ok_or(IoError::Busy)?));
+        }
+        Ok(None)
     }
 
     /// The same, into a caller-owned slice; the page must be 8-bit and the
@@ -180,7 +215,7 @@ impl<R: Read + Seek> TiffSource<R> {
         rows: u32,
         out: &mut [u8],
     ) -> Result<(), IoError> {
-        self.read_into(page, y0, rows, Out::U8(out))
+        self.read_into(page, y0, rows, Out::U8(out), &mut None)
     }
 
     /// The same, into a caller-owned slice; the page must be 16-bit and the
@@ -192,7 +227,7 @@ impl<R: Read + Seek> TiffSource<R> {
         rows: u32,
         out: &mut [u16],
     ) -> Result<(), IoError> {
-        self.read_into(page, y0, rows, Out::U16(out))
+        self.read_into(page, y0, rows, Out::U16(out), &mut None)
     }
 
     /// Checks the request against the page and describes the page.
@@ -200,11 +235,11 @@ impl<R: Read + Seek> TiffSource<R> {
         let info = self
             .pages
             .get(page)
-            .ok_or_else(|| read_error(format!("it has no page {}", page + 1)))?;
+            .ok_or_else(|| read_error(format!("it has no page {}", page.saturating_add(1))))?;
         if !self.page_is_readable(page) {
             return Err(read_error(format!(
                 "page {} is in a format that cannot be read",
-                page + 1
+                page.saturating_add(1)
             )));
         }
         if y0.checked_add(rows).is_none_or(|end| end > info.height) {
@@ -228,12 +263,15 @@ impl<R: Read + Seek> TiffSource<R> {
         })
     }
 
+    /// `permit` is a large-strip permit the caller took ahead of the read,
+    /// if it took one; the first large strip decoded uses it.
     fn read_into(
         &mut self,
         page: usize,
         y0: u32,
         rows: u32,
         mut out: Out<'_>,
+        permit: &mut Option<StripPermit>,
     ) -> Result<(), IoError> {
         let shape = self.shape(page, y0, rows)?;
         if out.depth() != shape.depth {
@@ -267,7 +305,7 @@ impl<R: Read + Seek> TiffSource<R> {
                 Compression::None => self.read_plain(page, strip, skip, &mut out, dest)?,
                 Compression::Lzw { predictor2 } => {
                     let strip_rows = rows_per_strip.min(shape.height - first_row);
-                    self.decode_strip(page, strip, strip_rows, predictor2, &shape)?;
+                    self.decode_strip(page, strip, strip_rows, predictor2, &shape, permit)?;
                     let Some(cached) = &self.cached else {
                         return Err(IoError::Truncated);
                     };
@@ -340,9 +378,11 @@ impl<R: Read + Seek> TiffSource<R> {
 
     /// Makes `strip` of `page` the cached strip, decoding it if it is not.
     ///
-    /// A strip above `LARGE_STRIP_BYTES` needs the process-wide permit; if
-    /// another reader has it, this returns `Busy` at once and allocates
-    /// nothing. A failed decode leaves no strip cached and no permit held.
+    /// A strip above `LARGE_STRIP_BYTES` needs the process-wide permit:
+    /// the one this reader holds, or `ready` if the caller took one ahead,
+    /// or a new one. If another reader has it, this returns `Busy` at once
+    /// and allocates nothing. A failed decode leaves no strip cached and no
+    /// permit held.
     fn decode_strip(
         &mut self,
         page: usize,
@@ -350,6 +390,7 @@ impl<R: Read + Seek> TiffSource<R> {
         strip_rows: u32,
         predictor2: bool,
         shape: &Shape,
+        ready: &mut Option<StripPermit>,
     ) -> Result<(), IoError> {
         if self
             .cached
@@ -371,7 +412,10 @@ impl<R: Read + Seek> TiffSource<R> {
         // before anything is allocated.
         let holds_permit = self.cached.as_ref().is_some_and(|c| c.permit.is_some());
         let new_permit = if large && !holds_permit {
-            Some(try_large_strip_permit().ok_or(IoError::Busy)?)
+            match ready.take() {
+                Some(permit) => Some(permit),
+                None => Some(try_large_strip_permit().ok_or(IoError::Busy)?),
+            }
         } else {
             None
         };
@@ -391,6 +435,9 @@ impl<R: Read + Seek> TiffSource<R> {
         let permit = if large {
             new_permit.or(old_permit)
         } else {
+            // The large buffer, if there was one, is gone: the permit goes
+            // back now, not after the small strip has been decoded.
+            drop(old_permit);
             None
         };
         let mut next = CachedStrip {
@@ -400,9 +447,6 @@ impl<R: Read + Seek> TiffSource<R> {
             permit,
         };
         // From here an early return drops `next`: buffer first, then permit.
-        next.data.clear();
-        next.data.try_reserve_exact(decoded).map_err(no_memory)?;
-        next.data.resize(decoded, 0);
 
         self.position = None;
         self.reader.seek(SeekFrom::Start(offset))?;
@@ -412,6 +456,7 @@ impl<R: Read + Seek> TiffSource<R> {
             byte_count,
             &mut self.scratch,
             &mut next.data,
+            decoded,
         )?;
 
         if shape.depth == SampleDepth::U16 && self.big_endian != cfg!(target_endian = "big") {
@@ -429,24 +474,47 @@ impl<R: Read + Seek> TiffSource<R> {
     }
 }
 
+/// Lengthens `out` (with zeros) towards `expected` bytes: to the first size
+/// if it is empty, otherwise to twice its length, and never past `expected`.
+fn grow(out: &mut Vec<u8>, expected: usize) -> Result<(), IoError> {
+    let target = out
+        .len()
+        .saturating_mul(2)
+        .max(FIRST_DECODED_BYTES)
+        .min(expected);
+    if target > out.capacity() {
+        out.try_reserve_exact(target - out.len())
+            .map_err(no_memory)?;
+    }
+    out.resize(target, 0);
+    Ok(())
+}
+
 /// Decodes one LZW strip of `byte_count` bytes, from where the reader
-/// stands, into exactly `out`. Never produces more than `out` holds; a strip
-/// that ends before `out` is full is an error.
+/// stands, into `out`, which ends exactly `expected` bytes long. Never
+/// produces more than that; a strip that ends before is an error.
+///
+/// `out` grows as decoded bytes arrive, so the memory used follows what the
+/// strip really holds (at most twice that, and never more than `expected`),
+/// not what the file says it holds.
 fn inflate<R: Read>(
     reader: &mut R,
     byte_count: usize,
     scratch: &mut [u8],
-    out: &mut [u8],
+    out: &mut Vec<u8>,
+    expected: usize,
 ) -> Result<(), IoError> {
+    out.clear();
+    if expected == 0 {
+        return Ok(());
+    }
     // Stops as soon as `out` is full, without looking at what follows.
     let mut decoder = Configuration::with_tiff_size_switch(BitOrder::Msb, 8)
         .with_yield_on_full_buffer(true)
         .build();
     let mut left = byte_count;
     let mut filled = 0;
-    if out.is_empty() {
-        return Ok(());
-    }
+    grow(out, expected)?;
     loop {
         let n = left.min(scratch.len());
         reader
@@ -458,7 +526,7 @@ fn inflate<R: Read>(
             let result = decoder.decode_bytes(input, &mut out[filled..]);
             input = &input[result.consumed_in..];
             filled += result.consumed_out;
-            if filled == out.len() {
+            if filled == expected {
                 return Ok(());
             }
             match result.status {
@@ -466,6 +534,11 @@ fn inflate<R: Read>(
                 // The strip says it is over, with rows still missing.
                 Ok(LzwStatus::Done) => return Err(IoError::Truncated),
                 Ok(LzwStatus::Ok | LzwStatus::NoProgress) => {}
+            }
+            if filled == out.len() {
+                // Everything so far was real data: make room for more.
+                grow(out, expected)?;
+                continue;
             }
             if input.is_empty() && left > 0 {
                 break; // fetch the next piece of the strip

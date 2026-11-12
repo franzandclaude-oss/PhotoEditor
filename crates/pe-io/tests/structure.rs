@@ -319,6 +319,70 @@ fn other_unsupported_layouts_name_what_was_found() {
 }
 
 #[test]
+fn malformed_format_tags_are_unsupported_not_defaulted() {
+    // Each case replaces or adds one entry of a valid 4×4 8-bit grey page
+    // with one that is there but is not a single number. Falling back to
+    // the tag's default would read the pixels the wrong way.
+    let two = |tag: u16| at(tag, common::SHORT, 2, 0x0001_0001);
+    let text = |tag: u16| at(tag, 2, 1, 1);
+    let cases = [
+        ("Compression", two(259)),
+        ("Compression as text", text(259)),
+        ("FillOrder", two(266)),
+        ("SamplesPerPixel", two(277)),
+        ("RowsPerStrip", two(278)),
+        ("PlanarConfiguration", two(284)),
+        ("Predictor", two(317)),
+        ("Predictor as text", text(317)),
+    ];
+    for (name, change) in cases {
+        let added = usize::from(!matches!(change.tag, 259 | 277 | 278));
+        let mut entries = common::small_gray_page(common::tail_at(9 + added));
+        match entries.iter_mut().find(|e| e.tag == change.tag) {
+            Some(entry) => *entry = change,
+            None => entries.push(change),
+        }
+        entries.sort_by_key(|e| e.tag);
+        let file = common::one_page(&entries, &[0; 16]);
+        match open(&file) {
+            Err(IoError::Unsupported { found }) => {
+                assert!(found.contains("cannot be understood"), "{name}: {found}");
+            }
+            other => panic!("{name}: expected Unsupported, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn reversed_bit_order_is_unsupported() {
+    let page = |fill_order: u16| {
+        let mut entries = common::small_gray_page(common::tail_at(10));
+        entries.push(short(266, fill_order));
+        entries.sort_by_key(|e| e.tag);
+        common::one_page(&entries, &[0; 16])
+    };
+    assert!(open(&page(1)).is_ok());
+    for value in [2, 0, 7] {
+        match open(&page(value)) {
+            Err(IoError::Unsupported { found }) => {
+                assert!(found.contains("bit order"), "{found}");
+            }
+            other => panic!("FillOrder {value}: expected Unsupported, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn lzw_strip_over_the_limit_is_too_large() {
+    let file = common::hostile_lzw_strip_over_limit();
+    assert!(matches!(open(&file), Err(IoError::TooLarge(_))));
+    // The same strip without compression is not held whole, so it is not
+    // this limit that refuses it.
+    let file = common::hostile_strip_past_end();
+    assert!(matches!(open(&file), Err(IoError::Truncated)));
+}
+
+#[test]
 fn big_endian_parses() {
     let pages = [
         PageSpec {

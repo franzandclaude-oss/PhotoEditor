@@ -180,6 +180,15 @@ fn rows_out_of_range_is_error() {
         ));
         // A page the file does not have.
         assert!(matches!(src.read_rows(1, 0, 1), Err(IoError::Read(_))));
+        assert!(matches!(
+            src.read_rows(usize::MAX, 0, 1),
+            Err(IoError::Read(_))
+        ));
+        let mut one_row = [0u8; 37 * 3];
+        assert!(matches!(
+            src.read_rows_into_u8(usize::MAX, 0, 1, &mut one_row),
+            Err(IoError::Read(_))
+        ));
         // A slice of the wrong length is refused, not half filled.
         let mut short_out = [0u8; 37 * 3 - 1];
         assert!(matches!(
@@ -317,6 +326,43 @@ fn golden_from_other_software() {
         let got = src.read_rows(0, y, 1).unwrap();
         assert_pattern(&got, 16, y, 1, Depth::U16, Chan::Rgb);
     }
+}
+
+/// Makes the Predictor entry (one SHORT of value 2) claim two values.
+fn spoil_predictor(file: &mut [u8]) {
+    let at = file
+        .windows(12)
+        .position(|w| w == [0x3d, 1, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0])
+        .unwrap();
+    file[at + 4] = 2;
+}
+
+#[test]
+fn malformed_predictor_is_refused_not_ignored() {
+    // Read as "no predictor", these rows would come back as differences.
+    let spec = PageSpec {
+        comp: Comp::LzwPredictor2,
+        ..PageSpec::new(37, 29, Depth::U16, Chan::Rgb)
+    };
+    let mut file = write_tiff(std::slice::from_ref(&spec), Endian::Little);
+    spoil_predictor(&mut file);
+    match open(&file) {
+        Err(IoError::Unsupported { found }) => {
+            assert!(found.contains("predictor"), "{found}");
+        }
+        other => panic!("expected Unsupported, got {:?}", other.map(|_| ())),
+    }
+
+    // On a second page it makes a thumbnail that is listed but not read.
+    let image = PageSpec::new(64, 48, Depth::U8, Chan::Rgb);
+    let mut file = write_tiff(&[image, spec], Endian::Little);
+    spoil_predictor(&mut file);
+    let mut src = open(&file).unwrap();
+    assert_eq!(src.pages()[1].role, PageRole::Thumbnail);
+    assert!(!src.page_is_readable(1));
+    assert!(matches!(src.read_rows(1, 0, 1), Err(IoError::Read(_))));
+    let got = src.read_rows(0, 0, 48).unwrap();
+    assert_pattern(&got, 64, 0, 48, Depth::U8, Chan::Rgb);
 }
 
 #[test]

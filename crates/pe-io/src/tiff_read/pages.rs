@@ -3,7 +3,8 @@
 
 use super::ifd::{self, RawFile, RawIfd};
 use crate::IoError;
-use crate::limits::{MAX_LZW_EXPANSION, MAX_PIXELS, MAX_SIDE, MAX_TAG_BYTES};
+use crate::limits::{MAX_LZW_EXPANSION, MAX_LZW_STRIP_BYTES, MAX_PIXELS, MAX_SIDE, MAX_TAG_BYTES};
+use std::cell::RefCell;
 use std::io::{Read, Seek};
 
 /// Bits per sample of a page.
@@ -127,11 +128,34 @@ fn unsupported(found: impl Into<String>) -> IoError {
     }
 }
 
+/// The value of a tag that must hold one number; `None` when the directory
+/// does not have the tag. A tag that is there but is not a single BYTE,
+/// SHORT or LONG is an error, never the tag's default: guessing what it
+/// meant would read the pixels the wrong way. `what` names it in plain words.
+fn single(file: &RawFile, dir: &RawIfd, tag: u16, what: &str) -> Result<Option<u32>, IoError> {
+    match dir.get(tag) {
+        None => Ok(None),
+        Some(entry) => match file.scalar(entry) {
+            Some(value) => Ok(Some(value)),
+            None => Err(unsupported(format!("{what} that cannot be understood"))),
+        },
+    }
+}
+
 fn describe<R: Read + Seek>(file: &RawFile, r: &mut R, dir: &RawIfd) -> Described {
     let scalar = |tag: u16| dir.get(tag).and_then(|e| file.scalar(e));
-    let mut problem: Option<IoError> = None;
-    let mut flag = |err: IoError| {
-        problem.get_or_insert(err);
+    // The first problem met is the one reported.
+    let problem: RefCell<Option<IoError>> = RefCell::new(None);
+    let flag = |err: IoError| {
+        problem.borrow_mut().get_or_insert(err);
+    };
+    // A malformed tag is flagged; the page is then described as if the tag
+    // were missing, but it will not be read.
+    let number = |tag: u16, what: &str| -> Option<u32> {
+        single(file, dir, tag, what).unwrap_or_else(|err| {
+            flag(err);
+            None
+        })
     };
 
     if [
@@ -146,8 +170,8 @@ fn describe<R: Read + Seek>(file: &RawFile, r: &mut R, dir: &RawIfd) -> Describe
         flag(unsupported("a tiled layout"));
     }
 
-    let samples = scalar(ifd::SAMPLES_PER_PIXEL).unwrap_or(1);
-    let (channels, expected) = match scalar(ifd::PHOTOMETRIC) {
+    let samples = number(ifd::SAMPLES_PER_PIXEL, "a channel count").unwrap_or(1);
+    let (channels, expected) = match number(ifd::PHOTOMETRIC, "a colour type") {
         Some(1) => (Channels::Gray, 1),
         Some(2) => (Channels::Rgb, 3),
         other => {
@@ -215,8 +239,8 @@ fn describe<R: Read + Seek>(file: &RawFile, r: &mut R, dir: &RawIfd) -> Describe
         }));
     }
 
-    let predictor = scalar(ifd::PREDICTOR).unwrap_or(1);
-    let compression = match scalar(ifd::COMPRESSION).unwrap_or(1) {
+    let predictor = number(ifd::PREDICTOR, "a predictor setting").unwrap_or(1);
+    let compression = match number(ifd::COMPRESSION, "a compression setting").unwrap_or(1) {
         1 => Compression::None,
         5 => Compression::Lzw {
             predictor2: predictor == 2,
@@ -239,8 +263,19 @@ fn describe<R: Read + Seek>(file: &RawFile, r: &mut R, dir: &RawIfd) -> Describe
         (_, n) => flag(unsupported(format!("predictor {n}"))),
     }
 
-    if samples > 1 && scalar(ifd::PLANAR_CONFIGURATION) == Some(2) {
-        flag(unsupported("separate colour planes"));
+    let planar = number(ifd::PLANAR_CONFIGURATION, "a colour-plane setting").unwrap_or(1);
+    if samples > 1 {
+        match planar {
+            1 => {}
+            2 => flag(unsupported("separate colour planes")),
+            n => flag(unsupported(format!("colour-plane layout {n}"))),
+        }
+    }
+
+    match number(ifd::FILL_ORDER, "a bit order setting").unwrap_or(1) {
+        1 => {}
+        2 => flag(unsupported("a reversed bit order")),
+        n => flag(unsupported(format!("bit order {n}"))),
     }
 
     Described {
@@ -249,7 +284,7 @@ fn describe<R: Read + Seek>(file: &RawFile, r: &mut R, dir: &RawIfd) -> Describe
         depth,
         channels,
         compression,
-        problem,
+        problem: problem.into_inner(),
     }
 }
 
@@ -274,9 +309,8 @@ fn strips<R: Read + Seek>(
     dir: &RawIfd,
     page: &Described,
 ) -> Result<StripLayout, IoError> {
-    let rows_per_strip = dir
-        .get(ifd::ROWS_PER_STRIP)
-        .and_then(|e| file.scalar(e))
+    // Without the tag, the page is one strip.
+    let rows_per_strip = single(file, dir, ifd::ROWS_PER_STRIP, "a rows-per-strip setting")?
         .unwrap_or(u32::MAX)
         .min(page.height);
     if rows_per_strip == 0 {
@@ -308,6 +342,13 @@ fn strips<R: Read + Seek>(
         };
         if !enough {
             return Err(IoError::Truncated);
+        }
+        // An LZW strip is decoded whole, so its size is limited too.
+        if matches!(page.compression, Compression::Lzw { .. }) && decoded > MAX_LZW_STRIP_BYTES {
+            return Err(IoError::TooLarge(format!(
+                "one compressed piece of it unpacks to {} MB",
+                decoded >> 20
+            )));
         }
     }
     Ok(StripLayout {

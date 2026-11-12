@@ -179,3 +179,31 @@ pub fn oversized_xmp_tag() -> Vec<u8> {
     entries.push(at(700, BYTE, 65 << 20, tail));
     one_page(&entries, &[0; 16])
 }
+
+/// The same page as one LZW strip of 600 kB: enough to decode to its
+/// 2.4 GB by the expansion rule, but more than one strip may hold.
+pub fn hostile_lzw_strip_over_limit() -> Vec<u8> {
+    big_rgb16(5, 600_000, 600_000)
+}
+
+/// An 8-bit RGB page in one LZW strip whose compressed bytes are `payload`.
+pub fn lzw_rgb8_page(width: u32, height: u32, payload: &[u8]) -> Vec<u8> {
+    let tail = tail_at(9);
+    let entries = [
+        long(256, width),
+        long(257, height),
+        at(258, SHORT, 3, tail),
+        short(259, 5),
+        short(262, 2),
+        long(273, tail + 6),
+        short(277, 3),
+        long(278, height),
+        long(279, payload.len() as u32),
+    ];
+    let mut data = [8u16; 3]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<u8>>();
+    data.extend(payload);
+    one_page(&entries, &data)
+}

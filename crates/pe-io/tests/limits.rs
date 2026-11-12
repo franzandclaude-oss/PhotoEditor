@@ -82,6 +82,10 @@ fn hostile_headers_allocate_almost_nothing() {
         ("strip past the end", common::hostile_strip_past_end()),
         ("tiny LZW payload", common::hostile_lzw_tiny_payload()),
         ("oversized tag", common::oversized_xmp_tag()),
+        (
+            "LZW strip over 1 GiB",
+            common::hostile_lzw_strip_over_limit(),
+        ),
     ];
     for (name, bytes) in &headers {
         let (result, peak) = peak_during(|| TiffSource::open(Cursor::new(&bytes[..])));
@@ -98,6 +102,10 @@ fn hostile_headers_allocate_almost_nothing() {
     assert!(matches!(open(&headers[1].1), Err(IoError::Truncated)));
     assert!(matches!(open(&headers[2].1), Err(IoError::Truncated)));
     assert!(matches!(open(&headers[3].1), Err(IoError::TooLarge(_))));
+    match open(&headers[4].1) {
+        Err(IoError::TooLarge(why)) => assert!(why.contains("compressed"), "{why}"),
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
 
     // A real, good file with a large metadata block does allocate: the
     // limit above is not met by reading nothing at all.

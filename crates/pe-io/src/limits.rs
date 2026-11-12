@@ -11,3 +11,7 @@ pub const MAX_PAGES: usize = 16;
 pub const MAX_TAG_BYTES: usize = 64 << 20;
 /// 12-bit LZW cannot expand its input by more than this factor.
 pub const MAX_LZW_EXPANSION: u64 = 4096;
+/// Largest decoded size of one LZW strip, in bytes. A strip is decoded
+/// whole, so this bounds what one read can make the reader hold. The largest
+/// expected scan is about 240 MB in all.
+pub const MAX_LZW_STRIP_BYTES: u64 = 1 << 30;

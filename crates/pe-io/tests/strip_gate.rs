@@ -8,12 +8,16 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use pe_io::{
     IoError, LARGE_STRIP_BYTES, Samples, TiffSource, large_strip_in_use, try_large_strip_permit,
 };
 use pe_testkit::{Chan, Comp, Depth, Endian, PageSpec, Strips, pattern, write_tiff};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::io::Cursor;
+use std::cell::Cell;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -135,6 +139,10 @@ fn one_large_lzw_strip_at_a_time() {
         let (got, peak) = peak_during(|| reader.read_rows(0, 10, 1));
         assert!(matches!(got, Err(IoError::Busy)), "{:?}", got.map(|_| ()));
         assert!(peak <= MIB, "a busy reader allocated {peak} bytes");
+        // However many rows are asked for: the whole image is 21 MB.
+        let (got, peak) = peak_during(|| reader.read_rows(0, 0, HEIGHT));
+        assert!(matches!(got, Err(IoError::Busy)), "{:?}", got.map(|_| ()));
+        assert!(peak <= MIB, "a busy reader allocated {peak} bytes");
         let mut out = vec![0u8; (WIDTH * 3) as usize];
         let (got, peak) = peak_during(|| reader.read_rows_into_u8(0, 10, 1, &mut out));
         assert!(matches!(got, Err(IoError::Busy)));
@@ -250,5 +258,104 @@ fn small_strips_need_no_permit() {
     src.read_rows(1, 0, 30).unwrap();
     assert!(!large_strip_in_use());
     drop(src);
+    assert!(!large_strip_in_use());
+}
+
+/// Small deterministic noise; no two test runs differ.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn junk_in_a_large_lzw_strip_fails_cheaply() {
+    let _alone = alone();
+
+    // 12,000 × 11,200 RGB in one strip is 403 MB decoded, and 300 kB of
+    // compressed data could just hold it, so `open` has no objection. But
+    // these 300 kB are not such data.
+    let payloads = [
+        ("noise", noise(300_000)),
+        ("0x55", vec![0x55; 300_000]),
+        ("zeros", vec![0; 300_000]),
+    ];
+    for (name, payload) in &payloads {
+        let file = common::lzw_rgb8_page(12_000, 11_200, payload);
+        let mut src = open(&file);
+        for rows in [1, 4] {
+            let (got, peak) = peak_during(|| src.read_rows(0, 0, rows));
+            assert!(
+                matches!(got, Err(IoError::Read(_) | IoError::Truncated)),
+                "{name}: {:?}",
+                got.map(|_| ())
+            );
+            assert!(peak <= 2 * MIB, "{name}: {peak} bytes for a strip of junk");
+            // The strip is a large one: its permit went back with the failure.
+            assert!(!large_strip_in_use(), "{name}");
+        }
+    }
+}
+
+/// A reader that notes whether the gate was taken at any of its reads.
+struct Watched<'a> {
+    inner: Cursor<&'a [u8]>,
+    watching: Rc<Cell<bool>>,
+    held_at_a_read: Rc<Cell<bool>>,
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.watching.get() && large_strip_in_use() {
+            self.held_at_a_read.set(true);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for Watched<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+#[test]
+fn permit_is_given_back_before_a_small_strip_is_decoded() {
+    let _alone = alone();
+
+    let big = PageSpec {
+        comp: Comp::Lzw,
+        strips: Strips::Single,
+        ..PageSpec::new(WIDTH, HEIGHT, Depth::U8, Chan::Rgb)
+    };
+    let small = PageSpec {
+        comp: Comp::Lzw,
+        strips: Strips::Single,
+        ..PageSpec::new(40, 30, Depth::U8, Chan::Rgb)
+    };
+    let file = write_tiff(&[big, small], Endian::Little);
+    let watching = Rc::new(Cell::new(false));
+    let held_at_a_read = Rc::new(Cell::new(false));
+    let mut src = TiffSource::open(Watched {
+        inner: Cursor::new(&file[..]),
+        watching: Rc::clone(&watching),
+        held_at_a_read: Rc::clone(&held_at_a_read),
+    })
+    .unwrap();
+
+    assert_row(&src.read_rows(0, 7, 1).unwrap(), 7);
+    assert!(large_strip_in_use());
+    watching.set(true);
+    src.read_rows(1, 0, 30).unwrap();
+    assert!(
+        !held_at_a_read.get(),
+        "the small strip was read from the file with the permit still held"
+    );
     assert!(!large_strip_in_use());
 }

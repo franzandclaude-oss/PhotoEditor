@@ -13,6 +13,7 @@ pub(crate) const IMAGE_LENGTH: u16 = 257;
 pub(crate) const BITS_PER_SAMPLE: u16 = 258;
 pub(crate) const COMPRESSION: u16 = 259;
 pub(crate) const PHOTOMETRIC: u16 = 262;
+pub(crate) const FILL_ORDER: u16 = 266;
 pub(crate) const STRIP_OFFSETS: u16 = 273;
 pub(crate) const SAMPLES_PER_PIXEL: u16 = 277;
 pub(crate) const ROWS_PER_STRIP: u16 = 278;
@@ -32,12 +33,13 @@ pub(crate) const XMP: u16 = 700;
 pub(crate) const ICC_PROFILE: u16 = 34675;
 
 /// The only tags kept from a directory.
-const WANTED: [u16; 22] = [
+const WANTED: [u16; 23] = [
     IMAGE_WIDTH,
     IMAGE_LENGTH,
     BITS_PER_SAMPLE,
     COMPRESSION,
     PHOTOMETRIC,
+    FILL_ORDER,
     STRIP_OFFSETS,
     SAMPLES_PER_PIXEL,
     ROWS_PER_STRIP,
