@@ -1,0 +1,128 @@
+//! What the app remembers about a folder of scans: the film they were shot
+//! on and the details written into exports. Kept in the app's own settings
+//! folder, never in the folder of scans.
+
+use pe_engine::FilmSetup;
+use pe_io::ExportMeta;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+/// More than any remembered folder needs; a larger file is not ours.
+const MAX_BYTES: u64 = 1 << 20;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderMemory {
+    pub film: Option<FilmSetup>,
+    pub meta: ExportMeta,
+}
+
+/// One small file per folder of scans, named from the folder's path.
+fn memory_path(config_dir: &Path, folder: &Path) -> PathBuf {
+    let hash = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
+    config_dir
+        .join("folders")
+        .join(format!("{}.json", &hash[..32]))
+}
+
+/// What is remembered for `folder`. Nothing remembered, or a file that
+/// cannot be read: the defaults.
+pub fn load_folder_memory(config_dir: &Path, folder: &Path) -> FolderMemory {
+    let read = || -> Option<FolderMemory> {
+        let file = fs::File::open(memory_path(config_dir, folder)).ok()?;
+        let mut json = Vec::new();
+        file.take(MAX_BYTES + 1).read_to_end(&mut json).ok()?;
+        if json.len() as u64 > MAX_BYTES {
+            return None;
+        }
+        serde_json::from_slice(&json).ok()
+    };
+    read().unwrap_or_default()
+}
+
+/// Remembers `m` for `folder`. The file is written whole under another
+/// name and then renamed, so a save that is cut short leaves the old one.
+pub fn save_folder_memory(config_dir: &Path, folder: &Path, m: &FolderMemory) -> io::Result<()> {
+    let path = memory_path(config_dir, folder);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(m).map_err(io::Error::from)?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, json)?;
+    fs::rename(&temp, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pe_engine::{FilmKind, ScanType};
+
+    #[test]
+    fn folder_memory_roundtrip_and_isolated_per_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let (goa, nepal) = (Path::new("/scans/goa"), Path::new("/scans/nepal"));
+        let memory = FolderMemory {
+            film: Some(FilmSetup {
+                scan_type: ScanType::DevelopedPositive,
+                film: FilmKind::Slide,
+                souped: true,
+            }),
+            meta: ExportMeta {
+                film_stock: Some("Fujichrome Provia".into()),
+                copyright: Some("© someone".into()),
+                ..ExportMeta::default()
+            },
+        };
+
+        assert_eq!(
+            load_folder_memory(config.path(), goa),
+            FolderMemory::default()
+        );
+        save_folder_memory(config.path(), goa, &memory).unwrap();
+
+        assert_eq!(load_folder_memory(config.path(), goa), memory);
+        assert_eq!(
+            load_folder_memory(config.path(), nepal),
+            FolderMemory::default()
+        );
+        // Saving again replaces it.
+        let plainer = FolderMemory {
+            film: None,
+            ..memory.clone()
+        };
+        save_folder_memory(config.path(), goa, &plainer).unwrap();
+        assert_eq!(load_folder_memory(config.path(), goa), plainer);
+    }
+
+    #[test]
+    fn a_damaged_memory_file_is_ignored() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/goa");
+        save_folder_memory(config.path(), folder, &FolderMemory::default()).unwrap();
+        fs::write(memory_path(config.path(), folder), b"{ not json").unwrap();
+
+        assert_eq!(
+            load_folder_memory(config.path(), folder),
+            FolderMemory::default()
+        );
+    }
+
+    #[test]
+    fn an_oversized_memory_file_is_ignored() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/goa");
+        save_folder_memory(config.path(), folder, &FolderMemory::default()).unwrap();
+        let padded = format!("{{}}{}", " ".repeat(MAX_BYTES as usize));
+        fs::write(memory_path(config.path(), folder), padded).unwrap();
+
+        assert_eq!(
+            load_folder_memory(config.path(), folder),
+            FolderMemory::default()
+        );
+    }
+}

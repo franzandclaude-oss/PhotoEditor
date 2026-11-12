@@ -2465,12 +2465,16 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 name = "pe-app"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "eframe",
  "pe-color",
  "pe-engine",
  "pe-io",
+ "pe-sidecar",
  "pe-testkit",
  "rayon",
+ "serde",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]
