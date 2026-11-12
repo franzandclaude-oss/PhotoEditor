@@ -2,6 +2,7 @@
 
 **Status:** **Approved by the user 2026-11-11.** All 18 calls in section 17 were reviewed one by one and confirmed as written (crop stays at stage 7; the user always edits the whole frame; cyanotype negatives are printed from the Windows laptop). No code written.
 **Date:** 2026-11-11
+**Amended 2026-11-12** after the independent review (`docs/Reviews/PhotoEditor-production-readiness-review.md`): sections 4.3 and 4.4 (tile borders, bounded background work), 5.1 (scan fingerprint, safe saving) and 5.2 (which heals are re-baked). Amended again the same day after the round 2 review (`docs/Reviews/PhotoEditor-production-readiness-review-round-2.md`): the same sections, wording marked R2. None of the 18 approved calls changed.
 **Plain-English version:** `2026-11-11-photo-editor-design-PLAIN.md`
 **Source of decisions:** `2026-11-09-photo-editor-requirements-in-progress.md` (decisions #1–#25, sample findings). That document stays as the record of *why*; this one is what gets built. Where they disagree, this one wins.
 
@@ -49,7 +50,7 @@ What makes it special, in priority order:
 - **Memory:** 8 GB shared with the integrated GPU on the Windows laptop. A 120 frame as 64 Bit HDRi RAW is about 300 MB on disk; a full-image float copy of it would be about 590 MB. No design may depend on holding full-image float copies.
 - **Image sizes:** up to about 5,500 × 6,800 px routinely; one stress sample is 23,651 px wide, beyond the 16,384 px GPU texture limit, so the viewer must tile.
 - **Files in the wild:** see section 6.1 for the exact TIFF variants found in the samples.
-- **One developer, built by Claude in stages**, each stage reviewed by the user on both machines. Windows testing needs the real laptop.
+- **One developer, built by Billy in stages**, each stage reviewed by the user on both machines. Windows testing needs the real laptop.
 - **Licences:** permissive only. No GPL, LGPL or MPL dependencies. **(call)** The exact allow-list (MIT, Apache, BSD, zlib and the similar permissive licences carried by the JPEG writer and the UI toolkit's bundled fonts) is in the stage 1 plan and checked automatically.
 
 ## 4. Architecture
@@ -115,13 +116,13 @@ Key consequences:
 - The decoded scan is held at native depth in 512 px tiles **(call)** with a pyramid of half-size levels, built once on open (downsampled in linear light). A 120 HDRi RAW costs about 300 MB + 100 MB pyramid + the IR page.
 - The pipeline is evaluated **only for the tiles on screen at the pyramid level matching the zoom**. Fit-to-window on the laptop is about 2 megapixels regardless of scan size.
 - Float results live in a tile cache with a fixed byte budget, chosen from installed RAM (about 1 GB on the 8 GB laptop, more on the Mac). Caches sit after stage [A] (survives all tone edits) and after stage [B] (survives all tone edits except conversion changes).
-- GPU: finished 8-bit display tiles are uploaded as separate textures, with a texture budget sized to shared memory. Never one texture for the whole image.
+- GPU: finished 8-bit display tiles are uploaded as separate textures, with a texture budget sized to shared memory. Never one texture for the whole image. Each tile texture carries a one-pixel border of its neighbours' pixels so that filtering below 100% is seamless across tile edges. *(Amended 2026-11-12, finding M2.)*
 - Below 100% zoom, operations with a spatial footprint (sharpening, Newton rings, grain) are approximate. **100% is exact**, and the UI says so where it matters (sharpening).
 - Export and print run the same pipeline tile by tile at full resolution, streaming rows to the encoder. No full-image float buffer exists at any point.
 
 ### 4.4 Threads
 
-The UI thread never does pixel work or file I/O. Renders run on a worker pool; every request carries a generation number and stale results are discarded. While a slider moves, the visible tiles re-render from the nearest cache; a coarser pyramid level is shown first if the exact one is not ready.
+The UI thread never does pixel work or file I/O. Renders run on a worker pool; every request carries a generation number; stale work is dropped before it runs where possible and its result discarded otherwise. Background work is bounded: one load, one export and one sidecar write at a time, a cap on tiles in flight, and a single memory ledger that counts every whole-image buffer in the process, whoever holds it; nothing is allocated until the ledger grants it. The open photo, a rebuild and an export share one copy of the full-resolution pixels. *(Amended 2026-11-12, findings B1, B6 and R2-B4.)* While a slider moves, the visible tiles re-render from the nearest cache; a coarser pyramid level is shown first if the exact one is not ready.
 
 ### 4.5 Edit document and undo
 
@@ -139,14 +140,14 @@ One file next to the scan: `<scan filename>.pedit` (for example `Roll 14_19.tif.
 
 It is a zip container holding:
 
-- `edit.json`: format version, a fingerprint of the scan (size, dimensions, hash of a fixed sample of bytes) to detect a replaced file, and the list of **versions**.
+- `edit.json`: format version, a fingerprint of the scan (size, dimensions, hash of a fixed sample of bytes spread through the whole file) to detect a replaced file, the scan's modified time and a whole-file hash (used to settle the case where the sampled fingerprint matches but the modified time does not; until it is settled, or the user decides, the existing edits file is neither overwritten nor used for an export. Accepting edits on a matching fingerprint and modified time is a fast heuristic, not a verification. *Amended after the round 2 review, R2-B5.*), and the list of **versions**.
 - `heals/`: baked heal patches (below), stored once and shared between versions that use the same patch.
 - `preview.jpg`: a small rendered thumbnail of the current version for the thumbnail strip.
 
 Rules:
-- Saved automatically after every committed edit (debounced), written to a temporary file and renamed, with the previous good copy kept as `.pedit.bak`. There is no "Save" for edits; **Export** makes finished files.
+- Saved automatically after every committed edit (debounced), written to a temporary file and renamed, with the previous good copy kept as `.pedit.bak`. A file that does not load and validate is never copied into `.pedit.bak`. Saves for one scan are written strictly in the order they were requested, the app owns each save from the instant it is requested until it is on disk, and the window does not close until the last one has landed. If the scan's folder cannot be written, the same save goes to the app's data folder instead. There is no "Save" for edits; **Export** makes finished files.
 - The sidecar follows the scan by name. If a scan is renamed or moved without it, the app recognises an orphaned sidecar in the same folder by its fingerprint and offers to re-link it. **(call)**
-- If the scan's folder is read-only, the sidecar goes in the app's data folder, keyed by the fingerprint, and the user is told. **(call)**
+- If the scan's folder is read-only, the sidecar goes in the app's data folder, keyed by the scan's location and fingerprint (so it belongs to that one file in that one place), and the user is told. *(Detail amended after the round 2 review, R2-M1.)* **(call)**
 - The format carries a version number and every release must open every older sidecar.
 
 ### 5.2 Heals are stored both as instructions and as pixels **(call)**
@@ -157,7 +158,7 @@ Each heal item stores:
 
 The instructions keep every heal re-editable (move the source, reshape, re-run). The baked pixels guarantee that **a heal the user approved at 100% looks exactly the same forever**, on either machine and after any app update, and make reopening instant. Dust-sized heals are tiny, so thousands cost a few megabytes.
 
-Heal items are applied in order; a later heal sees the result of earlier ones. Editing an early heal re-bakes only the later heals that overlap it.
+Heal items are applied in order; a later heal sees the result of earlier ones. Each heal records its **read footprint**: every region it took pixels from (source patch, blending neighbourhood, grain samples), not only the region it wrote. Editing an early heal re-bakes every later heal whose read footprint touches the changed pixels, and then, in turn, every heal that read from those (the dependency is followed all the way down). Overlap of the written areas alone is not enough: a later clone can copy from an edited heal while writing somewhere else entirely. *(Amended 2026-11-12 after the independent review, finding M5.)*
 
 ### 5.3 Versions
 

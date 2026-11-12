@@ -95,7 +95,7 @@ Later: camera RAW, per-colour saturation.
 - Your colour scans are **8-bit** TIFFs in **Adobe RGB**. Your black & white scans are **8-bit greyscale** with no colour profile.
 
 ## Test scans (collected 11 Nov 2026)
-All four folders in `samples` have scans, and Claude has checked every one:
+All four folders in `samples` have scans, and Billy has checked every one:
 
 | Folder | What it tests |
 |---|---|
@@ -125,4 +125,4 @@ and you fix dust by hand.
 ## Where we stopped (11 Nov 2026)
 **All the design questions are answered and the test scans are in.** Nothing has been built yet.
 
-**Next session:** Claude writes the **final design** for you to approve, then a step-by-step plan for stage 1, and building begins.
+**Next session:** Billy writes the **final design** for you to approve, then a step-by-step plan for stage 1, and building begins.
