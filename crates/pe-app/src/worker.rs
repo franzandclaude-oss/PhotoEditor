@@ -17,14 +17,21 @@
 //! - **Wanting a tile does not keep a photo alive.** Only a tile that is
 //!   being drawn holds the renderer, and only until it has finished.
 
+use crate::dirs::AppDirs;
+use crate::export::folder_memory::load_folder_memory;
+use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    DisplayTile, EditDoc, EngineError, Linearizer, LoadHooks, Notice, Progress, Renderer,
-    Reservation, Scan, ScanHeader, ScanMemory, SourceFile, TileCache, TileId, classify,
-    load_scan_hooked, resolve_input_profile, scan_bytes_needed,
+    DisplayTile, EditDoc, EngineError, InputProfileChoice, Linearizer, LoadHooks, Notice, Progress,
+    Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp, TileCache,
+    TileId, build_reduced, hash_source, load_scan_hooked, reduced_bytes_needed,
+    resolve_input_profile, scan_bytes_needed,
 };
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -52,7 +59,9 @@ pub struct LoadedPhoto {
     pub photo: PhotoId,
     pub scan: Scan,
     pub renderer: Arc<Renderer>,
-    pub doc: EditDoc,
+    pub state: PhotoState,
+    /// How the stored edits were found.
+    pub outcome: OpenOutcome,
     pub notice: Option<Notice>,
 }
 
@@ -60,7 +69,49 @@ pub struct LoadedPhoto {
 #[derive(Debug)]
 pub enum Job {
     /// Open the scan at `path`. Cancels a load in progress.
-    Load { token: u64, path: PathBuf },
+    ///
+    /// `unsaved`: edits for this scan that exist only in memory, if any:
+    /// the save queue's newest unwritten snapshot, or changes being carried
+    /// over a reload.
+    Load {
+        token: u64,
+        path: PathBuf,
+        unsaved: Option<Unsaved>,
+    },
+    /// Hash the whole scan, if it is still the file `expected` describes,
+    /// to settle whether stored edits belong to it. Replaces a check that
+    /// is running.
+    VerifyScan {
+        photo: PhotoId,
+        path: PathBuf,
+        expected: SourceStamp,
+    },
+    /// Build the reduced levels of `scan` again, averaged through
+    /// `profile`. Reads no file. Replaces a rebuild that is running.
+    Rebuild {
+        photo: PhotoId,
+        id: RebuildId,
+        scan: Scan,
+        profile: IccProfile,
+        key: RebuildKey,
+    },
+    /// Read a colour profile the user picked from a file.
+    ReadProfile { photo: PhotoId, path: PathBuf },
+}
+
+/// Why a scan could not be checked against its stored hash.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VerifyFailure {
+    /// The file is no longer the one that was loaded.
+    SourceChanged,
+    Other(String),
+}
+
+/// A scan with new reduced levels, and the renderer that draws from them.
+#[derive(Debug)]
+pub struct Rebuilt {
+    pub scan: Scan,
+    pub renderer: Arc<Renderer>,
 }
 
 /// What the viewer wants drawn. Holds the renderer weakly: wanting a tile
@@ -91,7 +142,36 @@ pub enum Done {
         token: u64,
         needed_bytes: u64,
     },
+    /// The whole-file hash of the scan, or why there is none.
+    ScanVerified {
+        photo: PhotoId,
+        result: Result<String, VerifyFailure>,
+    },
+    Rebuilt {
+        photo: PhotoId,
+        id: RebuildId,
+        key: RebuildKey,
+        result: Result<Box<Rebuilt>, String>,
+    },
+    /// The profile read from `path`, as a choice the document can hold.
+    ProfileRead {
+        photo: PhotoId,
+        path: PathBuf,
+        result: Result<InputProfileChoice, String>,
+    },
 }
+
+/// The kinds of job, for test hooks.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Load,
+    VerifyScan,
+    Rebuild,
+    ReadProfile,
+}
+
+type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
 
 /// Counters for tests.
 #[doc(hidden)]
@@ -133,6 +213,9 @@ pub struct WorkerHooks {
     pub before_tile: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
     /// Replaces the five seconds a load waits for memory.
     pub memory_wait: Option<Duration>,
+    /// Called as a job begins, on the thread that runs it, with the job's
+    /// token or photo. May block. `Err` makes the job fail with that text.
+    pub before_job: Option<Arc<JobHook>>,
 }
 
 impl fmt::Debug for WorkerHooks {
@@ -163,7 +246,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct LoadSlot {
     /// The load to run next. A newer one replaces it.
-    pending: Option<(u64, PathBuf)>,
+    pending: Option<(u64, PathBuf, Option<Unsaved>)>,
     /// The load running now, and how to stop it.
     running: Option<Arc<AtomicBool>>,
     shutdown: bool,
@@ -193,6 +276,12 @@ struct Shared {
     mem: Arc<ScanMemory>,
     wake: Box<dyn Fn() + Send + Sync>,
     hooks: WorkerHooks,
+    store: Arc<dyn EditsStore>,
+    dirs: AppDirs,
+    /// How to stop the scan check that is running.
+    verify: Mutex<Option<Arc<AtomicBool>>>,
+    /// How to stop the rebuild that is running.
+    rebuild: Mutex<Option<Arc<AtomicBool>>>,
     pool: rayon::ThreadPool,
     done: Mutex<Vec<Done>>,
     load: Mutex<LoadSlot>,
@@ -234,13 +323,17 @@ impl fmt::Debug for Worker {
 
 impl Worker {
     /// `cache` is the app-wide tile cache, `mem` the ledger every
-    /// whole-image buffer is counted by, and `wake` asks for a repaint.
+    /// whole-image buffer is counted by, `store` is where stored edits are
+    /// read from when a photo is opened, `dirs` the app's own folders, and
+    /// `wake` asks for a repaint.
     pub fn new(
         cache: Arc<TileCache>,
         mem: Arc<ScanMemory>,
+        store: Arc<dyn EditsStore>,
+        dirs: AppDirs,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::with_hooks(cache, mem, wake, WorkerHooks::default())
+        Self::with_hooks(cache, mem, store, dirs, wake, WorkerHooks::default())
     }
 
     /// `new`, with test hooks.
@@ -248,6 +341,8 @@ impl Worker {
     pub fn with_hooks(
         cache: Arc<TileCache>,
         mem: Arc<ScanMemory>,
+        store: Arc<dyn EditsStore>,
+        dirs: AppDirs,
         wake: impl Fn() + Send + Sync + 'static,
         hooks: WorkerHooks,
     ) -> Self {
@@ -273,6 +368,10 @@ impl Worker {
             mem,
             wake: Box::new(wake),
             hooks,
+            store,
+            dirs,
+            verify: Mutex::new(None),
+            rebuild: Mutex::new(None),
             pool,
             done: Mutex::new(Vec::new()),
             load: Mutex::new(LoadSlot::default()),
@@ -294,14 +393,83 @@ impl Worker {
     /// only after that one has returned and dropped its buffers.
     pub fn submit(&self, job: Job) {
         match job {
-            Job::Load { token, path } => {
+            Job::Load {
+                token,
+                path,
+                unsaved,
+            } => {
                 let mut slot = lock(&self.shared.load);
                 if let Some(cancel) = &slot.running {
                     cancel.store(true, Ordering::SeqCst);
                 }
-                slot.pending = Some((token, path));
+                slot.pending = Some((token, path, unsaved));
                 self.shared.load_wanted.notify_all();
             }
+            Job::VerifyScan {
+                photo,
+                path,
+                expected,
+            } => {
+                let cancel = replace_running(&self.shared.verify);
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = verify_scan(&shared, photo, &path, expected, &cancel);
+                    if let (Some(result), false) = (result, cancel.load(Ordering::SeqCst)) {
+                        shared.send(Done::ScanVerified { photo, result });
+                    }
+                });
+            }
+            Job::Rebuild {
+                photo,
+                id,
+                scan,
+                profile,
+                key,
+            } => {
+                let cancel = replace_running(&self.shared.rebuild);
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = rebuild(&shared, photo, &scan, &profile, &cancel);
+                    // Level 0 is let go before anything is reported.
+                    drop(scan);
+                    if !cancel.load(Ordering::SeqCst) {
+                        let result = result.map(Box::new);
+                        shared.send(Done::Rebuilt {
+                            photo,
+                            id,
+                            key,
+                            result,
+                        });
+                    }
+                });
+            }
+            Job::ReadProfile { photo, path } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::ReadProfile, photo)
+                        .and_then(|()| read_profile(&path));
+                    shared.send(Done::ProfileRead {
+                        photo,
+                        path,
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
+    /// Stops the scan check that is running. Nothing is reported for it.
+    pub fn cancel_verify(&self) {
+        if let Some(cancel) = lock(&self.shared.verify).take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Stops the rebuild that is running. Nothing is reported for it.
+    pub fn cancel_rebuild(&self) {
+        if let Some(cancel) = lock(&self.shared.rebuild).take() {
+            cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -410,16 +578,16 @@ impl Drop for Worker {
 
 fn load_loop(shared: &Arc<Shared>) {
     loop {
-        let (token, path, cancel) = {
+        let (token, path, unsaved, cancel) = {
             let mut slot = lock(&shared.load);
             loop {
                 if slot.shutdown {
                     return;
                 }
-                if let Some((token, path)) = slot.pending.take() {
+                if let Some((token, path, unsaved)) = slot.pending.take() {
                     let cancel = Arc::new(AtomicBool::new(false));
                     slot.running = Some(Arc::clone(&cancel));
-                    break (token, path, cancel);
+                    break (token, path, unsaved, cancel);
                 }
                 slot = shared
                     .load_wanted
@@ -428,7 +596,7 @@ fn load_loop(shared: &Arc<Shared>) {
             }
         };
         shared.load_event(LoadEvent::Started(token));
-        let result = run_load(shared, token, &path, &cancel).map(Box::new);
+        let result = run_load(shared, token, &path, unsaved, &cancel).map(Box::new);
         // A load that was told to stop is never reported, and whatever it
         // had loaded goes before the next one starts.
         let result = (!cancel.load(Ordering::SeqCst)).then_some(result);
@@ -445,19 +613,45 @@ fn run_load(
     shared: &Shared,
     token: u64,
     path: &Path,
+    unsaved: Option<Unsaved>,
     cancel: &AtomicBool,
 ) -> Result<LoadedPhoto, String> {
+    shared.before_job(JobKind::Load, token)?;
     let text = |err: EngineError| err.to_string();
     let mut src = SourceFile::open(path).map_err(text)?;
     let opened = src.stamp().map_err(|err| text(err.into()))?;
     let header = src.header().map_err(text)?;
     let channels = header.image.channels;
+    let fingerprint = src
+        .fingerprint(header.image.width, header.image.height)
+        .map_err(|err| text(err.into()))?;
 
-    let doc = EditDoc {
-        film: classify(&header.meta, channels, None),
-        ..EditDoc::default()
-    };
-    let (profile, notice) = resolve_input_profile(&header.meta, channels, &doc).map_err(text)?;
+    // The stored edits come first: they decide the input profile, and so
+    // how the reduced levels are averaged.
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let remembered = load_folder_memory(&shared.dirs.config, folder);
+    let (state, outcome) = PhotoState::open(
+        token,
+        path,
+        &header,
+        fingerprint,
+        opened,
+        unsaved,
+        shared.store.as_ref(),
+        &shared.dirs.data,
+        remembered.film.as_ref(),
+    );
+    // Stored edits that name a profile this scan cannot use (they may have
+    // been made for another file) must not stop the photo opening.
+    let (profile, notice) = resolve_input_profile(&header.meta, channels, state.doc())
+        .or_else(|_| {
+            let automatic = EditDoc {
+                input_profile: InputProfileChoice::Auto,
+                ..(**state.doc()).clone()
+            };
+            resolve_input_profile(&header.meta, channels, &automatic)
+        })
+        .map_err(text)?;
     let lin = Linearizer::from_profile(&profile);
 
     // Everything the load will allocate is granted here, before the first
@@ -499,8 +693,111 @@ fn run_load(
         photo: token,
         scan,
         renderer,
-        doc,
+        state,
+        outcome,
         notice,
+    })
+}
+
+// ------------------------------------------------------------- other jobs
+
+impl Shared {
+    fn before_job(&self, kind: JobKind, id: u64) -> Result<(), String> {
+        match &self.hooks.before_job {
+            Some(before_job) => before_job(kind, id),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Makes a new stop flag the running one, and stops the one it replaces.
+fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(old) = lock(slot).replace(Arc::clone(&cancel)) {
+        old.store(true, Ordering::SeqCst);
+    }
+    cancel
+}
+
+/// The scan's whole-file hash. `None` if the check was stopped.
+fn verify_scan(
+    shared: &Shared,
+    photo: PhotoId,
+    path: &Path,
+    expected: SourceStamp,
+    cancel: &AtomicBool,
+) -> Option<Result<String, VerifyFailure>> {
+    if let Err(why) = shared.before_job(JobKind::VerifyScan, photo) {
+        return Some(Err(VerifyFailure::Other(why)));
+    }
+    match hash_source(path, expected, cancel) {
+        Ok(Some(hash)) => Some(Ok(hash)),
+        Ok(None) => None,
+        Err(EngineError::SourceChanged) => Some(Err(VerifyFailure::SourceChanged)),
+        Err(err) => Some(Err(VerifyFailure::Other(err.to_string()))),
+    }
+}
+
+/// New reduced levels for `scan`, from level 0 in memory.
+fn rebuild(
+    shared: &Shared,
+    photo: PhotoId,
+    scan: &Scan,
+    profile: &IccProfile,
+    cancel: &AtomicBool,
+) -> Result<Rebuilt, String> {
+    shared.before_job(JobKind::Rebuild, photo)?;
+    let level0 = &scan.level0;
+    let too_large = |bytes: u64| {
+        EngineError::TooLarge {
+            needed_mb: bytes.div_ceil(1 << 20),
+        }
+        .to_string()
+    };
+    let needed = reduced_bytes_needed(level0.width, level0.height, level0.channels, level0.depth())
+        .ok_or_else(|| too_large(u64::MAX))?;
+    // The old levels stay on screen until the new ones are ready, so for a
+    // moment both exist; the ledger has to have room for that.
+    let grant = shared
+        .mem
+        .reserve(needed)
+        .ok_or_else(|| too_large(needed))?;
+    let lin = Linearizer::from_profile(profile);
+    let progress = Progress {
+        report: &|_| {},
+        cancel,
+    };
+    let reduced = build_reduced(level0, &lin, profile.hash(), grant, &progress)
+        .map_err(|err| err.to_string())?;
+    let scan = scan.with_reduced(reduced);
+    let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&shared.cache)));
+    Ok(Rebuilt { scan, renderer })
+}
+
+/// A colour profile from a file, as a choice the document can hold.
+fn read_profile(path: &Path) -> Result<InputProfileChoice, String> {
+    /// The most a stored profile may be (the sidecar's own limit).
+    const MAX_BYTES: u64 = 16 << 20;
+    let unreadable = |err: std::io::Error| format!("Couldn't read that profile ({err}).");
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("That file is too large to be a colour profile.".into());
+    }
+    let profile = IccProfile::from_bytes(&bytes).map_err(|err| err.to_string())?;
+    let name = match profile.description().trim() {
+        "" => path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Custom profile".into()),
+        description => description.to_string(),
+    };
+    Ok(InputProfileChoice::Custom {
+        name,
+        icc_base64: STANDARD.encode(&bytes),
     })
 }
 
@@ -616,46 +913,20 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Gate;
     use pe_testkit::{Chan, Depth, Endian, PageSpec, write_tiff};
     use std::fs;
     use std::sync::atomic::AtomicUsize;
 
     const MIB: u64 = 1 << 20;
 
-    /// Lets a hook hold a thread until the test says go.
-    #[derive(Default)]
-    struct Gate {
-        state: Mutex<(bool, usize)>,
-        changed: Condvar,
-    }
-
-    impl Gate {
-        /// Blocks until the gate is open.
-        fn pass(&self) {
-            let mut state = self.state.lock().unwrap();
-            state.1 += 1;
-            self.changed.notify_all();
-            while !state.0 {
-                state = self.changed.wait(state).unwrap();
-            }
-        }
-
-        fn open(&self) {
-            self.state.lock().unwrap().0 = true;
-            self.changed.notify_all();
-        }
-
-        /// How many threads have reached the gate so far.
-        fn arrived(&self) -> usize {
-            self.state.lock().unwrap().1
-        }
-    }
-
     struct Harness {
         worker: Worker,
         cache: Arc<TileCache>,
         mem: Arc<ScanMemory>,
         seen: Vec<Done>,
+        /// The app's own folders, for the life of the test.
+        home: tempfile::TempDir,
     }
 
     impl Harness {
@@ -666,12 +937,27 @@ mod tests {
         fn with_hooks(budget: u64, hooks: WorkerHooks) -> Self {
             let cache = Arc::new(TileCache::new(256 * MIB));
             let mem = ScanMemory::new(budget);
-            let worker = Worker::with_hooks(Arc::clone(&cache), Arc::clone(&mem), || {}, hooks);
+            let home = tempfile::tempdir().unwrap();
+            let dirs = AppDirs {
+                config: home.path().join("config"),
+                cache: home.path().join("cache"),
+                data: home.path().join("data"),
+                documents: home.path().join("documents"),
+            };
+            let worker = Worker::with_hooks(
+                Arc::clone(&cache),
+                Arc::clone(&mem),
+                Arc::new(crate::photo_state::DiskStore),
+                dirs,
+                || {},
+                hooks,
+            );
             Harness {
                 worker,
                 cache,
                 mem,
                 seen: Vec::new(),
+                home,
             }
         }
 
@@ -727,6 +1013,7 @@ mod tests {
             self.worker.submit(Job::Load {
                 token,
                 path: path.to_path_buf(),
+                unsaved: None,
             });
         }
 
@@ -775,14 +1062,16 @@ mod tests {
         TileRequest {
             generation,
             renderer: Arc::downgrade(&photo.renderer),
-            doc: Arc::new(photo.doc.clone()),
+            doc: Arc::clone(photo.state.doc()),
             display: IccProfile::srgb(),
         }
     }
 
     fn all_tiles(photo: &LoadedPhoto) -> Vec<TileId> {
-        let (width, height) = photo.renderer.output_size(&photo.doc, 0);
-        photo.renderer.tiles_in(&photo.doc, 0, 0, 0, width, height)
+        let (width, height) = photo.renderer.output_size(photo.state.doc(), 0);
+        photo
+            .renderer
+            .tiles_in(photo.state.doc(), 0, 0, 0, width, height)
     }
 
     #[test]
@@ -1072,7 +1361,7 @@ mod tests {
             for id in all_tiles(photo) {
                 photo
                     .renderer
-                    .display_tile(&photo.doc, id, &display)
+                    .display_tile(photo.state.doc(), id, &display)
                     .unwrap();
             }
         };
@@ -1140,6 +1429,284 @@ mod tests {
         let photo = h.loaded(2).unwrap();
         assert_eq!(photo.photo, 2);
         assert_eq!(h.mem.used(), needed(&b));
+    }
+
+    impl Harness {
+        /// Waits for a report that `pick` accepts and takes it.
+        fn take(&mut self, what: &str, pick: impl Fn(&Done) -> bool) -> Done {
+            self.wait(what, |h| h.seen.iter().any(&pick));
+            let at = self.seen.iter().position(&pick).unwrap();
+            self.seen.remove(at)
+        }
+
+        fn verified(&mut self) -> Result<String, VerifyFailure> {
+            match self.take("the scan check", |d| matches!(d, Done::ScanVerified { .. })) {
+                Done::ScanVerified { result, .. } => result,
+                _ => unreachable!(),
+            }
+        }
+
+        fn rebuilt(&mut self) -> (RebuildId, Result<Box<Rebuilt>, String>) {
+            match self.take("the rebuild", |d| matches!(d, Done::Rebuilt { .. })) {
+                Done::Rebuilt { id, result, .. } => (id, result),
+                _ => unreachable!(),
+            }
+        }
+
+        fn profile_read(&mut self) -> Result<InputProfileChoice, String> {
+            match self.take("the profile", |d| matches!(d, Done::ProfileRead { .. })) {
+                Done::ProfileRead { result, .. } => result,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn rebuild_job(photo: &LoadedPhoto, id: u64, profile: &IccProfile) -> Job {
+        Job::Rebuild {
+            photo: photo.photo,
+            id: RebuildId(id),
+            scan: photo.scan.clone(),
+            profile: profile.clone(),
+            key: photo.state.rebuild_key(),
+        }
+    }
+
+    #[test]
+    fn load_reads_the_stored_edits() {
+        use crate::photo_state::ScanMatch;
+        use crate::save_queue::SidecarWriter;
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let mut h = Harness::new(64 * MIB);
+
+        let LoadedPhoto {
+            mut state, outcome, ..
+        } = h.open(1, &path);
+        assert_eq!(outcome, OpenOutcome::Fresh);
+        assert_eq!(state.photo, 1);
+
+        // Edits saved the way the app saves them.
+        state.edit(|doc| doc.geometry = doc.geometry.rotate_cw());
+        let request = state.snapshot(None, &h.home.path().join("data"));
+        crate::disk_writer::DiskWriter::new()
+            .write(&request)
+            .unwrap();
+        let photo = h.open(2, &path);
+        assert_eq!(photo.outcome, OpenOutcome::Loaded);
+        assert_eq!(photo.state.doc().geometry.quarter_turns, 1);
+        assert_eq!(photo.state.scan_match, ScanMatch::Trusted);
+        drop(photo);
+
+        // Edits that exist only in memory are used instead of the disk.
+        let mut newer = request.sidecar.clone();
+        newer.versions[0].doc.geometry.quarter_turns = 3;
+        h.worker.submit(Job::Load {
+            token: 3,
+            path: path.clone(),
+            unsaved: Some(Unsaved {
+                sidecar: newer,
+                carried: false,
+            }),
+        });
+        let photo = h.loaded(3).unwrap();
+        assert_eq!(photo.outcome, OpenOutcome::FromQueue);
+        assert_eq!(photo.state.doc().geometry.quarter_turns, 3);
+    }
+
+    #[test]
+    fn verify_reports_the_hash_or_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &path);
+        let expected = photo.scan.source;
+        let check = |h: &Harness| {
+            h.worker.submit(Job::VerifyScan {
+                photo: 1,
+                path: path.clone(),
+                expected,
+            })
+        };
+
+        check(&h);
+        let hash = hash_source(&path, expected, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.verified(), Ok(hash));
+
+        // The file is no longer the one that was loaded.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"more");
+        fs::write(&path, bytes).unwrap();
+        check(&h);
+        assert_eq!(h.verified(), Err(VerifyFailure::SourceChanged));
+
+        // The file has gone.
+        fs::remove_file(&path).unwrap();
+        check(&h);
+        assert!(matches!(h.verified(), Err(VerifyFailure::Other(_))));
+    }
+
+    #[test]
+    fn a_stopped_check_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::VerifyScan {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker.submit(Job::VerifyScan {
+            photo: 1,
+            path: path.clone(),
+            expected: photo.scan.source,
+        });
+        h.wait("the check to start", |_| gate.arrived() > 0);
+        h.worker.cancel_verify();
+        gate.open();
+        thread::sleep(Duration::from_millis(100));
+        h.pump();
+
+        assert!(
+            !h.seen
+                .iter()
+                .any(|done| matches!(done, Done::ScanVerified { .. }))
+        );
+    }
+
+    #[test]
+    fn rebuild_makes_new_levels_for_the_same_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &path);
+        let adobe = IccProfile::adobe_rgb();
+        let reduced_bytes: u64 = 3 * (550 * 350 + 275 * 175);
+
+        h.worker.submit(rebuild_job(&photo, 5, &adobe));
+        let (id, result) = h.rebuilt();
+        let rebuilt = result.unwrap();
+
+        assert_eq!(id, RebuildId(5));
+        assert_eq!(rebuilt.scan.id, photo.scan.id);
+        assert!(Arc::ptr_eq(&rebuilt.scan.level0, &photo.scan.level0));
+        assert_eq!(rebuilt.scan.reduced.built_for, adobe.hash());
+        assert_ne!(photo.scan.reduced.built_for, adobe.hash());
+        assert_eq!(rebuilt.scan.level_count(), photo.scan.level_count());
+        // Old and new levels both exist until the old photo is let go.
+        assert_eq!(h.mem.used(), needed(&path) + reduced_bytes);
+        drop(photo);
+        assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    #[test]
+    fn a_rebuild_that_is_replaced_or_stopped_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::Rebuild {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker
+            .submit(rebuild_job(&photo, 1, &IccProfile::adobe_rgb()));
+        h.wait("the first rebuild to start", |_| gate.arrived() == 1);
+        h.worker
+            .submit(rebuild_job(&photo, 2, &IccProfile::prophoto()));
+        gate.open();
+        let (id, result) = h.rebuilt();
+        assert_eq!(id, RebuildId(2));
+        assert!(result.is_ok());
+
+        gate.close();
+        h.worker
+            .submit(rebuild_job(&photo, 3, &IccProfile::adobe_rgb()));
+        h.wait("the third rebuild to start", |_| gate.arrived() == 3);
+        h.worker.cancel_rebuild();
+        gate.open();
+        // Everything it held is let go, and nothing is said.
+        drop(result);
+        h.wait("the rebuild to let go", |h| h.mem.used() == needed(&path));
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+        assert!(
+            !h.seen
+                .iter()
+                .any(|done| matches!(done, Done::Rebuilt { .. }))
+        );
+    }
+
+    #[test]
+    fn a_rebuild_with_no_memory_fails_and_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let mut h = Harness::new(needed(&path));
+        let photo = h.open(1, &path);
+
+        h.worker
+            .submit(rebuild_job(&photo, 1, &IccProfile::adobe_rgb()));
+        let (_, result) = h.rebuilt();
+
+        let message = result.unwrap_err();
+        assert!(message.contains("enough memory"), "{message}");
+        assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    #[test]
+    fn read_profile_gives_a_choice_the_document_can_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let adobe = IccProfile::adobe_rgb();
+        let good = dir.path().join("adobe.icc");
+        fs::write(&good, adobe.bytes()).unwrap();
+        let garbage = dir.path().join("garbage.icc");
+        fs::write(&garbage, [3u8; 500]).unwrap();
+        let mut h = Harness::new(MIB);
+        let read = |h: &Harness, path: &Path| {
+            h.worker.submit(Job::ReadProfile {
+                photo: 1,
+                path: path.to_path_buf(),
+            })
+        };
+
+        read(&h, &good);
+        match h.profile_read().unwrap() {
+            InputProfileChoice::Custom { name, icc_base64 } => {
+                assert!(name.contains("Adobe RGB"), "{name}");
+                assert_eq!(STANDARD.decode(icc_base64).unwrap(), adobe.bytes());
+            }
+            other => panic!("{other:?}"),
+        }
+
+        read(&h, &garbage);
+        assert!(h.profile_read().is_err());
+        read(&h, &dir.path().join("missing.icc"));
+        let message = h.profile_read().unwrap_err();
+        assert!(
+            message.starts_with("Couldn't read that profile"),
+            "{message}"
+        );
     }
 
     #[test]
