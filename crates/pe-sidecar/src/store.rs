@@ -120,7 +120,11 @@ impl Tracked {
             let kind = err.kind();
             // A seek to an impossible place is the content's doing, not the
             // disk's; an interrupted call is simply made again.
-            if !matches!(kind, ErrorKind::InvalidInput | ErrorKind::Interrupted) {
+            // (Windows has its own code for a seek to before the start.)
+            const NEGATIVE_SEEK: i32 = 131;
+            let bad_seek = kind == ErrorKind::InvalidInput
+                || (cfg!(windows) && err.raw_os_error() == Some(NEGATIVE_SEEK));
+            if !bad_seek && kind != ErrorKind::Interrupted {
                 self.failure.borrow_mut().get_or_insert(err);
             }
             io::Error::from(kind)
@@ -180,11 +184,18 @@ fn parse<R: Read + Seek>(reader: R) -> Result<Sidecar, SidecarError> {
     }
     // Not greater than FORMAT_VERSION, so it fits.
     let from = probe.format_version as u32;
-    let sidecar = serde_json::from_slice(&json)
-        .ok()
-        .and_then(|edit| migrate::upgrade(edit, from))
-        .and_then(|edit| serde_json::from_value::<Sidecar>(edit).ok())
-        .ok_or(SidecarError::Corrupt)?;
+    let sidecar: Sidecar = if from == FORMAT_VERSION {
+        // Read straight into its own shape: fields this version does not
+        // know are skipped without being held in memory, so a small file
+        // cannot be made to cost a great deal of it.
+        serde_json::from_slice(&json).map_err(|_| SidecarError::Corrupt)?
+    } else {
+        serde_json::from_slice(&json)
+            .ok()
+            .and_then(|edit| migrate::upgrade(edit, from))
+            .and_then(|edit| serde_json::from_value(edit).ok())
+            .ok_or(SidecarError::Corrupt)?
+    };
     sidecar.validate().map_err(|_| SidecarError::Corrupt)?;
     Ok(sidecar)
 }
@@ -580,9 +591,9 @@ fn sync_folder(path: &Path) {
 /// never moved out of the way, and a file that does not validate is never
 /// copied into the backup.
 ///
-/// 0. Nothing is written if `sidecar` is invalid, if the file at `path`
-///    was written by a newer version of the program (`TooNew`), or if it
-///    exists but cannot be read (`Os`).
+/// 0. Nothing is written if `sidecar` is invalid, or if the file at `path`
+///    or its backup was written by a newer version of the program
+///    (`TooNew`) or exists but cannot be read (`Os`).
 /// 1. `WriteTemp`: the new sidecar is written to a temporary file of this
 ///    save's own, beside the destination.
 /// 2. `KeepAside`: a main file that is not a continuation of what is being
@@ -643,7 +654,14 @@ fn save_with(
     preview_jpeg: Option<&[u8]>,
     fault: Fault,
 ) -> Result<(), SidecarError> {
-    sidecar.validate()?;
+    sidecar.validate().map_err(|err| match err {
+        SidecarError::TooNew => SidecarError::TooNew,
+        // Nothing on the disk is damaged: it is what was handed in.
+        _ => SidecarError::Os(io::Error::new(
+            ErrorKind::InvalidInput,
+            "These edits are not in a state that can be saved.",
+        )),
+    })?;
     let json = serde_json::to_vec(sidecar).map_err(io::Error::from)?;
     if json.len() as u64 > MAX_EDIT_JSON_BYTES {
         // It could not be loaded again.
@@ -661,7 +679,16 @@ fn save_with(
         Err(err) if is_not_found(&err) => Found::Nothing,
         Err(err) => return Err(err),
     };
+    // The same goes for the backup: one from a newer version, or one that
+    // is there but cannot be read, is never replaced. A good one of other
+    // edits is kept aside in step 2; a damaged one is worth nothing.
     let backup = backup_of(path);
+    let backup_is_of_other_edits = match read_one(&backup) {
+        Ok(old) => old.lineage != sidecar.lineage,
+        Err(SidecarError::Corrupt) => false,
+        Err(err) if is_not_found(&err) => false,
+        Err(err) => return Err(err),
+    };
     let mut temps = Temps::default();
 
     // 1. WriteTemp.
@@ -683,7 +710,7 @@ fn save_with(
     }
     // Whatever the main file is, a good backup of other edits is about to
     // be the last copy of them in a place where saves replace it.
-    if read_one(&backup).is_ok_and(|old| old.lineage != sidecar.lineage) {
+    if backup_is_of_other_edits {
         keep_backup(path, kept_main.as_deref())?;
     }
     if fault == Fault::AfterBackupKeptAside {

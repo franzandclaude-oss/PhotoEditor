@@ -424,8 +424,9 @@ fn oversized_sidecar_entries_are_refused() {
     assert!(matches!(load(&path), Err(SidecarError::Corrupt)));
     assert!(matches!(load_main_only(&path), Err(SidecarError::Corrupt)));
 
-    // The same file with headers that claim 100 bytes: the limit on what is
-    // actually read is what refuses it.
+    // The same file with headers that claim 100 bytes is refused as well
+    // (by the zip reader, which stops at the size the header declared; the
+    // limit on what is read stands behind it).
     lie_about_size(&mut zipped, 100);
     fs::write(&path, &zipped).unwrap();
     assert!(matches!(load(&path), Err(SidecarError::Corrupt)));
@@ -1167,4 +1168,109 @@ fn lost_main_then_start_again_keeps_the_old_backup() {
         bak_a
     );
     assert!(tmp_files(dir.path()).is_empty());
+}
+
+/// From the independent read: the backup is protected by the same rule as
+/// the main file. One written by a newer version is never replaced.
+#[test]
+fn newer_backup_is_never_replaced() {
+    let newer = zip_with(&[("edit.json", br#"{"format_version":999}"#)]);
+    let a = fresh();
+    // No main file, a damaged one, and a good one of the same edits.
+    for main in [None, Some(GARBAGE.to_vec()), Some(Vec::new())] {
+        let (dir, path) = place();
+        match &main {
+            None => {}
+            Some(bytes) if bytes.is_empty() => save(&path, &a, None).unwrap(),
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+        }
+        fs::write(bak(&path), &newer).unwrap();
+        let main_before = fs::read(&path).ok();
+        let names = names_in(dir.path());
+
+        for s in [next(&a), fresh()] {
+            assert!(matches!(save(&path, &s, None), Err(SidecarError::TooNew)));
+        }
+        assert_eq!(fs::read(bak(&path)).unwrap(), newer);
+        assert_eq!(fs::read(&path).ok(), main_before);
+        assert_eq!(names_in(dir.path()), names);
+    }
+}
+
+/// A backup that is there but cannot be read may be the only copy of some
+/// edits: no save replaces it.
+#[cfg(unix)]
+#[test]
+fn unreadable_backup_is_never_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, path) = place();
+    let a = fresh();
+    save(&path, &a, None).unwrap();
+    save(&path, &next(&a), None).unwrap();
+    fs::remove_file(&path).unwrap();
+    let bak_bytes = fs::read(bak(&path)).unwrap();
+    fs::set_permissions(bak(&path), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(bak(&path)).is_ok() {
+        eprintln!("skipped: this user can read files without permission");
+        return;
+    }
+
+    for s in [next(&next(&a)), fresh()] {
+        assert!(matches!(save(&path, &s, None), Err(SidecarError::Os(_))));
+    }
+    assert!(!path.exists());
+    assert_eq!(names_in(dir.path()).len(), 1);
+    fs::set_permissions(bak(&path), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(fs::read(bak(&path)).unwrap(), bak_bytes);
+    assert_eq!(outcome(&path), Outcome::Recovered(a));
+}
+
+/// A real failure, not an injected one: the folder cannot be written.
+#[cfg(unix)]
+#[test]
+fn read_only_folder_fails_cleanly() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, path) = place();
+    let a = fresh();
+    save(&path, &a, None).unwrap();
+    let before = names_in(dir.path());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = save(&path, &next(&a), None);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    if result.is_ok() {
+        eprintln!("skipped: this user can write without permission");
+        return;
+    }
+    assert!(matches!(result, Err(SidecarError::Os(_))));
+    assert_eq!(names_in(dir.path()), before);
+    assert_eq!(outcome(&path), Outcome::Ok(a));
+}
+
+/// A small file with a great many values this version does not know loads
+/// without their being held in memory, and names are made to fit the rules.
+#[test]
+fn unknown_fields_are_skipped_and_names_are_kept_valid() {
+    let (_dir, path) = place();
+    let good = String::from_utf8(edit_json(&fresh())).unwrap();
+    let padded = format!(r#"{{"x":[{}0],{}"#, "0,".repeat(1_000_000), &good[1..]);
+    fs::write(&path, zip_with(&[("edit.json", padded.as_bytes())])).unwrap();
+    assert!(matches!(load(&path), Ok(Loaded::Ok(_))));
+
+    let mut s = fresh();
+    assert_eq!(s.add_version("   "), 1);
+    assert_eq!(s.versions[1].name, "Version 2");
+    s.rename_version(1, "");
+    assert_eq!(s.versions[1].name, "Version 2");
+    s.rename_version(1, &"é".repeat(300));
+    assert_eq!(s.versions[1].name.chars().count(), 200);
+    assert!(s.validate().is_ok());
+    while s.versions.len() < 1000 {
+        s.add_version("more");
+    }
+    let current = s.current;
+    assert_eq!(s.add_version("one too many"), current);
+    assert_eq!(s.versions.len(), 1000);
+    assert!(s.validate().is_ok());
+    s.current = 5000;
+    assert_eq!(s.current_doc(), &EditDoc::default());
 }

@@ -148,21 +148,27 @@ impl Sidecar {
     }
 
     /// Adds a copy of the current version under `name`, makes it current
-    /// and returns its index.
+    /// and returns its index. The name is made to fit the rules (see
+    /// [`Sidecar::rename_version`]); one that says nothing becomes
+    /// "Version N". With 1,000 versions already, nothing is added and the
+    /// current index is returned.
     pub fn add_version(&mut self, name: &str) -> usize {
+        if self.versions.len() >= MAX_VERSIONS {
+            return self.current;
+        }
+        let name =
+            usable_name(name).unwrap_or_else(|| format!("Version {}", self.versions.len() + 1));
         let doc = self.current_doc().clone();
-        self.versions.push(Version {
-            name: name.to_string(),
-            doc,
-        });
+        self.versions.push(Version { name, doc });
         self.current = self.versions.len() - 1;
         self.current
     }
 
-    /// Renames version `i`. No such version: nothing happens.
+    /// Renames version `i`. The name is trimmed and cut to 200 characters.
+    /// No such version, or a name that says nothing: nothing happens.
     pub fn rename_version(&mut self, i: usize, name: &str) {
-        if let Some(version) = self.versions.get_mut(i) {
-            version.name = name.to_string();
+        if let (Some(version), Some(name)) = (self.versions.get_mut(i), usable_name(name)) {
+            version.name = name;
         }
     }
 
@@ -186,11 +192,21 @@ impl Sidecar {
 
     /// The edits of the current version.
     ///
-    /// Panics if the sidecar breaks its own rules (`current` out of range),
-    /// which nothing loaded or made by this crate does.
+    /// If `current` has been set out of range, the last version's. Panics
+    /// only if there are no versions at all, which nothing loaded or made
+    /// by this crate allows.
     pub fn current_doc(&self) -> &EditDoc {
-        &self.versions[self.current].doc
+        let last = self.versions.len().saturating_sub(1);
+        &self.versions[self.current.min(last)].doc
     }
+}
+
+/// `name` as a version may be called: trimmed and at most 200 characters.
+/// `None` if nothing is left.
+fn usable_name(name: &str) -> Option<String> {
+    let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 fn is_profile(icc_base64: &str) -> bool {
