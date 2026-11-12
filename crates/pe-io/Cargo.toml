@@ -7,3 +7,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+thiserror = "2"
+tiff = { version = "0.11.3", default-features = false }
+
+[dev-dependencies]
+pe-testkit = { path = "../pe-testkit" }
