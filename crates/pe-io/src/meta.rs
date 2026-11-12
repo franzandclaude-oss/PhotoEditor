@@ -16,9 +16,31 @@ pub struct ExportMeta {
     pub copyright: Option<String>,
 }
 
-/// A field's text if it says anything.
-pub(crate) fn set(field: &Option<String>) -> Option<&str> {
-    field.as_deref().map(str::trim).filter(|s| !s.is_empty())
+/// The longest text written for one field, in bytes. Far more than a film,
+/// a camera, a place or a copyright line needs; it keeps the details inside
+/// the one segment of a JPEG that each kind of block must fit in.
+pub(crate) const MAX_FIELD_BYTES: usize = 1500;
+
+/// A field's text as it is written, if it says anything: control characters
+/// (and the two code points XML forbids) become spaces, the ends are
+/// trimmed, and what is left is cut to [`MAX_FIELD_BYTES`].
+pub(crate) fn set(field: &Option<String>) -> Option<String> {
+    let clean: String = field
+        .as_deref()?
+        .chars()
+        .map(|c| match c {
+            c if c.is_control() => ' ',
+            '\u{fffe}' | '\u{ffff}' => ' ',
+            c => c,
+        })
+        .collect();
+    let clean = clean.trim();
+    let mut end = clean.len().min(MAX_FIELD_BYTES);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = clean[..end].trim_end();
+    (!cut.is_empty()).then(|| cut.to_string())
 }
 
 impl ExportMeta {
@@ -35,8 +57,7 @@ impl ExportMeta {
     }
 }
 
-/// `text` as it may stand inside XML: markup characters escaped, and the
-/// control characters XML does not allow left out.
+/// `text` (already cleaned by [`set`]) as it may stand inside XML.
 fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -46,8 +67,6 @@ fn xml_escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            '\t' | '\n' | '\r' => out.push(c),
-            c if c.is_control() => {}
             c => out.push(c),
         }
     }
@@ -65,11 +84,11 @@ pub fn build_xmp(meta: &ExportMeta) -> String {
         let _ = writeln!(
             body,
             "   <dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:rights>",
-            xml_escape(rights)
+            xml_escape(&rights)
         );
     }
     if let Some(film) = set(&meta.film_stock) {
-        let film = xml_escape(film);
+        let film = xml_escape(&film);
         let _ = writeln!(
             body,
             "   <dc:subject><rdf:Bag><rdf:li>{film}</rdf:li></rdf:Bag></dc:subject>"
@@ -80,13 +99,13 @@ pub fn build_xmp(meta: &ExportMeta) -> String {
         );
     }
     if let Some(camera) = set(&meta.camera) {
-        let _ = writeln!(body, "   <tiff:Model>{}</tiff:Model>", xml_escape(camera));
+        let _ = writeln!(body, "   <tiff:Model>{}</tiff:Model>", xml_escape(&camera));
     }
     if let Some(place) = set(&meta.location) {
         let _ = writeln!(
             body,
             "   <Iptc4xmpCore:Location>{}</Iptc4xmpCore:Location>",
-            xml_escape(place)
+            xml_escape(&place)
         );
     }
     format!(

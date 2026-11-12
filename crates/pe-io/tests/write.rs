@@ -51,7 +51,7 @@ fn opts(meta: Option<ExportMeta>) -> JpegWriteOpts {
 fn details() -> ExportMeta {
     ExportMeta {
         film_stock: Some("Kodak Gold 200".into()),
-        camera: Some("Minolta X-700".into()),
+        camera: Some("Minolta X700".into()),
         location: Some("Whitby".into()),
         copyright: Some("A & B <c>".into()),
     }
@@ -163,7 +163,7 @@ fn jpeg_exif_has_model_and_copyright() {
     assert_eq!(
         exif_strings(tiff),
         vec![
-            (0x0110, "Minolta X-700".to_string()),
+            (0x0110, "Minolta X700".to_string()),
             (0x8298, "A & B <c>".to_string()),
         ]
     );
@@ -194,7 +194,7 @@ fn xmp_escapes_markup() {
     assert!(packet.contains("<dc:subject>"));
     assert!(packet.contains("Kodak Gold 200"));
     assert!(packet.contains("Film: Kodak Gold 200"));
-    assert!(packet.contains("<tiff:Model>Minolta X-700</tiff:Model>"));
+    assert!(packet.contains("<tiff:Model>Minolta X700</tiff:Model>"));
     assert!(packet.contains("<Iptc4xmpCore:Location>Whitby</Iptc4xmpCore:Location>"));
     assert!(packet.starts_with("<?xpacket begin="));
     assert!(packet.trim_end().ends_with("<?xpacket end=\"w\"?>"));
@@ -241,4 +241,43 @@ fn jpeg_refuses_what_it_cannot_hold() {
         Err(IoError::TooLarge(_))
     ));
     assert!(bytes.is_empty());
+}
+
+/// Whatever is typed into the details, the export still succeeds and the
+/// file is still well formed.
+#[test]
+fn awkward_details_do_not_break_the_file() {
+    let awkward = ExportMeta {
+        film_stock: Some("&".repeat(14_000)),
+        camera: Some("\0".into()),
+        location: Some("é".repeat(66_000)),
+        copyright: Some("\u{1}© 2026\u{ffff}\nSté R\0".into()),
+    };
+    let mut bytes = Vec::new();
+    write_jpeg(&mut bytes, opts(Some(awkward.clone())), &pattern()).unwrap();
+    let mut decoder = JpegDecoder::new(ZCursor::new(&bytes));
+    decoder.decode().unwrap();
+
+    // A camera of nothing but a control character is not a camera.
+    let exif = decoder.exif().unwrap().clone();
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
+    assert_eq!(
+        exif_strings(tiff),
+        vec![(0x8298, "© 2026  Sté R".to_string())]
+    );
+
+    let xmp = build_xmp(&awkward);
+    assert!(xmp.len() < 60_000, "{}", xmp.len());
+    assert!(xmp.contains("© 2026  Sté R"));
+    assert!(!xmp.contains("tiff:Model"));
+    assert!(
+        !xmp.chars()
+            .any(|c| c == '\u{ffff}' || (c.is_control() && c != '\n'))
+    );
+
+    let nothing = ExportMeta {
+        copyright: Some("\u{1}\0".into()),
+        ..ExportMeta::default()
+    };
+    assert!(nothing.is_empty());
 }
