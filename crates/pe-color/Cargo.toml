@@ -7,3 +7,11 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+lcms2 = "=6.2.0"
+lcms2-sys = { version = "=4.0.7", features = ["static"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+rayon = "1.12.0"
