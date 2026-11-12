@@ -50,7 +50,7 @@ What makes it special, in priority order:
 - **Image sizes:** up to about 5,500 × 6,800 px routinely; one stress sample is 23,651 px wide, beyond the 16,384 px GPU texture limit, so the viewer must tile.
 - **Files in the wild:** see section 6.1 for the exact TIFF variants found in the samples.
 - **One developer, built by Claude in stages**, each stage reviewed by the user on both machines. Windows testing needs the real laptop.
-- **Licences:** permissive only (MIT/Apache/BSD/zlib). No GPL dependencies. **(call)**
+- **Licences:** permissive only. No GPL, LGPL or MPL dependencies. **(call)** The exact allow-list (MIT, Apache, BSD, zlib and the similar permissive licences carried by the JPEG writer and the UI toolkit's bundled fonts) is in the stage 1 plan and checked automatically.
 
 ## 4. Architecture
 
