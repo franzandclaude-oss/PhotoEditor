@@ -1,0 +1,189 @@
+//! The opened scan file, and what it looked like when it was opened.
+//!
+//! The open sequence opens the scan once and reads header, fingerprint and
+//! pixels through that one handle, so a file swapped in under the same name
+//! part-way through cannot be mixed with the one that was opened.
+
+use crate::fingerprint::sample_hash;
+use crate::{EngineError, Fingerprint};
+use pe_io::{PageInfo, ScanMeta, TiffSource};
+use std::fs::File;
+use std::io::{self, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
+
+/// Size, modified time and file identity (volume and file index on Windows,
+/// device and inode elsewhere) of an open file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceStamp {
+    pub len: u64,
+    /// Milliseconds since 1970; `None` where the system does not say.
+    pub modified_ms: Option<i64>,
+    pub file_id: Option<(u64, u64)>,
+}
+
+/// What the header says, before any pixels are read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanHeader {
+    pub image: PageInfo,
+    pub ir: Option<PageInfo>,
+    pub meta: ScanMeta,
+}
+
+/// One read-only handle on the scan. Everything the open sequence reads goes
+/// through it.
+#[derive(Debug)]
+pub struct SourceFile {
+    file: File,
+    path: PathBuf,
+}
+
+/// The reader the TIFF code is given: the one handle, buffered.
+pub(crate) type Reader<'a> = BufReader<&'a File>;
+
+impl SourceFile {
+    /// Opens the file for reading only.
+    pub fn open(path: &Path) -> Result<Self, EngineError> {
+        Ok(SourceFile {
+            file: File::open(path)?,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// What the file looks like now. Taken from the handle, not the path.
+    pub fn stamp(&self) -> io::Result<SourceStamp> {
+        stamp_of(&self.file)
+    }
+
+    /// Reads and validates the structure of the file. No pixels are read.
+    pub fn header(&mut self) -> Result<ScanHeader, EngineError> {
+        let tiff = self.tiff()?;
+        Ok(header_of(&tiff))
+    }
+
+    /// The fast fingerprint of the file (see `fingerprint.rs` for its limits).
+    pub fn fingerprint(&mut self, width: u32, height: u32) -> io::Result<Fingerprint> {
+        let file_len = self.file.metadata()?.len();
+        let sample_hash = sample_hash(&mut &self.file, file_len)?;
+        Ok(Fingerprint {
+            file_len,
+            width,
+            height,
+            sample_hash,
+        })
+    }
+
+    /// A TIFF reader on this handle.
+    pub(crate) fn tiff(&mut self) -> Result<TiffSource<Reader<'_>>, EngineError> {
+        Ok(TiffSource::open(BufReader::with_capacity(
+            64 * 1024,
+            &self.file,
+        ))?)
+    }
+}
+
+pub(crate) fn header_of<R: io::Read + io::Seek>(tiff: &TiffSource<R>) -> ScanHeader {
+    ScanHeader {
+        image: tiff.image_page().clone(),
+        ir: tiff.ir_page().cloned(),
+        meta: tiff.meta().clone(),
+    }
+}
+
+fn stamp_of(file: &File) -> io::Result<SourceStamp> {
+    let meta = file.metadata()?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|time| match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_millis()).ok(),
+            Err(before) => i64::try_from(before.duration().as_millis())
+                .ok()
+                .map(|ms| -ms),
+        });
+    Ok(SourceStamp {
+        len: meta.len(),
+        modified_ms,
+        file_id: file_id(file, &meta),
+    })
+}
+
+#[cfg(unix)]
+fn file_id(_file: &File, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(file: &File, _meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    let info = winapi_util::file::information(file).ok()?;
+    Some((info.volume_serial_number(), info.file_index()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(_file: &File, _meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whole-file blake3 (hex), in 1 MiB blocks, of the file at `path`, **only
+/// if it is the file described by `expected`**: identity, length and
+/// modified time are compared before the first block and again after the
+/// last. `Err(SourceChanged)` if they differ either time. `Ok(None)` when
+/// cancelled.
+pub fn hash_source(
+    path: &Path,
+    expected: SourceStamp,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, EngineError> {
+    hash_source_hooked(path, expected, cancel, &|_| {})
+}
+
+/// `hash_source`, calling `after_block` with the number of bytes hashed so
+/// far after each block. For tests that need the file to change mid-read.
+#[doc(hidden)]
+pub fn hash_source_hooked(
+    path: &Path,
+    expected: SourceStamp,
+    cancel: &AtomicBool,
+    after_block: &dyn Fn(u64),
+) -> Result<Option<String>, EngineError> {
+    const BLOCK: usize = 1 << 20;
+    let mut file = File::open(path)?;
+    if stamp_of(&file)? != expected {
+        return Err(EngineError::SourceChanged);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut block = vec![0u8; BLOCK];
+    let mut done = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        // Fill the block, so that blocks are 1 MiB whatever the system
+        // returns per read.
+        let mut filled = 0;
+        while filled < BLOCK {
+            match file.read(&mut block[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        hasher.update(&block[..filled]);
+        done += filled as u64;
+        after_block(done);
+    }
+    if stamp_of(&file)? != expected {
+        return Err(EngineError::SourceChanged);
+    }
+    Ok(Some(hasher.finalize().to_hex().to_string()))
+}

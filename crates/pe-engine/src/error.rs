@@ -1,0 +1,36 @@
+//! The one error type of this crate. Every message is a plain sentence that
+//! can be shown to the user as it is.
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Io(#[from] pe_io::IoError),
+    #[error(transparent)]
+    Color(#[from] pe_color::ColorError),
+    #[error("There isn't enough memory free for this ({needed_mb} MB needed).")]
+    TooLarge { needed_mb: u64 },
+    #[error("This file changed while it was being read. Open it again.")]
+    SourceChanged,
+    #[error("Cancelled.")]
+    Cancelled,
+}
+
+impl From<std::io::Error> for EngineError {
+    fn from(err: std::io::Error) -> Self {
+        EngineError::Io(pe_io::IoError::Os(err))
+    }
+}
+
+impl EngineError {
+    /// `TooLarge` for a need of `bytes`, in whole megabytes, rounded up.
+    pub(crate) fn too_large(bytes: u64) -> Self {
+        EngineError::TooLarge {
+            needed_mb: bytes.div_ceil(1 << 20),
+        }
+    }
+
+    /// `TooLarge` for a size that does not even fit in 64 bits.
+    pub(crate) fn beyond_counting() -> Self {
+        Self::too_large(u64::MAX)
+    }
+}
