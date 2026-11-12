@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pe-testkit",
+    "crates/pe-io",
+    "crates/pe-color",
+    "crates/pe-engine",
+    "crates/pe-sidecar",
+    "crates/pe-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
+# Debug builds must stay usable on large images.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

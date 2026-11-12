@@ -1,0 +1,18 @@
+# Permissive licences only. Anything outside this list needs the owner's OK
+# before it is added.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "CC0-1.0",
+    "Unlicense",
+    "ISC",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "IJG",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
