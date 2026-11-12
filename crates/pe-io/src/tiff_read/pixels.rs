@@ -23,8 +23,14 @@ pub const LARGE_STRIP_BYTES: u64 = 16 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 
 /// A decoded strip's buffer starts at this size (or the strip's, if that is
-/// smaller) and doubles as the decoder fills it, up to the strip's size.
+/// smaller) and doubles as the decoder fills it, up to `GROW_ONCE_BYTES`.
 const FIRST_DECODED_BYTES: usize = 256 * 1024;
+
+/// Once a strip has really yielded this much, its buffer is taken to the
+/// strip's full size in one step. So a genuine large strip peaks at its own
+/// size plus at most this (the old buffer, while it is moved), and junk that
+/// never yields this much never costs more than about twice this.
+const GROW_ONCE_BYTES: usize = 16 * 1024 * 1024;
 
 static LARGE_STRIP_HELD: AtomicBool = AtomicBool::new(false);
 
@@ -474,14 +480,20 @@ impl<R: Read + Seek> TiffSource<R> {
     }
 }
 
-/// Lengthens `out` (with zeros) towards `expected` bytes: to the first size
-/// if it is empty, otherwise to twice its length, and never past `expected`.
+/// Lengthens `out` (with zeros) towards `expected` bytes. While it holds
+/// less than `GROW_ONCE_BYTES` of decoded data it goes to the first size if
+/// it is empty and otherwise to twice its length, never past
+/// `GROW_ONCE_BYTES`. Once it holds that much real data it goes straight to
+/// `expected`, in one step.
 fn grow(out: &mut Vec<u8>, expected: usize) -> Result<(), IoError> {
-    let target = out
-        .len()
-        .saturating_mul(2)
-        .max(FIRST_DECODED_BYTES)
-        .min(expected);
+    let target = if out.len() >= GROW_ONCE_BYTES {
+        expected
+    } else {
+        out.len()
+            .saturating_mul(2)
+            .clamp(FIRST_DECODED_BYTES, GROW_ONCE_BYTES)
+            .min(expected)
+    };
     if target > out.capacity() {
         out.try_reserve_exact(target - out.len())
             .map_err(no_memory)?;
@@ -494,9 +506,9 @@ fn grow(out: &mut Vec<u8>, expected: usize) -> Result<(), IoError> {
 /// stands, into `out`, which ends exactly `expected` bytes long. Never
 /// produces more than that; a strip that ends before is an error.
 ///
-/// `out` grows as decoded bytes arrive, so the memory used follows what the
-/// strip really holds (at most twice that, and never more than `expected`),
-/// not what the file says it holds.
+/// `out` grows as decoded bytes arrive (see `grow`), so a strip that holds
+/// little costs little whatever the file says it holds, and a genuine large
+/// strip never has two buffers of nearly its own size alive at once.
 fn inflate<R: Read>(
     reader: &mut R,
     byte_count: usize,

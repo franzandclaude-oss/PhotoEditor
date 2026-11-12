@@ -58,8 +58,10 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
-            CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
+            // Counted as the worst case: a move, with the old and the new
+            // block both alive while the bytes are copied across.
             grew(new_size);
+            CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
         }
         q
     }
@@ -78,6 +80,10 @@ fn peak_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 const MIB: usize = 1 << 20;
+
+/// The counter is process-wide, and the test harness's own threads allocate
+/// and free a little while a test measures. Lower bounds allow for this much.
+const SLACK: usize = 64 * 1024;
 
 /// Held by every test that touches the gate or measures memory.
 static GATE_TESTS: Mutex<()> = Mutex::new(());
@@ -117,7 +123,12 @@ fn one_large_lzw_strip_at_a_time() {
 
     // The measurement itself works: a 2 MiB buffer is seen.
     let (buffer, peak) = peak_during(|| vec![1u8; 2 * MIB]);
-    assert!(peak >= 2 * MIB, "the counting allocator saw only {peak}");
+    // (Other threads of the test harness free a few bytes now and then, and
+    // the counter is process-wide: no exact byte counts here.)
+    assert!(
+        peak >= 2 * MIB - SLACK,
+        "the counting allocator saw only {peak}"
+    );
     drop(buffer);
 
     let files = [large_strip_file(), large_strip_file(), large_strip_file()];
@@ -132,6 +143,12 @@ fn one_large_lzw_strip_at_a_time() {
     let (got, peak) = peak_during(|| one.read_rows(0, 10, 1));
     assert_row(&got.unwrap(), 10);
     assert!(peak as u64 > LARGE_STRIP_BYTES, "only {peak} bytes at peak");
+    // And it peaks at about its own size, not at twice that.
+    let strip = (WIDTH * HEIGHT * 3) as usize;
+    assert!(
+        peak < strip + 17 * MIB,
+        "{peak} bytes for a {strip} byte strip"
+    );
     assert!(large_strip_in_use());
 
     // Readers 2 and 3 are told to come back later, having allocated nothing.
@@ -257,6 +274,35 @@ fn small_strips_need_no_permit() {
     assert!(large_strip_in_use());
     src.read_rows(1, 0, 30).unwrap();
     assert!(!large_strip_in_use());
+    drop(src);
+    assert!(!large_strip_in_use());
+}
+
+#[test]
+fn large_lzw_strip_peaks_at_its_own_size() {
+    let _alone = alone();
+
+    // 4000×3400 RGB 8-bit in one LZW strip: 40.8 MB decoded. A buffer that
+    // doubled all the way up would hold 32 MiB and 40.8 MB at once.
+    let (width, height) = (4000u32, 3400u32);
+    let strip = (width * height * 3) as usize;
+    let spec = PageSpec {
+        comp: Comp::Lzw,
+        strips: Strips::Single,
+        ..PageSpec::new(width, height, Depth::U8, Chan::Rgb)
+    };
+    let file = write_tiff(&[spec], Endian::Little);
+    let mut src = open(&file);
+    let (got, peak) = peak_during(|| src.read_rows(0, height - 1, 1));
+    let want: Vec<u8> = (0..width)
+        .flat_map(|x| (0..3).map(move |c| pattern(x, height - 1, c, Depth::U8) as u8))
+        .collect();
+    assert_eq!(got.unwrap(), Samples::U8(want));
+    assert!(peak >= strip - SLACK, "only {peak} bytes at peak");
+    assert!(
+        peak < strip + 17 * MIB,
+        "{peak} bytes for a {strip} byte strip"
+    );
     drop(src);
     assert!(!large_strip_in_use());
 }

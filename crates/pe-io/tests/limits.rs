@@ -70,11 +70,18 @@ fn peak_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
 
 const MIB: usize = 1 << 20;
 
+/// The counter is process-wide, and the test harness's own threads allocate
+/// and free a little while a test measures. Lower bounds allow for this much.
+const SLACK: usize = 64 * 1024;
+
 #[test]
 fn hostile_headers_allocate_almost_nothing() {
     // The measurement itself works: a 2 MiB buffer is seen.
     let (buffer, peak) = peak_during(|| vec![1u8; 2 * MIB]);
-    assert!(peak >= 2 * MIB, "the counting allocator saw only {peak}");
+    assert!(
+        peak >= 2 * MIB - SLACK,
+        "the counting allocator saw only {peak}"
+    );
     drop(buffer);
 
     let headers = [
@@ -116,5 +123,5 @@ fn hostile_headers_allocate_almost_nothing() {
     let good = pe_testkit::write_tiff(&[page], pe_testkit::Endian::Little);
     let (result, peak) = peak_during(|| TiffSource::open(Cursor::new(&good[..])));
     assert!(result.is_ok());
-    assert!(peak >= 2 * MIB);
+    assert!(peak >= 2 * MIB - SLACK);
 }
