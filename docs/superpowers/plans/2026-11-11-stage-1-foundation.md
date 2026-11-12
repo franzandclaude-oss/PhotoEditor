@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (stable, edition 2024), `tiff` + `weezl` (TIFF), `lcms2` (colour), `jpeg-encoder` / `zune-jpeg`, `zip`, `serde`/`serde_json`, `blake3`, `rayon`, `sysinfo`, `same-file`, `eframe`/`egui` (wgpu backend), `rfd` (file dialogs), `thiserror`, `windows-sys` (Windows) and `objc2-app-kit` (macOS) for OS lookups. `cargo-deny` and GitHub Actions for CI.
 
-**Reviewed:** independent review 2026-11-12; its must-fix and should-fix findings are folded in below. Library versions it checked: tiff 0.11.3, weezl 0.2.1, lcms2 6.2.0 / lcms2-sys 4.0.7, jpeg-encoder 0.7.1, zune-jpeg 0.5.15, eframe/egui 0.37.0.
+**Reviewed:** first (in-house) review 2026-11-12, whose must-fix and should-fix findings are folded in below. Independent review still to come. Library versions the in-house review checked: tiff 0.11.3, weezl 0.2.1, lcms2 6.2.0 / lcms2-sys 4.0.7, jpeg-encoder 0.7.1, zune-jpeg 0.5.15, eframe/egui 0.37.0.
 
 **Spec:** `docs/superpowers/specs/2026-11-11-photo-editor-design.md` (sections 4, 5, 6, 11, 12.1, 13, 15 row 1). Sample facts: `docs/superpowers/specs/2026-11-09-photo-editor-requirements-in-progress.md`.
 
@@ -96,7 +96,7 @@ crates/
 
 ### Task 1b: Colour pass-through spike (throwaway)
 
-Every display tile depends on one assumption: 8-bit values we put in an egui texture reach the screen unchanged, on both machines. The review confirmed it on paper (egui-wgpu uses `Rgba8Unorm` textures and, on a non-sRGB surface, a shader path with no conversion; `CAMetalLayer.colorspace` defaults to nil and wgpu does not set it). This task confirms it on the real hardware before anything is built on it.
+Every display tile depends on one assumption: 8-bit values we put in an egui texture reach the screen unchanged, on both machines. The in-house review confirmed it on paper (egui-wgpu uses `Rgba8Unorm` textures and, on a non-sRGB surface, a shader path with no conversion; `CAMetalLayer.colorspace` defaults to nil and wgpu does not set it). This task confirms it on the real hardware before anything is built on it.
 
 **Files:**
 - Create: `spikes/colour-passthrough/` (a separate tiny binary, not a workspace member; deleted after stage 1)
@@ -277,7 +277,7 @@ impl FromWorking {
 pub fn quantize_u8(src: &[f32], dst: &mut [u8], x0: u32, row: u32, channels: u32);
 pub fn quantize_u16(src: &[f32], dst: &mut [u16]);   // rounded, no dither
 ```
-- **Threading (from the review of lcms2 6.2.0):** an lcms `Profile` is neither `Sync` nor `Clone`, and a default `Transform` is neither `Send` nor `Sync`. So `IccProfile` stores bytes only and a `Profile` is parsed inside `ToWorking::new` / `FromWorking::new`; every transform is created with its own `ThreadContext` and the no-cache flag plus black-point compensation (`Transform::new_flags_context(ThreadContext::new(), …)`), which is the combination lcms2 marks `Send + Sync`. Check the exact flag and pixel-format type names in the pinned version's docs.
+- **Threading (from the in-house review of lcms2 6.2.0):** an lcms `Profile` is neither `Sync` nor `Clone`, and a default `Transform` is neither `Send` nor `Sync`. So `IccProfile` stores bytes only and a `Profile` is parsed inside `ToWorking::new` / `FromWorking::new`; every transform is created with its own `ThreadContext` and the no-cache flag plus black-point compensation (`Transform::new_flags_context(ThreadContext::new(), …)`), which is the combination lcms2 marks `Send + Sync`. Check the exact flag and pixel-format type names in the pinned version's docs.
 - **Built-in profiles are fixed bytes in `profiles/`, loaded with `include_bytes!`**, so descriptions are meaningful in other software and bytes (and so cache keys and exported files) are identical on every run and machine. Source them from a CC0 compact-profile set if its licence is confirmed when adding; otherwise generate each once with lcms2 with explicit description and copyright tags and commit the result. Required descriptions (tests check `contains`, case-insensitive): `sRGB`, `Adobe RGB`, `ProPhoto`, `Display P3`, `Gray Gamma 2.2`, `Linear Adobe RGB`, `Linear Gray`. cyanoneg recognises sRGB by the description containing `srgb`, so that word must be present.
 - Grey working data is linear luminance (Y). `FromWorking` with `src_ch = Gray`, `dst_ch = Rgb` replicates grey to a neutral in the destination.
 - **Dither:** before rounding to 8 bits add uniform noise in (−0.5, +0.5) of one step, taken from a hash of `(x, row)` and shared by all channels of that pixel (so grey stays neutral); clamp to 0..=255. Output is deterministic, and tiles or row bands join invisibly.
