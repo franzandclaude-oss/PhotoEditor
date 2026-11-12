@@ -1,1 +1,39 @@
+//! The sidecar: the file beside a scan that holds everything decided about
+//! the photo (its versions, each an edit document) and a small preview.
+//!
+//! Two promises are kept here and nowhere else:
+//!
+//! - **Nothing invalid comes off the disk.** Every sidecar that is loaded
+//!   has passed [`Sidecar::validate`]; reading the JSON is never enough.
+//! - **A save never loses the last good copy.** At every instant, and after
+//!   a failure at any step, at least one of the sidecar and its backup
+//!   (`.bak`) loads and validates, provided one did before the save began.
+//!   See [`save`].
 
+mod format;
+mod migrate;
+mod store;
+
+pub use format::{
+    FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar, Version,
+    matches,
+};
+pub use store::{
+    Loaded, SaveStep, fallback_path, find_orphan, load, load_main_only, load_preview, save,
+    save_failing_after_backup_kept_aside, save_failing_at, set_aside, sidecar_path,
+};
+
+/// Every message is a plain sentence that can be shown to the user.
+#[derive(Debug, thiserror::Error)]
+pub enum SidecarError {
+    #[error(
+        "These edits were made by a newer version of PhotoEditor. Update the app to open them."
+    )]
+    TooNew,
+    #[error("The edits file is damaged and no backup could be read.")]
+    Corrupt,
+    #[error("A photo must keep at least one version.")]
+    LastVersion,
+    #[error(transparent)]
+    Os(#[from] std::io::Error),
+}

@@ -2519,6 +2519,7 @@ dependencies = [
  "getrandom 0.4.3",
  "pe-color",
  "pe-engine",
+ "pe-io",
  "serde",
  "serde_json",
  "tempfile",
