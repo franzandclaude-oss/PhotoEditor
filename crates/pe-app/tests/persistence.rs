@@ -684,6 +684,53 @@ fn carried_changes_meet_a_locked_edits_file() {
     assert_eq!(bytes(&sidecar_path(&a)), before);
 }
 
+/// IH-1: a *Try again* over a read-only photo that does not land (cancelled,
+/// or failed) must not drop the changes held beside it: they are the only
+/// copy.
+#[test]
+fn held_changes_survive_a_try_again_that_does_not_land() {
+    for cancel in [true, false] {
+        let (mut w, a, _) = world_ab();
+        changed_since_open(&mut w, &a);
+        let lock = lock_file(&sidecar_path(&a));
+        w.act(Action::Reload);
+        w.settle("the reload", |w| w.is_open(&a));
+        assert!(w.state().read_only);
+        assert!(w.session.carried_held());
+
+        // Try again, which does not land.
+        if cancel {
+            w.jobs.hold(JobKind::Load);
+            w.act(Action::Reload);
+            assert!(loading(&w));
+            w.act(Action::CancelLoad);
+            w.jobs.release(JobKind::Load);
+        } else {
+            w.jobs.fail(JobKind::Load, "the disk went away");
+            w.act(Action::Reload);
+            w.settle("the reload to fail", |w| !loading(w));
+            w.jobs.heal(JobKind::Load);
+        }
+        w.pump_for(50);
+
+        assert!(
+            w.session.carried_held(),
+            "cancel {cancel}: held changes dropped"
+        );
+        assert!(has_banner(&w, |b| matches!(b, Banner::CarriedHeld(_))));
+        assert_eq!(ask_to_close(&mut w), Some(CloseStep::AskUnsaved));
+        w.act(Action::CancelClose);
+
+        // And a later Try again still brings them back.
+        drop(lock);
+        w.act(Action::Reload);
+        w.settle("the reload", |w| w.is_open(&a) && !w.state().read_only);
+        assert_eq!(*outcome(&w), OpenOutcome::Carried);
+        assert_eq!(w.turns(), 3);
+        assert!(!w.session.carried_held());
+    }
+}
+
 #[test]
 fn reload_of_a_read_only_photo_reads_the_disk() {
     let (mut w, a, _) = world_ab();

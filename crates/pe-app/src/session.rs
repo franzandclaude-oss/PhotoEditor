@@ -339,6 +339,11 @@ struct Carried {
     sidecar: Sidecar,
     /// Why they are still here, when a reload has not taken them.
     held_because: Option<String>,
+    /// The open photo still holds these same changes: they were copied
+    /// from it for the reload under way. False once they are held apart
+    /// from it (over a read-only photo, or after it was let go), when this
+    /// is the only copy (IH-1).
+    in_open_photo: bool,
 }
 
 fn channels_of(scan: &Scan) -> Channels {
@@ -969,6 +974,7 @@ impl Session {
                 scan: path.clone(),
                 sidecar: photo.state.current_sidecar(),
                 held_because: None,
+                in_open_photo: true,
             });
         }
         if let Some(carried) = &mut self.carried {
@@ -1049,6 +1055,9 @@ impl Session {
                     && let Some(photo) = self.open.take()
                 {
                     loading.released = Some(photo.state.scan_path.clone());
+                    if let Some(carried) = &mut self.carried {
+                        carried.in_open_photo = false;
+                    }
                     self.worker.cancel_verify();
                     self.worker.cancel_rebuild();
                     drop(photo);
@@ -1182,6 +1191,7 @@ impl Session {
                 self.carried = None;
             } else {
                 // The photo is read-only at the moment: they stay here.
+                carried.in_open_photo = false;
                 let reason = match &loaded.outcome {
                     OpenOutcome::NewerApp => pe_sidecar::SidecarError::TooNew.to_string(),
                     OpenOutcome::Unreadable(why) => why.clone(),
@@ -1237,9 +1247,22 @@ impl Session {
         let name = name_of(&loading.path);
         if self.open.is_some() {
             // The photo that was open is still there, still holding
-            // whatever it had: it is simply editable again.
-            if loading.reload {
-                self.carried = None;
+            // whatever it had: it is simply editable again. Changes held
+            // apart from it (it is read-only) stay held: they are the only
+            // copy.
+            match &mut self.carried {
+                Some(carried) if loading.reload && carried.in_open_photo => self.carried = None,
+                Some(carried) => {
+                    carried.held_because = Some(match &why {
+                        Some(why) => format!(
+                            "Couldn't reopen {name} ({why}). Your unsaved changes are being held."
+                        ),
+                        None => "Your unsaved changes are being held, but this photo's edits \
+                                 file can't be used right now."
+                            .into(),
+                    });
+                }
+                None => {}
             }
             if let Some(why) = why {
                 self.load_error = Some(format!("Couldn't open {name} ({why})."));
