@@ -190,11 +190,7 @@ fn parse<R: Read + Seek>(reader: R) -> Result<Sidecar, SidecarError> {
         // cannot be made to cost a great deal of it.
         serde_json::from_slice(&json).map_err(|_| SidecarError::Corrupt)?
     } else {
-        serde_json::from_slice(&json)
-            .ok()
-            .and_then(|edit| migrate::upgrade(edit, from))
-            .and_then(|edit| serde_json::from_value(edit).ok())
-            .ok_or(SidecarError::Corrupt)?
+        migrate::read_older(&json, from).ok_or(SidecarError::Corrupt)?
     };
     sidecar.validate().map_err(|_| SidecarError::Corrupt)?;
     let mut sidecar = sidecar;

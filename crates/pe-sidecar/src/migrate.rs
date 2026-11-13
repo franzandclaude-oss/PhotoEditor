@@ -1,26 +1,29 @@
-//! Bringing the stored form of an older sidecar up to the current one.
+//! Reading the sidecars of earlier formats into the current one.
 //!
-//! There has only ever been version 1, so nothing is changed yet; the
-//! dispatch is here so that version 2 has a place to put its step.
+//! Format 1 kept a copy of a custom profile in every version that used it;
+//! its fields are otherwise those of format 2. It is read straight into its
+//! own shape, never through a general JSON tree.
 
-use crate::format::FORMAT_VERSION;
-use serde_json::Value;
+use crate::Sidecar;
+use crate::format::{FORMAT_VERSION, Stored, Version};
 
-/// `edit` as the current version would have written it, given that version
-/// `from` wrote it. `None` if there is no such version to upgrade from.
-///
-/// The caller has already refused anything newer than [`FORMAT_VERSION`].
-pub(crate) fn upgrade(mut edit: Value, from: u32) -> Option<Value> {
-    if from == 0 || from > FORMAT_VERSION {
-        return None;
+/// The sidecar that format `from` wrote as `json`, in the current format.
+/// `None` if it does not read as that format, or there is no such format
+/// to read. The caller has already refused anything newer than
+/// [`FORMAT_VERSION`] and reads the current format itself.
+pub(crate) fn read_older(json: &[u8], from: u32) -> Option<Sidecar> {
+    debug_assert!(from < FORMAT_VERSION);
+    match from {
+        1 => {
+            let stored: Stored<Version> = serde_json::from_slice(json).ok()?;
+            // Format 1 had no table.
+            if !stored.profiles.is_empty() || stored.format_version != 1 {
+                return None;
+            }
+            let mut stored = stored;
+            let versions = std::mem::take(&mut stored.versions);
+            Some(stored.into_sidecar(versions))
+        }
+        _ => None,
     }
-    // One step per version: `if version == 1 { …; version = 2; }` and so on.
-    let version = from;
-    if version != FORMAT_VERSION {
-        return None;
-    }
-    if let Some(fields) = edit.as_object_mut() {
-        fields.insert("format_version".into(), Value::from(FORMAT_VERSION));
-    }
-    Some(edit)
 }

@@ -54,3 +54,11 @@ Before, every single edit made a full copy of a custom colour profile in memory.
 Saved files haven't changed. They still store the profile once per version, and the app refuses anything that would make them too big to save. Storing it once per file would allow more versions with large profiles, but it means changing the file format, so it's left for later.
 
 All 322 tests pass on the Mac.
+
+## Windows test failures, and profiles stored once
+
+**Windows.** The automatic checks on Windows had failed three times. The cause was a small real fault, not Windows itself. When a background task finished, the app restarted its half-second wait before autosaving, as if you had just made an edit. Now only a real edit restarts that wait. The checks pass on both Mac and Windows again.
+
+**Saved files.** The saved file now keeps each custom colour profile once, however many versions use it. Before, each version kept its own copy, so a few versions with a large profile could make the file too big to save. Older files still open, and are saved in the new form the next time they're saved. A damaged file is refused, as before.
+
+All 327 tests pass on the Mac.

@@ -2,6 +2,11 @@
 //!
 //! The names of the fields are the file format. A field added later takes
 //! its default when an older file lacks it.
+//!
+//! Format 2 keeps each distinct custom profile once, in a `profiles` table
+//! beside the versions: a version that uses one names its place in the
+//! table (`profile`) and holds an empty `icc_base64`. Format 1 kept a copy
+//! in every version; such files are read by [`crate::migrate`].
 
 use crate::SidecarError;
 use base64::Engine as _;
@@ -10,10 +15,11 @@ use pe_color::IccProfile;
 use pe_engine::{EditDoc, Fingerprint, InputProfileChoice};
 use pe_io::ExportMeta;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The most `edit.json` may hold, stored or when read.
 pub const MAX_EDIT_JSON_BYTES: u64 = 16 << 20;
@@ -39,35 +45,168 @@ pub struct Version {
     pub doc: EditDoc,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Stored in the file as format 2 (see the module notes); read through
+/// [`crate::load`], which also reads format 1.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sidecar {
     pub format_version: u32,
     pub fingerprint: Fingerprint,
     /// The scan's modified time and whole-file hash, recorded by the first
     /// save and kept up to date. Optional in the format so that a file
     /// without them still loads; the app then treats it as unconfirmed.
-    #[serde(default)]
     pub scan_modified_ms: Option<i64>,
-    #[serde(default)]
     pub scan_full_hash: Option<String>,
     /// Rises with every save within one `lineage`, across openings. Used to
     /// choose between a sidecar beside the scan and one in the fallback
     /// folder **only when they have the same lineage**.
-    #[serde(default)]
     pub save_count: u64,
     /// A random id given to a set of edits when it is first created (and
     /// again by *Start again*) and copied into every later save. Two
     /// sidecars are only compared by `save_count` if this is equal and not
     /// empty.
-    #[serde(default)]
     pub lineage: String,
     /// Lineages this set of edits replaced (*Start again* appends the one
     /// it replaces).
-    #[serde(default)]
     pub supersedes: Vec<String>,
     pub versions: Vec<Version>,
     pub current: usize,
     pub export_meta: ExportMeta,
+}
+
+/// A sidecar as it is written in the file: the same fields, with the
+/// versions in their stored form `V` and, from format 2, the profile table.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Stored<V> {
+    pub format_version: u32,
+    pub fingerprint: Fingerprint,
+    #[serde(default)]
+    pub scan_modified_ms: Option<i64>,
+    #[serde(default)]
+    pub scan_full_hash: Option<String>,
+    #[serde(default)]
+    pub save_count: u64,
+    #[serde(default)]
+    pub lineage: String,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+    pub versions: Vec<V>,
+    pub current: usize,
+    pub export_meta: ExportMeta,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<Arc<str>>,
+}
+
+impl<V> Stored<V> {
+    /// The sidecar these fields describe, with `versions` in place of the
+    /// stored ones, in the current format.
+    pub(crate) fn into_sidecar(self, versions: Vec<Version>) -> Sidecar {
+        Sidecar {
+            format_version: FORMAT_VERSION,
+            fingerprint: self.fingerprint,
+            scan_modified_ms: self.scan_modified_ms,
+            scan_full_hash: self.scan_full_hash,
+            save_count: self.save_count,
+            lineage: self.lineage,
+            supersedes: self.supersedes,
+            versions,
+            current: self.current,
+            export_meta: self.export_meta,
+        }
+    }
+}
+
+/// A version as format 2 stores it.
+#[derive(Serialize, Deserialize)]
+struct StoredVersion {
+    name: String,
+    doc: EditDoc,
+    /// Its custom profile's place in the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<usize>,
+}
+
+impl Serialize for Sidecar {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut profiles: Vec<Arc<str>> = Vec::new();
+        let versions = self
+            .versions
+            .iter()
+            .map(|version| {
+                let mut doc = version.doc.clone();
+                let profile = match &mut doc.input_profile {
+                    InputProfileChoice::Custom { icc_base64, .. } => {
+                        let known = profiles
+                            .iter()
+                            .position(|p| Arc::ptr_eq(p, icc_base64) || **p == **icc_base64);
+                        let place = known.unwrap_or_else(|| {
+                            profiles.push(Arc::clone(icc_base64));
+                            profiles.len() - 1
+                        });
+                        *icc_base64 = Arc::from("");
+                        Some(place)
+                    }
+                    _ => None,
+                };
+                StoredVersion {
+                    name: version.name.clone(),
+                    doc,
+                    profile,
+                }
+            })
+            .collect();
+        Stored {
+            format_version: self.format_version,
+            fingerprint: self.fingerprint.clone(),
+            scan_modified_ms: self.scan_modified_ms,
+            scan_full_hash: self.scan_full_hash.clone(),
+            save_count: self.save_count,
+            lineage: self.lineage.clone(),
+            supersedes: self.supersedes.clone(),
+            versions,
+            current: self.current,
+            export_meta: self.export_meta.clone(),
+            profiles,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Reads format 2 only. Every reference must name a table entry, every
+/// table entry must be used, and a version holds its profile through the
+/// table or not at all. The profiles themselves are checked by
+/// [`Sidecar::validate`].
+impl<'de> Deserialize<'de> for Sidecar {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut stored = Stored::<StoredVersion>::deserialize(deserializer)?;
+        let bad = || serde::de::Error::custom("the profile table does not match the versions");
+        let mut used = vec![false; stored.profiles.len()];
+        let mut versions = Vec::with_capacity(stored.versions.len());
+        for StoredVersion {
+            name,
+            mut doc,
+            profile,
+        } in std::mem::take(&mut stored.versions)
+        {
+            match (&mut doc.input_profile, profile) {
+                (InputProfileChoice::Custom { icc_base64, .. }, Some(place))
+                    if icc_base64.is_empty() =>
+                {
+                    *icc_base64 = Arc::clone(stored.profiles.get(place).ok_or_else(bad)?);
+                    used[place] = true;
+                }
+                (InputProfileChoice::Custom { .. }, _) | (_, Some(_)) => return Err(bad()),
+                (_, None) => {}
+            }
+            versions.push(Version { name, doc });
+        }
+        if used.contains(&false) {
+            return Err(bad());
+        }
+        let format_version = stored.format_version;
+        let mut sidecar = stored.into_sidecar(versions);
+        sidecar.format_version = format_version;
+        Ok(sidecar)
+    }
 }
 
 /// `count` random bytes as lowercase hex.

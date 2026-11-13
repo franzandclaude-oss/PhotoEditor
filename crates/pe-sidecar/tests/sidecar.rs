@@ -1342,3 +1342,184 @@ fn a_profile_used_by_several_versions_is_one_copy_once_loaded() {
     assert!(ptrs.iter().all(|p| *p == ptrs[0]));
     assert_eq!(loaded, s, "sharing changes nothing that is stored");
 }
+
+// ------------------------------------------------- format 2: profile table
+
+fn custom(name: &str, profile: &pe_color::IccProfile) -> InputProfileChoice {
+    InputProfileChoice::Custom {
+        name: name.into(),
+        icc_base64: base64::engine::general_purpose::STANDARD
+            .encode(profile.bytes())
+            .into(),
+    }
+}
+
+fn profile_text(choice: &InputProfileChoice) -> String {
+    match choice {
+        InputProfileChoice::Custom { icc_base64, .. } => icc_base64.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Five versions: Adobe RGB, Adobe RGB, sRGB, none, sRGB.
+fn five_versions() -> Sidecar {
+    let mut s = fresh();
+    s.versions[0].doc.input_profile = custom("adobe", &pe_color::IccProfile::adobe_rgb());
+    s.add_version("Two");
+    s.add_version("Three");
+    s.versions[2].doc.input_profile = custom("srgb", &pe_color::IccProfile::srgb());
+    s.add_version("Four");
+    s.versions[3].doc.input_profile = InputProfileChoice::Auto;
+    s.add_version("Five");
+    s.versions[4].doc.input_profile = custom("srgb", &pe_color::IccProfile::srgb());
+    s
+}
+
+#[test]
+fn each_distinct_profile_is_stored_once() {
+    let s = five_versions();
+    let json = String::from_utf8(edit_json(&s)).unwrap();
+    let adobe = profile_text(&s.versions[0].doc.input_profile);
+    let srgb = profile_text(&s.versions[2].doc.input_profile);
+    assert_eq!(json.matches(adobe.as_str()).count(), 1);
+    assert_eq!(json.matches(srgb.as_str()).count(), 1);
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["format_version"], 2);
+    assert_eq!(value["profiles"].as_array().unwrap().len(), 2);
+
+    let (_dir, path) = place();
+    save(&path, &s, None).unwrap();
+    assert_eq!(outcome(&path), Outcome::Ok(s));
+}
+
+#[test]
+fn many_versions_of_one_large_profile_now_fit() {
+    // Twelve copies of a 1 MiB profile were over the 16 MiB limit when
+    // each version held its own.
+    let mut s = fresh();
+    let mut bytes = pe_color::IccProfile::srgb().bytes().to_vec();
+    bytes.resize(1 << 20, 0);
+    s.versions[0].doc.input_profile = InputProfileChoice::Custom {
+        name: "medium".into(),
+        icc_base64: base64::engine::general_purpose::STANDARD
+            .encode(&bytes)
+            .into(),
+    };
+    for i in 2..=12 {
+        s.add_version(&format!("Version {i}"));
+    }
+    assert!(s.fits_in_file());
+    let (_dir, path) = place();
+    save(&path, &s, None).unwrap();
+    assert_eq!(outcome(&path), Outcome::Ok(s));
+}
+
+/// `s` as format 1 wrote it: each version holds its own profile.
+fn version_1_json(s: &Sidecar) -> Vec<u8> {
+    let versions: Vec<serde_json::Value> = s
+        .versions
+        .iter()
+        .map(|v| serde_json::json!({ "name": v.name, "doc": v.doc }))
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "format_version": 1,
+        "fingerprint": s.fingerprint,
+        "scan_modified_ms": s.scan_modified_ms,
+        "scan_full_hash": s.scan_full_hash,
+        "save_count": s.save_count,
+        "lineage": s.lineage,
+        "supersedes": s.supersedes,
+        "versions": versions,
+        "current": s.current,
+        "export_meta": s.export_meta,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_format_1_file_still_loads_and_is_saved_as_format_2() {
+    let s = five_versions();
+    let old = version_1_json(&s);
+    // Format 1 really did hold a copy per version.
+    let adobe = profile_text(&s.versions[0].doc.input_profile);
+    assert_eq!(
+        String::from_utf8_lossy(&old)
+            .matches(adobe.as_str())
+            .count(),
+        2
+    );
+    let (_dir, path) = place();
+    fs::write(&path, zip_with(&[("edit.json", &old)])).unwrap();
+    let Outcome::Ok(loaded) = outcome(&path) else {
+        panic!("a format 1 file did not load")
+    };
+    assert_eq!(loaded, s);
+    assert_eq!(loaded.format_version, FORMAT_VERSION);
+
+    save(&path, &next(&loaded), None).unwrap();
+    assert_eq!(outcome(&path), Outcome::Ok(next(&s)));
+    // The backup is the format 1 file, still readable.
+    let Ok(Loaded::Ok(from_bak)) = load(&bak(&path)) else {
+        panic!("the format 1 backup did not load")
+    };
+    assert_eq!(from_bak, s);
+}
+
+/// `s` stored as format 2, then changed by `damage` before it is written.
+fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Outcome {
+    let mut value: serde_json::Value = serde_json::from_slice(&edit_json(s)).unwrap();
+    damage(&mut value);
+    let (_dir, path) = place();
+    fs::write(
+        &path,
+        zip_with(&[("edit.json", &serde_json::to_vec(&value).unwrap())]),
+    )
+    .unwrap();
+    outcome(&path)
+}
+
+#[test]
+fn a_damaged_profile_table_is_refused() {
+    let s = five_versions();
+    // The undamaged file loads, so each refusal below is the damage's.
+    assert_eq!(plant_damaged(&s, |_| {}), Outcome::Ok(s.clone()));
+
+    type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
+    let cases: Vec<(&str, Damage)> = vec![
+        (
+            "a reference past the end of the table",
+            Box::new(|v| v["versions"][0]["profile"] = 7.into()),
+        ),
+        (
+            "a profile no version uses",
+            Box::new(|v| {
+                let extra = v["profiles"][0].clone();
+                v["profiles"].as_array_mut().unwrap().push(extra);
+            }),
+        ),
+        (
+            "a custom profile with no reference",
+            Box::new(|v| {
+                v["versions"][0].as_object_mut().unwrap().remove("profile");
+            }),
+        ),
+        (
+            "a reference from a version with no custom profile",
+            Box::new(|v| v["versions"][3]["profile"] = 0.into()),
+        ),
+        (
+            "a profile held in the version as well as the table",
+            Box::new(|v| {
+                let text = v["profiles"][0].clone();
+                v["versions"][0]["doc"]["input_profile"]["Custom"]["icc_base64"] = text;
+            }),
+        ),
+        (
+            "a table entry that is not a profile",
+            Box::new(|v| v["profiles"][0] = "bm90IGEgcHJvZmlsZQ==".into()),
+        ),
+    ];
+    for (what, damage) in cases {
+        assert_eq!(plant_damaged(&s, damage), Outcome::Corrupt, "{what}");
+    }
+}

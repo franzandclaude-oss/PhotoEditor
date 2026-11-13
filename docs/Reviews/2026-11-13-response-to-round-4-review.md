@@ -111,3 +111,17 @@ Undo, redo and *Discard* drop a pending read outright. An unrelated edit, such a
 **Still open:** the file still stores the profile once per version. The size refusals keep that safe: nothing unsaveable is accepted, including through undo and redo. Storing each profile once per file would let more versions fit. It needs a format version and a migration, and is left as a separate decision.
 
 **Results on this Mac:** 322 passed, 0 failed, 2 ignored. Clippy and fmt are clean. Windows is still to be run.
+
+---
+
+## Windows CI, and storing each profile once per file
+
+**Windows CI.** The three pushes after `f59faab` failed on Windows only: a save timed out in two of the R4 tests. The cause was in the app, not the disk. Any background job finishing (a rebuild, a check, a profile read) restarted the autosave's half-second wait as if the user had edited, so a slow rebuild finishing as a save fell due pushed it back. In the tests, whose clock does not move while they wait, the save never came. The wait now restarts only for a new edit (`6342870`, pinned by `a_finished_rebuild_does_not_postpone_the_autosave`). Reproduced on the Mac under load before the fix (about one run in ten); none in 30 loaded runs after it. CI is green on both systems.
+
+**Format 2 (R4-M1, the durable part).** `FORMAT_VERSION` is now 2. `edit.json` holds a `profiles` table of distinct custom profiles; a version that uses one stores its place in the table (`profile`) and an empty `icc_base64`. In memory nothing changes. Reading format 2 is strict, and each of these makes the file `Corrupt`: a reference outside the table, a table entry no version uses, a custom profile with no reference, a reference from a version without a custom profile, or a profile held in the version as well as the table. Table entries are then checked as profiles by `validate`, as before. Format 1 files are read straight into their own shape (`migrate::read_older`) and are written as format 2 at their next save; the backup made by that save is the format 1 file, which still loads. The general JSON-tree upgrade path is removed.
+
+**Consequence for the R4 size tests.** Copies of one version can no longer make the file too large. `adding_allowed_versions_should_not_make_the_profile_unsaveable` asked for a refusal that cannot now happen, so it was rewritten: 13 versions of a 1 MiB profile are all accepted, saved, and the file is under 2 MiB. The two probe tests (undo and redo) now give each version a *different* 1 MiB profile, so twelve still exceed the limit and the refusals are still tested.
+
+**New tests** (`pe-sidecar`): `each_distinct_profile_is_stored_once`, `many_versions_of_one_large_profile_now_fit`, `a_format_1_file_still_loads_and_is_saved_as_format_2`, `a_damaged_profile_table_is_refused` (six kinds of damage, each against a file that loads undamaged).
+
+**Results on this Mac:** 327 passed, 0 failed, 2 ignored. Clippy, fmt and the licence check are clean. Windows: see CI for this commit.

@@ -319,52 +319,59 @@ fn reloaded_carried_edits_should_win_over_an_older_save_beside_the_scan() {
     );
 }
 
-// R4-M1. Copies of a version holding a large profile are refused once
-// one more would make the edits too large to save; saving goes on working.
+// R4-M1. Copies of a version holding a large profile used to be refused
+// once one more would make the edits too large to save. Since format 2
+// stores each profile once per file, they all fit, and saving goes on
+// working. (Rewritten by Billy for format 2: this test asked for a refusal
+// that can no longer happen. A refusal with distinct profiles is tested by
+// the two "probe" tests below.)
 #[test]
 fn adding_allowed_versions_should_not_make_the_profile_unsaveable() {
     use pe_app::session::Refusal;
     let mut w = World::new();
     let scan = w.scan("frame.tif", 700, 500);
     w.open(&scan);
-    let path = w.root.path().join("medium.icc");
-    let mut bytes = IccProfile::srgb().bytes().to_vec();
-    bytes.resize(MIB as usize, 0);
-    assert!(IccProfile::from_bytes(&bytes).is_ok());
-    fs::write(&path, bytes).unwrap();
+    let path = medium_profile(&w, 0);
     w.act(Action::ChooseProfileFile(path));
     w.settle("profile choice", |w| {
-        matches!(
-            w.state().doc().input_profile,
-            InputProfileChoice::Custom { .. }
-        )
+        is_custom(&w.state().doc().input_profile)
     });
     w.save();
-    let mut refused = false;
     for i in 2..=13 {
-        let before = w.state().version_names().len();
         w.act(Action::AddVersion(format!("Version {i}")));
-        if w.refusal() == Some(Refusal::TooLarge) {
-            assert_eq!(
-                w.state().version_names().len(),
-                before,
-                "refused, yet added"
-            );
-            refused = true;
-        }
+        assert_ne!(w.refusal(), Some(Refusal::TooLarge), "version {i}");
     }
-    assert!(refused, "13 copies of a 1 MiB profile cannot all fit");
-    w.advance(600);
-    w.settle("save to finish or fail", |w| !w.busy());
+    assert_eq!(w.state().version_names().len(), 13);
+    w.save();
     assert!(
         w.session.view().queue.failed.is_empty(),
         "Adding allowed versions made all saves fail: {:?}",
         w.session.view().queue.failed
     );
-    assert_eq!(
-        stored(&scan).versions.len(),
-        w.state().version_names().len()
+    let stored = stored(&scan);
+    assert_eq!(stored.versions.len(), 13);
+    assert!(
+        stored
+            .versions
+            .iter()
+            .all(|v| is_custom(&v.doc.input_profile))
     );
+    // One copy of the 1 MiB profile, not thirteen.
+    let size = fs::metadata(pe_sidecar::sidecar_path(&scan)).unwrap().len();
+    assert!(size < 2 * MIB, "{size} bytes");
+}
+
+/// A readable profile of 1 MiB, different for each `n`: the sRGB profile
+/// with its padding ending in `n` (below 256).
+fn medium_profile(w: &World, n: usize) -> std::path::PathBuf {
+    let path = w.root.path().join(format!("medium-{n}.icc"));
+    let mut bytes = IccProfile::srgb().bytes().to_vec();
+    bytes.resize(MIB as usize, 0);
+    let last = bytes.len() - 1;
+    bytes[last] = n as u8;
+    assert!(IccProfile::from_bytes(&bytes).is_ok());
+    fs::write(&path, bytes).unwrap();
+    path
 }
 
 // R4-B1, more cases: edits that already had a sidecar, two reloads in a
@@ -490,7 +497,7 @@ fn response_probe_undo_does_not_create_an_unsaveable_state() {
     assert_eq!(w.state().version_names().len(), 12);
     for i in 1..=11 {
         w.act(Action::SwitchVersion(i));
-        w.act(Action::ChooseProfileFile(path.clone()));
+        w.act(Action::ChooseProfileFile(medium_profile(&w, i)));
         w.settle("custom profile in other version", |w| {
             is_custom(&w.state().doc().input_profile)
         });
@@ -555,7 +562,7 @@ fn final_probe_redo_refuses_an_oversized_state_and_saving_continues() {
     }
     for i in 1..=11 {
         w.act(Action::SwitchVersion(i));
-        w.act(Action::ChooseProfileFile(path.clone()));
+        w.act(Action::ChooseProfileFile(medium_profile(&w, i)));
         w.settle("other version profile", |w| {
             is_custom(&w.state().doc().input_profile)
         });
