@@ -247,7 +247,6 @@ impl EditsStore for CountingStore {
 
 /// One app, its folders and a folder of scans.
 pub struct World {
-    pub root: tempfile::TempDir,
     pub session: Session,
     pub store: Arc<CountingStore>,
     pub disk: Arc<DiskControl>,
@@ -257,6 +256,10 @@ pub struct World {
     /// The window has been told to close.
     pub closed: bool,
     budget: u64,
+    /// Last, so that it is deleted after the session has stopped: fields
+    /// are dropped in order, and the save queue finishes what it owns when
+    /// it is dropped (IH-9).
+    pub root: tempfile::TempDir,
 }
 
 impl World {

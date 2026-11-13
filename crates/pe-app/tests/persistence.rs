@@ -1635,6 +1635,29 @@ fn discard_after_reloading_over_a_held_save_keeps_it_unsaved() {
     assert_eq!(stored_turns(&a), 1);
 }
 
+/// IH-9: closing while a save is being written waits for it; thinking
+/// better of it loses nothing, and the save still lands.
+#[test]
+fn cancelling_a_close_while_a_save_is_written_loses_nothing() {
+    let (mut w, a, _) = world_ab();
+    w.open(&a);
+    w.rotate();
+    w.disk.block(DiskStep::Write);
+    w.advance(600);
+    w.settle("the save to reach the disk", |w| w.disk.blocked() == 1);
+
+    assert_eq!(ask_to_close(&mut w), Some(CloseStep::Wait));
+    w.act(Action::CancelClose);
+    w.pump();
+    assert_eq!(w.close_step(), None);
+
+    w.disk.release();
+    w.settle("the save", |w| w.idle());
+    assert!(!w.closed);
+    assert_eq!(stored_turns(&a), 1);
+    assert!(!w.state().dirty());
+}
+
 /// IH-6: thinking better of *Close without saving* gives nothing up.
 #[test]
 fn cancelling_close_without_saving_keeps_held_saves() {

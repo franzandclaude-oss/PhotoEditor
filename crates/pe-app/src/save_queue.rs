@@ -21,6 +21,7 @@ use pe_color::IccProfile;
 use pe_engine::{Raster, SourceStamp};
 use pe_sidecar::Sidecar;
 use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -30,6 +31,10 @@ use std::time::{Duration, Instant};
 const RETRIES: u32 = 3;
 /// How long to wait between tries.
 const RETRY_WAIT: Duration = Duration::from_secs(2);
+/// The longest dropping the queue waits for the writer to finish (IH-9):
+/// all retries of a failing save take about 6 seconds; a save that never
+/// returns (a network drive gone away) must not keep the app open.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(20);
 
 /// Pixels for the 256 px preview: the smallest reduced level (at most 512 px
 /// a side) and the input profile. Holding it keeps about 1.5 MB alive, never
@@ -136,6 +141,8 @@ struct State {
     held: Vec<(Entry, SaveFailure)>,
     acks: Vec<SaveAck>,
     shutdown: bool,
+    /// The writer thread has finished.
+    stopped: bool,
 }
 
 impl State {
@@ -160,6 +167,7 @@ struct Shared {
     changed: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
     retry_wait: Duration,
+    shutdown_limit: Mutex<Duration>,
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -199,15 +207,21 @@ impl SaveQueue {
             changed: Condvar::new(),
             wake: Box::new(wake),
             retry_wait,
+            shutdown_limit: Mutex::new(SHUTDOWN_LIMIT),
         });
         let for_writer = Arc::clone(&shared);
         let mut writer: Box<dyn SidecarWriter> = Box::new(writer);
         // If the thread cannot be started nothing is ever written, and the
         // queue stays busy, so the app says "Saving…" and will not close
         // without asking.
-        let _ = thread::Builder::new()
-            .name("saves".into())
-            .spawn(move || writer_loop(&for_writer, writer.as_mut()));
+        let started = thread::Builder::new().name("saves".into()).spawn(move || {
+            writer_loop(&for_writer, writer.as_mut());
+            lock(&for_writer).stopped = true;
+            for_writer.changed.notify_all();
+        });
+        if started.is_err() {
+            lock(&shared).stopped = true;
+        }
         SaveQueue { shared }
     }
 
@@ -231,6 +245,16 @@ impl SaveQueue {
         });
         self.shared.changed.notify_all();
         seq
+    }
+
+    /// How long dropping the queue waits for the writer. For tests.
+    #[doc(hidden)]
+    pub fn set_shutdown_limit(&self, limit: Duration) {
+        *self
+            .shared
+            .shutdown_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = limit;
     }
 
     /// Every save that has finished since the last call.
@@ -326,10 +350,32 @@ impl SaveQueue {
 }
 
 impl Drop for SaveQueue {
+    /// The writer finishes what it owns (what is waiting, the save under
+    /// way, and saves awaiting a retry, at their time), then stops; this
+    /// waits for that, up to a limit (IH-9). Held saves stay held: the
+    /// close gate has already asked about them.
     fn drop(&mut self) {
-        // The writer finishes what is waiting, then stops.
-        lock(&self.shared).shutdown = true;
+        let limit = *self
+            .shared
+            .shutdown_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let deadline = Instant::now() + limit;
+        let mut state = lock(&self.shared);
+        state.shutdown = true;
         self.shared.changed.notify_all();
+        while !state.stopped {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 }
 
@@ -353,7 +399,8 @@ fn writer_loop(shared: &Shared, writer: &mut dyn SidecarWriter) {
                     state.writing = Some(entry.clone());
                     break entry;
                 }
-                if state.shutdown {
+                // Saves awaiting a retry are still owned: wait for them.
+                if state.shutdown && state.retrying.is_empty() {
                     return;
                 }
                 let next_retry = state.retrying.iter().map(|(_, at)| *at).min();
@@ -373,7 +420,15 @@ fn writer_loop(shared: &Shared, writer: &mut dyn SidecarWriter) {
             }
         };
 
-        let result = writer.write(&entry.req);
+        // A write that panics is a failed save, retried and then held like
+        // any other, so the queue is never left saying "Saving…" for ever
+        // (IH-9). The writer keeps no state between saves.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| writer.write(&entry.req)))
+            .unwrap_or_else(|_| {
+                Err(SaveFailure::Other(
+                    "Something went wrong while saving. Your edits are kept.".into(),
+                ))
+            });
 
         let mut state = lock(shared);
         state.writing = None;
@@ -423,6 +478,10 @@ mod tests {
         script: Arc<Mutex<VecDeque<SaveFailure>>>,
         /// Holds the first write only.
         gate: Option<Arc<Gate>>,
+        /// How many of the next writes panic.
+        panics: Arc<Mutex<usize>>,
+        /// Writes that have returned.
+        finished: Arc<Mutex<usize>>,
     }
 
     impl Fake {
@@ -445,6 +504,14 @@ mod tests {
             if let (true, Some(gate)) = (first, &self.gate) {
                 gate.pass();
             }
+            let panic_now = {
+                let mut panics = self.panics.lock().unwrap();
+                let now = *panics > 0;
+                *panics = panics.saturating_sub(1);
+                now
+            };
+            assert!(!panic_now, "a writer that panics (test)");
+            *self.finished.lock().unwrap() += 1;
             if let Some(failure) = self.script.lock().unwrap().pop_front() {
                 return Err(failure);
             }
@@ -671,5 +738,84 @@ mod tests {
         q.discard_failed();
 
         assert!(q.is_idle());
+    }
+
+    // ------------------------------------- shutting down and panics (IH-9)
+
+    #[test]
+    fn dropping_the_queue_waits_for_a_save_being_written() {
+        let gate = Arc::new(Gate::default());
+        let fake = Fake {
+            gate: Some(Arc::clone(&gate)),
+            ..Fake::default()
+        };
+        let q = queue(&fake);
+        q.submit(request("a.tif", 1));
+        wait_until("the write to start", || gate.arrived() == 1);
+
+        let dropping = thread::spawn(move || drop(q));
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            !dropping.is_finished(),
+            "drop returned with a write under way"
+        );
+        gate.open();
+        dropping.join().unwrap();
+        assert_eq!(*fake.finished.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn dropping_the_queue_waits_for_a_save_awaiting_a_retry() {
+        let fake = Fake::default();
+        fake.fail_next([other()]);
+        let q = SaveQueue::with_retry_wait(fake.clone(), || {}, Duration::from_millis(200));
+        q.submit(request("a.tif", 1));
+        wait_until("the first try to fail", || {
+            fake.calls().len() == 1 && lock(&q.shared).writing.is_none()
+        });
+        drop(q);
+        // The retry was made, and succeeded, before drop returned.
+        assert_eq!(fake.calls(), [1, 1]);
+        assert_eq!(*fake.finished.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_panicking_write_is_a_failure_not_a_stuck_queue() {
+        let fake = Fake::default();
+        // Every try panics: the first and all the retries.
+        *fake.panics.lock().unwrap() = 1 + RETRIES as usize;
+        let q = queue(&fake);
+        q.submit(request("a.tif", 1));
+        wait_until("the save to be held", || !q.status().failed.is_empty());
+
+        let status = q.status();
+        assert!(!status.busy, "the queue says it is still saving");
+        assert_eq!(status.failed.len(), 1);
+        let acks = q.poll();
+        assert_eq!(acks.len(), 1);
+        assert!(acks[0].result.is_err());
+        assert_eq!(fake.calls().len(), 1 + RETRIES as usize);
+
+        // The writer is still alive: the next save is written.
+        q.submit(request("a.tif", 2));
+        wait_until("the next save", || q.is_idle());
+        assert!(q.poll()[0].result.is_ok());
+    }
+
+    #[test]
+    fn a_save_that_never_returns_does_not_keep_the_app_open() {
+        let gate = Arc::new(Gate::default());
+        let fake = Fake {
+            gate: Some(Arc::clone(&gate)),
+            ..Fake::default()
+        };
+        let q = queue(&fake);
+        q.set_shutdown_limit(Duration::from_millis(200));
+        q.submit(request("a.tif", 1));
+        wait_until("the write to start", || gate.arrived() == 1);
+        let started = Instant::now();
+        drop(q);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        gate.open();
     }
 }
