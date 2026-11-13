@@ -2,3 +2,5 @@
 //! with no window types, so it is tested without a screen.
 
 pub mod transform;
+
+pub mod gpu_tiles;
