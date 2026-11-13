@@ -172,6 +172,28 @@ Windows 11 Home, 2026-11-12. A 64×48 JPEG was written with `pe_io::write_jpeg` 
 
 The file carries each of these twice, in the Exif block and in the XMP block, and Windows does not say which copy it read. What is confirmed is that the result on screen is right.
 
+## Task 1b: colour pass-through *(spike)*
+
+### In plain English
+
+The viewer will put exact colour numbers on screen and trusts the computer not to change them on the way. On the Mac that is now checked: every test patch reached the screen with exactly the number put in, with no extra settings needed. The Windows laptop still has to be checked the same way before the viewer is built.
+
+### macOS
+
+MacBook Pro (Apple M1 Pro), built-in display, 2026-11-13. The spike (`spikes/colour-passthrough`, not in git) showed its patches one texel per physical pixel (`pixels_per_point` 2). wgpu chose the surface format `Bgra8Unorm` (not an sRGB one) on Metal. The patch area was captured with `screencapture`, which saves the display's own values (tagged Display P3, the display's profile; this is the same reading as Digital Color Meter's "Display native values"), and every pixel was read back by a script:
+
+| Patches | Put in | Read back |
+|---|---|---|
+| 17 neutral steps | 0, 16, 32 … 240, 255 | identical, every pixel |
+| R, G, B | 64, 128, 255 each | identical, every pixel |
+| 0–255 ramp | 512 pixels | 0 differ |
+
+Configuration needed: none. The plan's tolerance was ±1; the result is exact.
+
+### Windows
+
+Not yet run. Plan Task 1b step 2 (screenshot on the laptop, read the patch values) is still to do before Task 13b.
+
 ## First milestone gate: open → edit → save → close → reopen
 
 ### In plain English
