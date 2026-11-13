@@ -289,6 +289,8 @@ struct OpenPhoto {
     rebuild: RebuildState,
     rebuild_error: Option<String>,
     debounce: Debounce,
+    /// The revision the autosave's wait was last started for.
+    armed: u64,
     frozen: bool,
     /// The newest revision handed to the save queue.
     submitted: u64,
@@ -743,8 +745,16 @@ impl Session {
         let Some(photo) = &mut self.open else {
             return;
         };
-        if photo.state.dirty() && photo.state.revision != photo.submitted {
+        // The wait starts again only for a new edit. Anything else (a job
+        // finishing, a check answered) only arms it if it is not already
+        // waiting, so it cannot keep pushing a due save back.
+        let revision = photo.state.revision;
+        if photo.state.dirty()
+            && revision != photo.submitted
+            && (revision != photo.armed || !photo.debounce.pending())
+        {
             photo.debounce.touch(now);
+            photo.armed = revision;
         }
         if photo.state.needs_check() && !photo.checking {
             photo.checking = true;
@@ -989,6 +999,7 @@ impl Session {
         }
         if photo.state.dirty() {
             photo.debounce.touch(now);
+            photo.armed = photo.state.revision;
         }
     }
 
@@ -1171,6 +1182,7 @@ impl Session {
             rebuild: RebuildState::new(state.rebuild_key()),
             rebuild_error: None,
             debounce: Debounce::new(AUTOSAVE_DELAY),
+            armed: state.saved_revision,
             frozen: false,
             submitted: state.saved_revision,
             checking: false,

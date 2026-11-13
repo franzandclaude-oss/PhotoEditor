@@ -1486,6 +1486,30 @@ fn profile_change_before_first_autosave_is_kept() {
     assert!(!w.state().can_undo());
 }
 
+// A background job that finishes is not an edit: it must not restart the
+// autosave's wait. Found by Windows CI, where a slow rebuild finished in
+// the same moment the autosave fell due and pushed it back each time.
+#[test]
+fn a_finished_rebuild_does_not_postpone_the_autosave() {
+    let (mut w, a, _) = world_ab();
+    w.open(&a);
+    w.jobs.hold(JobKind::Rebuild);
+    choose(&mut w, InputProfileChoice::AdobeRgb);
+    w.settle("the rebuild to start", |w| {
+        w.jobs.waiting(JobKind::Rebuild) == 1
+    });
+    // The rebuild finishes (here, by failing at once) without being
+    // taken in, so its result arrives in the same pump as the autosave.
+    w.jobs.fail(JobKind::Rebuild, "there is no room");
+    w.jobs.release(JobKind::Rebuild);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    w.advance(600);
+    assert!(has_banner(&w, |b| matches!(b, Banner::RebuildFailed(_))));
+    // The clock does not move again: the save must already be on its way.
+    w.settle("the save", |w| w.idle() && !w.state().dirty());
+    assert!(has_sidecar(&a));
+}
+
 #[test]
 fn rotation_during_a_rebuild_does_not_restart_it() {
     let (mut w, a, _) = world_ab();
