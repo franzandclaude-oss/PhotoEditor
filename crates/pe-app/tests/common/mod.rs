@@ -356,7 +356,16 @@ impl World {
             if ready(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            if Instant::now() >= deadline {
+                let view = self.session.view();
+                panic!(
+                    "timed out waiting for {what}; queue: {:?}; banners: {:?}; refusal: {:?}; dirty: {:?}",
+                    view.queue,
+                    view.banners,
+                    view.refusal,
+                    view.photo.map(|p| p.state.dirty()),
+                );
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
