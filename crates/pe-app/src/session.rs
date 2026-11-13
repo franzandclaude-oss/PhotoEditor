@@ -371,6 +371,12 @@ fn profile_for(scan: &Scan, doc: &EditDoc) -> Result<IccProfile, String> {
         .map_err(|err| err.to_string())
 }
 
+/// "Couldn't open a.tif (why)." The reason's own full stop is dropped, so
+/// the sentence does not end ".).".
+fn couldnt_open(name: &str, why: &str) -> String {
+    format!("Couldn't open {name} ({}).", why.trim_end_matches('.'))
+}
+
 fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1267,7 +1273,7 @@ impl Session {
                 None => {}
             }
             if let Some(why) = why {
-                self.load_error = Some(format!("Couldn't open {name} ({why})."));
+                self.load_error = Some(couldnt_open(&name, &why));
             }
             self.unfreeze(now);
             return;
@@ -1289,12 +1295,12 @@ impl Session {
             Some(previous) if !loading.reopening_previous => {
                 self.start_load(previous, false, true, None);
                 if let Some(why) = why {
-                    self.load_error = Some(format!("Couldn't open {name} ({why})."));
+                    self.load_error = Some(couldnt_open(&name, &why));
                 }
             }
             _ => {
                 if let Some(why) = why {
-                    self.load_error = Some(format!("Couldn't open {name} ({why})."));
+                    self.load_error = Some(couldnt_open(&name, &why));
                 }
             }
         }

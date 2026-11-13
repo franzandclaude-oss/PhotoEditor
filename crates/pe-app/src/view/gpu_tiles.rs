@@ -137,6 +137,12 @@ impl<A: TextureAlloc> GpuTiles<A> {
         }
     }
 
+    /// Whether this generation's texture of `id` is here (not an older
+    /// one): if not, the tile is still wanted.
+    pub fn contains(&self, generation: u64, id: TileId) -> bool {
+        self.entries.contains_key(&(generation, id))
+    }
+
     /// Bytes held.
     pub fn held_bytes(&self) -> u64 {
         self.held
@@ -265,7 +271,12 @@ mod tests {
         // A newer generation than the one asked for is never drawn.
         assert!(tiles.best_for(0, id(0)).is_none());
 
+        assert!(
+            !tiles.contains(2, id(0)),
+            "an older one is not this generation's"
+        );
         tiles.insert(2, tile(2, id(0)), &mut alloc, true);
+        assert!(tiles.contains(2, id(0)));
         assert_eq!(tiles.best_for(2, id(0)).unwrap().name, (2, id(0)));
         assert_eq!(alloc.alive.get(), 2);
         tiles.retire_older_than(2, id(0));

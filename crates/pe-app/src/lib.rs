@@ -5,6 +5,7 @@
 //! edits, the queue that saves them, and the folders the app keeps its own
 //! files in. The window (`main.rs`) is a thin shell over it.
 
+pub mod app;
 pub mod autosave;
 pub mod dirs;
 pub mod disk_writer;
@@ -15,6 +16,7 @@ pub mod export {
 pub mod photo_state;
 pub mod save_queue;
 pub mod session;
+pub mod shortcuts;
 #[doc(hidden)]
 pub mod test_support;
 pub mod view;

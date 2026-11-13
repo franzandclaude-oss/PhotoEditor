@@ -4,3 +4,4 @@
 pub mod transform;
 
 pub mod gpu_tiles;
+pub mod viewer;

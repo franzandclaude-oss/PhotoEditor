@@ -732,6 +732,32 @@ fn held_changes_survive_a_try_again_that_does_not_land() {
 }
 
 #[test]
+fn a_file_that_is_not_a_scan_says_so_in_one_sentence() {
+    let (mut w, _, _) = world_ab();
+    let text = w.scans().join("notes.tif");
+    fs::write(&text, "this is not a scan").unwrap();
+    w.act(Action::Open(text));
+    w.settle("the load to fail", |w| !loading(w));
+    let message = w
+        .banners()
+        .into_iter()
+        .find_map(|b| match b {
+            Banner::LoadFailed(why) => Some(why),
+            _ => None,
+        })
+        .expect("a load-failed banner");
+    assert!(
+        message.starts_with("Couldn't open notes.tif ("),
+        "{message}"
+    );
+    assert!(message.ends_with(")."), "{message}");
+    assert!(
+        !message.contains(".)"),
+        "a full stop inside the brackets: {message}"
+    );
+}
+
+#[test]
 fn reload_of_a_read_only_photo_reads_the_disk() {
     let (mut w, a, _) = world_ab();
     store_beside(&a, &edits_for(&a, 2));

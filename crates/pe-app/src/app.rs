@@ -1,0 +1,350 @@
+//! The window: a thin shell over [`Session`]. It turns the toolbar, the
+//! keyboard, dropped files and the window's close button into actions,
+//! pumps the session every frame, and draws what the session's view says,
+//! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
+
+use crate::dirs::app_dirs;
+use crate::disk_writer::DiskWriter;
+use crate::photo_state::{DiskStore, EditsStore};
+use crate::save_queue::SaveQueue;
+use crate::session::{Action, Banner, CloseStep, Effect, Refusal, Session};
+use crate::shortcuts::{Command, take_commands};
+use crate::view::gpu_tiles::texture_budget;
+use crate::view::viewer::{BACKGROUND, Viewer};
+use crate::worker::Worker;
+use eframe::egui::{self, Align2, RichText, ViewportCommand};
+use pe_engine::{ScanMemory, TileCache, cache_budget, scan_budget};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// When something is under way (a load, a save, an autosave's wait), the
+/// window looks again this often even if nothing asks it to.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Assumed when the system will not say how much memory it has.
+const FALLBACK_RAM: u64 = 8 * 1024 * 1024 * 1024;
+
+pub struct PhotoEditorApp {
+    session: Session,
+    viewer: Viewer,
+    /// Banners the user has closed, by their text.
+    dismissed: Vec<String>,
+    /// The session has said the window may close.
+    may_close: bool,
+}
+
+/// The computer's memory, in bytes.
+fn total_ram() -> u64 {
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+    System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    )
+    .map(|system| system.total_memory())
+    .ok()
+    .filter(|&bytes| bytes > 0)
+    .unwrap_or(FALLBACK_RAM)
+}
+
+fn is_tiff(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+}
+
+fn refusal_text(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Frozen => "Another photo is being opened. Wait for it to finish.",
+        Refusal::NeedsDecision => "This photo's edits need an answer first.",
+        Refusal::CarriedHeld => "Unsaved changes are being held. Try again or discard them first.",
+        Refusal::NotNow => "That can't be done right now.",
+        Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
+    }
+}
+
+impl PhotoEditorApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ram = total_ram();
+        let cache = Arc::new(TileCache::new(cache_budget(ram)));
+        let mem = ScanMemory::new(scan_budget(ram));
+        let dirs = app_dirs();
+        let wake_worker = cc.egui_ctx.clone();
+        let worker = Worker::new(
+            Arc::clone(&cache),
+            Arc::clone(&mem),
+            Arc::new(DiskStore) as Arc<dyn EditsStore>,
+            dirs.clone(),
+            move || wake_worker.request_repaint(),
+        );
+        let wake_queue = cc.egui_ctx.clone();
+        let queue = SaveQueue::new(DiskWriter::new(), move || wake_queue.request_repaint());
+        PhotoEditorApp {
+            session: Session::new(worker, queue, cache, mem, dirs),
+            viewer: Viewer::new(cc.egui_ctx.clone(), texture_budget(ram)),
+            dismissed: Vec::new(),
+            may_close: false,
+        }
+    }
+
+    /// Opens `path`, as if it had been chosen in the Open dialog.
+    pub fn open(&mut self, path: PathBuf) {
+        let _ = self.session.act(Action::Open(path), Instant::now());
+    }
+
+    fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
+        effects.extend(self.session.act(action, Instant::now()));
+    }
+
+    fn open_dialog(&mut self, effects: &mut Vec<Effect>) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Open a scan")
+            .add_filter("TIFF scans", &["tif", "tiff"])
+            .pick_file();
+        if let Some(path) = picked {
+            self.act(Action::Open(path), effects);
+        }
+    }
+
+    /// The toolbar. Returns what was pressed.
+    fn toolbar(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) -> Vec<Command> {
+        let mut pressed = Vec::new();
+        let view = self.session.view();
+        let loading = view
+            .loading
+            .map(|(path, fraction)| (path.to_path_buf(), fraction));
+        let photo_name = view.photo.as_ref().map(|p| {
+            p.state
+                .scan_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let saving = view.queue.busy;
+        drop(view);
+        let mut cancel = false;
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Open…").clicked() {
+                    pressed.push(Command::Open);
+                }
+                ui.separator();
+                let has_photo = photo_name.is_some();
+                if ui
+                    .add_enabled(has_photo, egui::Button::new("Fit"))
+                    .clicked()
+                {
+                    pressed.push(Command::Fit);
+                }
+                if ui
+                    .add_enabled(has_photo, egui::Button::new("100%"))
+                    .clicked()
+                {
+                    pressed.push(Command::ActualPixels);
+                }
+                if ui.add_enabled(has_photo, egui::Button::new("−")).clicked() {
+                    pressed.push(Command::ZoomOut);
+                }
+                if ui.add_enabled(has_photo, egui::Button::new("+")).clicked() {
+                    pressed.push(Command::ZoomIn);
+                }
+                if let (Some(zoom), true) = (self.viewer.zoom(), has_photo) {
+                    // Physical pixels per photo pixel: 100% is one to one.
+                    ui.label(format!("{:.0}%", zoom * 100.0));
+                }
+                ui.separator();
+                if let Some((path, fraction)) = &loading {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default();
+                    ui.label(format!("Opening {name}"));
+                    ui.add(
+                        egui::ProgressBar::new(*fraction)
+                            .desired_width(160.0)
+                            .show_percentage(),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                } else if let Some(name) = &photo_name {
+                    ui.label(name);
+                }
+                if saving {
+                    ui.separator();
+                    ui.label(RichText::new("Saving…").weak());
+                }
+            });
+        });
+        if cancel {
+            self.act(Action::CancelLoad, effects);
+        }
+        pressed
+    }
+
+    /// Notices above the picture. Each can be closed.
+    fn banners(&mut self, ui: &mut egui::Ui) {
+        let texts: Vec<String> = {
+            let view = self.session.view();
+            let mut texts: Vec<String> = view.banners.iter().map(Banner::text).collect();
+            texts.extend(view.refusal.map(|r| refusal_text(r).to_string()));
+            texts
+        };
+        // A closed banner comes back if it goes away and returns.
+        self.dismissed.retain(|d| texts.contains(d));
+        let showing: Vec<String> = texts
+            .into_iter()
+            .filter(|t| !self.dismissed.contains(t))
+            .collect();
+        if showing.is_empty() {
+            return;
+        }
+        egui::Panel::top("banners").show(ui, |ui| {
+            // The theme's own warning colour, readable in light and dark.
+            let colour = ui.visuals().warn_fg_color;
+            for text in showing {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&text).color(colour));
+                    if ui.small_button("Close").clicked() {
+                        self.dismissed.push(text.clone());
+                    }
+                });
+            }
+        });
+    }
+
+    /// The question asked when closing would lose something.
+    fn close_dialog(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(step) = self.session.view().close else {
+            return;
+        };
+        let text = match step {
+            CloseStep::AskUnsaved => "Some edits haven't been saved. Close without saving them?",
+            CloseStep::Wait => "Waiting for edits to finish saving…",
+            CloseStep::AskExports => "An export is still running. Close and stop it?",
+            CloseStep::CloseNow => return,
+        };
+        let mut answer = None;
+        egui::Window::new("Close PhotoEditor")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(text);
+                ui.horizontal(|ui| {
+                    if ui.button("Close without saving").clicked() {
+                        answer = Some(Action::CloseAnyway);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(Action::CancelClose);
+                    }
+                });
+            });
+        if let Some(action) = answer {
+            self.act(action, effects);
+        }
+    }
+}
+
+impl eframe::App for PhotoEditorApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut effects = Vec::new();
+
+        // The window's close button goes through the session's gate.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.may_close {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.act(Action::RequestClose, &mut effects);
+        }
+
+        // A dropped scan is opened.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().find(|p| is_tiff(p)) {
+            self.act(Action::Open(path), &mut effects);
+        }
+
+        let mut commands = ctx.input_mut(take_commands);
+        commands.extend(self.toolbar(ui, &mut effects));
+        if commands.contains(&Command::Open) {
+            self.open_dialog(&mut effects);
+        }
+        effects.extend(self.session.pump(Instant::now()));
+        self.banners(ui);
+        self.close_dialog(&ctx, &mut effects);
+
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.fill(BACKGROUND))
+            .show(ui, |ui| {
+                let view = self.session.view();
+                match &view.photo {
+                    Some(photo) => self
+                        .viewer
+                        .show(ui, photo, self.session.worker(), &commands),
+                    None => {
+                        self.viewer.clear();
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                RichText::new("No photo open. Open a scan, or drop a TIFF here.")
+                                    .weak(),
+                            );
+                        });
+                    }
+                }
+            });
+
+        // Something under way is looked at again soon.
+        let view = self.session.view();
+        let busy = view.loading.is_some()
+            || view.queue.busy
+            || view.photo.as_ref().is_some_and(|p| p.state.dirty());
+        drop(view);
+        if busy {
+            ctx.request_repaint_after(POLL);
+        }
+        for effect in effects {
+            match effect {
+                Effect::Repaint => ctx.request_repaint(),
+                Effect::CloseWindow => {
+                    self.may_close = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tiffs_are_opened_when_dropped() {
+        assert!(is_tiff(Path::new("/scans/Few.tif")));
+        assert!(is_tiff(Path::new("/scans/FEW.TIFF")));
+        assert!(!is_tiff(Path::new("/scans/notes.txt")));
+        assert!(!is_tiff(Path::new("/scans/tif")));
+    }
+
+    #[test]
+    fn every_refusal_has_a_sentence() {
+        for refusal in [
+            Refusal::Frozen,
+            Refusal::NeedsDecision,
+            Refusal::CarriedHeld,
+            Refusal::NotNow,
+            Refusal::TooLarge,
+        ] {
+            assert!(refusal_text(refusal).ends_with('.'));
+        }
+    }
+
+    #[test]
+    fn the_computer_reports_its_memory() {
+        assert!(total_ram() >= 1024 * 1024 * 1024);
+    }
+}
