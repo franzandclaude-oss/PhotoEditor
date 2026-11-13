@@ -1489,6 +1489,158 @@ fn discard_after_taking_back_a_held_snapshot_keeps_it_unsaved() {
     assert!(!w.state().dirty());
 }
 
+// ------------------- Discard and a save on its way (IH-3 to IH-6, decision 24)
+//
+// Discard returns to what the save queue already holds for the photo, if
+// anything, else to what is on disk: what is on screen afterwards is what
+// will be on disk, and a second Discard changes nothing.
+
+/// IH-3: Discard while a *Start again* save is on its way.
+#[test]
+fn discard_while_an_answer_is_being_saved_matches_the_disk() {
+    let (mut w, a, _) = world_ab();
+    let mut doubtful = needing_check(&a, 2);
+    doubtful.scan_full_hash = wrong_hash();
+    store_beside(&a, &doubtful);
+    w.open(&a);
+    w.settle("the check", |w| w.scan_match() != Checking);
+    assert_eq!(w.scan_match(), Unconfirmed(HashDiffers));
+
+    w.act(Action::Resolve(Resolution::StartAgain));
+    w.disk.block(DiskStep::Write);
+    w.advance(600);
+    w.settle("the save to reach the disk", |w| w.disk.blocked() == 1);
+    w.act(Action::DiscardUnsaved);
+    w.disk.release();
+    w.settle("the save", |w| !w.session.view().queue.busy);
+    w.advance(600);
+    w.pump_for(50);
+
+    let on_disk = stored(&a);
+    assert!(!w.state().dirty());
+    assert_eq!(w.scan_match(), Trusted);
+    assert!(!has_banner(&w, |b| matches!(b, Banner::Doubt(_))));
+    assert_eq!(w.state().current_sidecar().versions, on_disk.versions);
+    assert_eq!(w.turns(), 0);
+}
+
+/// IH-4: a late answer for a save must not let a second Discard bring back
+/// what the first one seemed to throw away.
+#[test]
+fn a_second_discard_after_a_late_save_changes_nothing() {
+    let (mut w, a, _) = world_ab();
+    w.open(&a);
+    w.rotate();
+    w.disk.block(DiskStep::Write);
+    w.advance(600);
+    w.settle("the save to reach the disk", |w| w.disk.blocked() == 1);
+    w.rotate();
+    w.act(Action::DiscardUnsaved);
+    let after_first = w.turns();
+    w.disk.release();
+    w.settle("the save", |w| w.idle());
+    w.act(Action::DiscardUnsaved);
+
+    assert_eq!(w.turns(), after_first);
+    assert!(!w.state().dirty());
+    w.advance(600);
+    w.pump_for(50);
+    assert_eq!(stored_turns(&a), w.turns());
+}
+
+/// IH-5: Reload while the photo's first save is still on its way, then
+/// "Discard them".
+#[test]
+fn discard_after_reloading_over_a_pending_save_matches_the_disk() {
+    let (mut w, a, _) = world_ab();
+    w.open(&a);
+    w.rotate();
+    w.disk.block(DiskStep::Baseline);
+    w.advance(600);
+    w.settle("the save to start", |w| w.disk.blocked() == 1);
+    w.act(Action::Reload);
+    w.settle("the reload", |w| {
+        w.is_open(&a) && *outcome(w) == OpenOutcome::Carried
+    });
+    w.disk.release();
+    w.settle("the save", |w| !w.session.view().queue.busy);
+
+    w.act(Action::DiscardUnsaved);
+    assert!(!w.state().dirty());
+    assert_eq!(w.turns(), stored_turns(&a));
+    assert_eq!(w.state().current_sidecar().lineage, stored(&a).lineage);
+
+    // Saving again continues the same edits: nothing is set aside.
+    w.rotate();
+    w.save();
+    assert_eq!(stored_turns(&a), 2);
+    assert!(
+        !listing(&w.scans())
+            .iter()
+            .any(|name| name.contains(".replaced")),
+        "{:?}",
+        listing(&w.scans())
+    );
+}
+
+/// IH-5 with IH-2: the save had already failed and been held when the
+/// photo was reloaded. "Discard them" must not lose those edits either.
+#[test]
+fn discard_after_reloading_over_a_held_save_keeps_it_unsaved() {
+    let (mut w, a, _) = world_ab();
+    w.open(&a);
+    w.disk.fail(DiskStep::Write, "The disk is full.");
+    w.rotate();
+    w.advance(600);
+    w.settle("the save to be held", |w| !failed(w).is_empty());
+    w.act(Action::Reload);
+    w.settle("the reload", |w| {
+        w.is_open(&a) && *outcome(w) == OpenOutcome::Carried
+    });
+    w.act(Action::DiscardUnsaved);
+
+    assert_eq!(w.turns(), 1);
+    assert!(
+        w.state().dirty(),
+        "edits that never reached the disk shown as saved"
+    );
+    w.disk.heal();
+    w.save();
+    assert_eq!(stored_turns(&a), 1);
+}
+
+/// IH-6: thinking better of *Close without saving* gives nothing up.
+#[test]
+fn cancelling_close_without_saving_keeps_held_saves() {
+    let (mut w, a, b) = world_ab();
+    w.open(&a);
+    w.disk.fail(DiskStep::Write, "The disk is full.");
+    w.rotate();
+    w.advance(600);
+    w.settle("the save to be held", |w| !failed(w).is_empty());
+    w.disk.heal();
+    w.open(&b);
+    assert_eq!(ask_to_close(&mut w), Some(CloseStep::AskUnsaved));
+
+    // Another save is on its way, so closing has to wait.
+    w.disk.block_scan(DiskStep::Write, &b);
+    w.rotate();
+    w.advance(600);
+    w.settle("b's save to reach the disk", |w| w.disk.blocked() == 1);
+    w.act(Action::CloseAnyway);
+    w.pump();
+    assert_eq!(w.close_step(), Some(CloseStep::Wait));
+    w.act(Action::CancelClose);
+    w.pump();
+
+    assert_eq!(failed(&w), std::slice::from_ref(&a));
+    assert!(has_banner(&w, |b| *b == Banner::SaveFailed));
+    w.disk.release();
+    w.settle("b's save", |w| w.idle() || !w.session.view().queue.busy);
+    assert!(!w.closed);
+    assert_eq!(failed(&w), [a]);
+}
+
 #[test]
 fn orphan_is_adopted_without_touching_it() {
     for adopt in [true, false] {

@@ -589,9 +589,9 @@ impl Session {
                     self.closing = Some(true);
                     // Exactly three things are given up: the open photo's
                     // unsaved changes, carried edits, and snapshots held
-                    // after failing. Healthy saves are still written.
-                    self.carried = None;
-                    self.queue.discard_failed();
+                    // after failing. Healthy saves are still written. The
+                    // last two go only when the window really closes, so
+                    // thinking better of it gives nothing up (IH-6).
                     if let Some(photo) = &mut self.open {
                         photo.abandoned = true;
                     }
@@ -837,8 +837,10 @@ impl Session {
             level: photo.scan.smallest_level(),
             input,
         });
-        self.queue.submit(state.snapshot(preview, &self.dirs.data));
-        photo.submitted = state.revision;
+        let request = state.snapshot(preview, &self.dirs.data);
+        photo.state.handed_out(&request);
+        photo.submitted = photo.state.revision;
+        self.queue.submit(request);
         photo.debounce.clear();
     }
 
@@ -854,14 +856,9 @@ impl Session {
         match &mut self.open {
             Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
             Some(photo) => {
-                let in_the_queue = photo.submitted > photo.state.saved_revision;
+                // Back to what the queue holds from this opening, or the
+                // disk: nothing to submit afterwards (decision 24).
                 photo.state.discard_unsaved();
-                if in_the_queue {
-                    // A snapshot of what was just discarded is still on its
-                    // way to the disk. What is on screen now must be
-                    // written after it, under a later revision.
-                    photo.state.revision = photo.submitted + 1;
-                }
                 photo.debounce.clear();
                 self.after_change(now);
             }
@@ -931,6 +928,10 @@ impl Session {
             (Some(carried), true) => Some(Unsaved {
                 sidecar: carried.sidecar.clone(),
                 carried: true,
+                over: self
+                    .queue
+                    .latest_unsaved(&path)
+                    .map(|queued| Box::new(queued.sidecar)),
             }),
             _ => self.queue.latest_unsaved(&path),
         };
@@ -1021,6 +1022,7 @@ impl Session {
         if photo.state.dirty() {
             // Its own snapshot came back: nothing is in the queue any more.
             photo.submitted = photo.state.saved_revision;
+            photo.state.own_snapshot_returned();
         } else {
             // It was opened from that snapshot and believed the queue
             // would write it.
@@ -1345,6 +1347,10 @@ impl Session {
         );
         self.close_step = Some(step);
         if step == CloseStep::CloseNow {
+            if anyway {
+                self.carried = None;
+                self.queue.discard_failed();
+            }
             self.closing = None;
             return true;
         }

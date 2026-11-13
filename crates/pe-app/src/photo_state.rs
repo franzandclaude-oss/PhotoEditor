@@ -52,6 +52,10 @@ pub struct Unsaved {
     /// false: the save queue owns this snapshot and will write it. true: it
     /// was carried over a *Reload* and nobody else has it.
     pub carried: bool,
+    /// With carried edits: the save queue's newest snapshot for this scan,
+    /// which will reach the disk before anything this opening writes. The
+    /// carried edits are laid over it instead of over the disk (IH-5).
+    pub over: Option<Box<Sidecar>>,
 }
 
 /// Where the worker reads sidecars from. The real one calls `pe_sidecar`;
@@ -331,6 +335,12 @@ pub struct PhotoState {
     /// (`take_back`) and has not yet been written: Discard returns to it
     /// but leaves it unsaved (IH-2). Cleared by the next acknowledged save.
     taken_back_unwritten: bool,
+    /// `last_saved` came from the save queue, not the disk (the photo was
+    /// opened from a snapshot still on its way). Cleared by an ack.
+    from_queue: bool,
+    /// The newest snapshot this opening has handed to the save queue and
+    /// not yet seen acknowledged: what Discard returns to (decision 24).
+    pending: Option<(u64, Sidecar)>,
 }
 
 impl PhotoState {
@@ -357,7 +367,9 @@ impl PhotoState {
         };
         let new_edits = || Sidecar::new(fingerprint.clone(), fresh.clone());
         let (queued, carried) = match unsaved {
-            Some(unsaved) if unsaved.carried => (None, Some(unsaved.sidecar)),
+            Some(unsaved) if unsaved.carried => {
+                (unsaved.over.map(|over| *over), Some(unsaved.sidecar))
+            }
             Some(unsaved) => (Some(unsaved.sidecar), None),
             None => (None, None),
         };
@@ -482,6 +494,8 @@ impl PhotoState {
             actual_hash: None,
             orphan: disk.orphan,
             taken_back_unwritten: false,
+            from_queue: disk.outcome == OpenOutcome::FromQueue,
+            pending: None,
         };
         let mut outcome = disk.outcome;
 
@@ -550,6 +564,14 @@ impl PhotoState {
         self.saved_revision = ack.revision;
         self.count_base = self.count_base.max(saved.written.save_count);
         self.taken_back_unwritten = false;
+        self.from_queue = false;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision <= ack.revision)
+        {
+            self.pending = None;
+        }
         // This photo now has a sidecar of its own.
         self.orphan = None;
         if self.base_match != ScanMatch::Unconfirmed(Doubt::SourceChangedSinceOpen) {
@@ -850,7 +872,23 @@ impl PhotoState {
     /// current version, export details and histories are rebuilt from
     /// `last_saved` alone, and the doubt about what is on disk, if any,
     /// stands again.
+    /// Returns to what the save queue already holds from this opening, if
+    /// anything, else to what is on disk (decision 24). Either way what is
+    /// on screen afterwards is what will be on disk, and the queue owns it:
+    /// Discard means the same as the leave gate's "unsaved".
     pub fn discard_unsaved(&mut self) {
+        if let Some((revision, sidecar)) = self.pending.clone() {
+            self.histories = histories_of(&sidecar);
+            self.shell = sidecar;
+            self.rewind(revision);
+            // It was handed out trusted, and its ack will make the edits on
+            // disk trusted, unless the scan changed since opening.
+            self.scan_match = match self.base_match {
+                ScanMatch::Unconfirmed(Doubt::SourceChangedSinceOpen) => self.base_match,
+                _ => ScanMatch::Trusted,
+            };
+            return;
+        }
         self.shell = self.last_saved.clone();
         self.histories = histories_of(&self.last_saved);
         self.rewind(self.saved_revision);
@@ -871,6 +909,22 @@ impl PhotoState {
     pub fn take_back(&mut self) {
         self.revision += 1;
         self.taken_back_unwritten = true;
+        self.pending = None;
+    }
+
+    /// The queue has handed back this photo's own failed snapshot: it is
+    /// no longer pending. If `last_saved` itself came from the queue, it
+    /// has not been written either (IH-2).
+    pub fn own_snapshot_returned(&mut self) {
+        self.pending = None;
+        if self.from_queue {
+            self.taken_back_unwritten = true;
+        }
+    }
+
+    /// Records a snapshot handed to the save queue.
+    pub fn handed_out(&mut self, request: &SaveRequest) {
+        self.pending = Some((request.revision, request.sidecar.clone()));
     }
 
     /// What the reduced levels should be built for.
@@ -1268,6 +1322,7 @@ mod tests {
             let unsaved = Unsaved {
                 sidecar: sidecar.clone(),
                 carried: false,
+                over: None,
             };
             s.open_with(&FakeStore::default(), Some(unsaved))
         };
@@ -1778,6 +1833,7 @@ mod tests {
         let unsaved = Unsaved {
             sidecar: carried,
             carried: true,
+            over: None,
         };
 
         let (mut state, outcome) = s.open_with(&store, Some(unsaved.clone()));
@@ -1826,6 +1882,7 @@ mod tests {
         let unsaved = Unsaved {
             sidecar: queued,
             carried: false,
+            over: None,
         };
 
         let (mut state, outcome) = s.open_with(&store, Some(unsaved));

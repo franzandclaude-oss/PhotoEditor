@@ -1511,6 +1511,7 @@ mod tests {
             unsaved: Some(Unsaved {
                 sidecar: newer,
                 carried: false,
+                over: None,
             }),
         });
         let photo = h.loaded(3).unwrap();

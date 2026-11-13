@@ -253,6 +253,7 @@ impl SaveQueue {
         Some(Unsaved {
             sidecar: newest.req.sidecar.clone(),
             carried: false,
+            over: None,
         })
     }
 
