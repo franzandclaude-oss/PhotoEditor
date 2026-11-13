@@ -278,6 +278,10 @@ fn histories_of(sidecar: &Sidecar) -> Vec<History<EditDoc>> {
         .collect()
 }
 
+/// A change was refused because the edits would become too large to save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
 /// One open photo's edits. See the module's description.
 #[derive(Debug)]
 pub struct PhotoState {
@@ -634,20 +638,33 @@ impl PhotoState {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
-        let undone = self.history_mut().undo();
-        if undone {
-            self.revision += 1;
+    /// Steps back. `Ok(false)` if there is nothing to undo. Refused, with
+    /// nothing changed, if the step would make the edits too large to save
+    /// (an earlier document can hold a large custom profile that other
+    /// versions have since been given too).
+    pub fn undo(&mut self) -> Result<bool, TooLarge> {
+        if !self.history_mut().undo() {
+            return Ok(false);
         }
-        undone
+        if !self.current_sidecar().fits_in_file() {
+            self.history_mut().redo();
+            return Err(TooLarge);
+        }
+        self.revision += 1;
+        Ok(true)
     }
 
-    pub fn redo(&mut self) -> bool {
-        let redone = self.history_mut().redo();
-        if redone {
-            self.revision += 1;
+    /// Steps forward again, refused as [`PhotoState::undo`] is.
+    pub fn redo(&mut self) -> Result<bool, TooLarge> {
+        if !self.history_mut().redo() {
+            return Ok(false);
         }
-        redone
+        if !self.current_sidecar().fits_in_file() {
+            self.history_mut().undo();
+            return Err(TooLarge);
+        }
+        self.revision += 1;
+        Ok(true)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1371,13 +1388,13 @@ mod tests {
         assert_eq!(turns(&state), 1);
         assert_eq!(state.revision, 1);
 
-        assert!(state.undo());
+        assert_eq!(state.undo(), Ok(true));
         assert_eq!(turns(&state), 0);
         // An undo must also reach disk.
         assert_eq!(state.revision, 2);
-        assert!(!state.undo());
+        assert_eq!(state.undo(), Ok(false));
         assert_eq!(state.revision, 2);
-        assert!(state.redo());
+        assert_eq!(state.redo(), Ok(true));
         assert_eq!((turns(&state), state.revision), (1, 3));
 
         // An edit that changes nothing is not an edit.
@@ -1396,14 +1413,14 @@ mod tests {
         assert_eq!(turns(&state), 1, "a new version starts as a copy");
         state.edit(rotate);
         state.switch_version(0);
-        assert!(state.undo());
+        assert_eq!(state.undo(), Ok(true));
 
         assert_eq!(turns(&state), 0);
         state.switch_version(1);
         assert_eq!(turns(&state), 2);
         // Undo never crosses versions: the copy has one step of its own.
-        assert!(state.undo());
-        assert!(!state.undo());
+        assert_eq!(state.undo(), Ok(true));
+        assert_eq!(state.undo(), Ok(false));
         assert_eq!(turns(&state), 1);
         assert_eq!(state.version_names(), ["Version 1", "B&W"]);
 
@@ -1899,9 +1916,9 @@ mod tests {
         state.switch_version(1);
         after_change(&state, &mut rebuild);
         // Undoing the profile change, and redoing it.
-        assert!(state.undo());
+        assert_eq!(state.undo(), Ok(true));
         after_change(&state, &mut rebuild);
-        assert!(state.redo());
+        assert_eq!(state.redo(), Ok(true));
         after_change(&state, &mut rebuild);
         // Rotating produces none.
         state.edit(rotate);

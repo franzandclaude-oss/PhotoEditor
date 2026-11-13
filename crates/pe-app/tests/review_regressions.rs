@@ -178,10 +178,14 @@ fn choose_srgb_file_and_hold(w: &mut World, gate: &pe_app::test_support::Gate) {
     w.settle("the read to be held", |_| gate.arrived() == 1);
 }
 
-/// Lets the held read finish, and gives its result time to arrive.
+/// Lets the held read finish, and waits until the session has had its
+/// result (used or not).
 fn let_the_held_read_finish(w: &mut World, gate: &pe_app::test_support::Gate) {
+    let before = w.session.profile_results();
     gate.open();
-    w.pump_for(300);
+    w.settle("the held read's result", |w| {
+        w.session.profile_results() > before
+    });
 }
 
 fn is_custom(choice: &InputProfileChoice) -> bool {
@@ -440,4 +444,69 @@ fn reloaded_edits_saved_beside_the_scan_win_over_an_older_fallback_save() {
     w.restart();
     w.open(&scan);
     assert_eq!(w.turns(), intended_turns);
+}
+
+// Follow-up probes from the verification of the round 4 response.
+#[test]
+fn response_probe_deleted_version_does_not_receive_an_old_profile() {
+    let Some((mut w, gate)) = world_holding_the_first_profile_read() else {
+        return;
+    };
+    let scan = w.scan("frame.tif", 700, 500);
+    w.open(&scan);
+    w.act(Action::AddVersion("Replacement".into()));
+    w.act(Action::SwitchVersion(0));
+    choose_srgb_file_and_hold(&mut w, &gate);
+    w.act(Action::DeleteVersion(0));
+    assert_eq!(w.state().version_names(), ["Replacement"]);
+    assert_eq!(w.state().current_version(), 0);
+    let_the_held_read_finish(&mut w, &gate);
+    assert!(
+        !is_custom(&w.state().doc().input_profile),
+        "The old request's version was deleted, but its result changed Replacement"
+    );
+}
+
+#[test]
+fn response_probe_undo_does_not_create_an_unsaveable_state() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 700, 500);
+    w.open(&scan);
+    let path = w.root.path().join("medium.icc");
+    let mut bytes = IccProfile::srgb().bytes().to_vec();
+    bytes.resize(MIB as usize, 0);
+    fs::write(&path, bytes).unwrap();
+    w.act(Action::ChooseProfileFile(path.clone()));
+    w.settle("initial custom profile", |w| {
+        is_custom(&w.state().doc().input_profile)
+    });
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::Auto
+    })));
+    // Version 0 remembers its large profile in undo; other versions start small.
+    for i in 1..=11 {
+        w.act(Action::AddVersion(format!("Version {i}")));
+    }
+    assert_eq!(w.state().version_names().len(), 12);
+    for i in 1..=11 {
+        w.act(Action::SwitchVersion(i));
+        w.act(Action::ChooseProfileFile(path.clone()));
+        w.settle("custom profile in other version", |w| {
+            is_custom(&w.state().doc().input_profile)
+        });
+        w.save();
+    }
+    w.act(Action::SwitchVersion(0));
+    w.act(Action::Undo);
+    // Adapted (Billy): the undo is refused and nothing changes.
+    assert_eq!(w.refusal(), Some(pe_app::session::Refusal::TooLarge));
+    assert!(!is_custom(&w.state().doc().input_profile));
+    w.rotate();
+    w.advance(600);
+    w.settle("save to finish or fail", |w| !w.busy());
+    assert!(
+        w.session.view().queue.failed.is_empty(),
+        "Undo restored the 12th profile and made all saves fail: {:?}",
+        w.session.view().queue.failed
+    );
 }

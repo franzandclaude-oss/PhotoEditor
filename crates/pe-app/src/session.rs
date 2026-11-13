@@ -371,6 +371,8 @@ pub struct Session {
     next_token: u64,
     next_generation: u64,
     next_profile_request: u64,
+    /// How many profile reads have come back, used or not.
+    profile_results: u64,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
@@ -411,8 +413,17 @@ impl Session {
             next_token: 1,
             next_generation: 1,
             next_profile_request: 1,
+            profile_results: 0,
             preview_override: None,
         }
+    }
+
+    /// Tests: how many profile reads have come back, whether or not their
+    /// result was used. A checkpoint for showing that a late one was
+    /// ignored.
+    #[doc(hidden)]
+    pub fn profile_results(&self) -> u64 {
+        self.profile_results
     }
 
     /// Something the user did.
@@ -426,16 +437,47 @@ impl Session {
         {
             photo.profile_request = None;
         }
+        // Which version is current, and how many there are, before the
+        // action: a profile choice still being read is for that version.
+        let versions_before = self.version_context();
+        let effects = self.act_inner(action, now);
+        if self.version_context() != versions_before
+            && let Some(photo) = &mut self.open
+        {
+            photo.profile_request = None;
+        }
+        effects
+    }
+
+    /// The current version and the number of versions of the open photo.
+    fn version_context(&self) -> Option<(usize, usize)> {
+        self.open.as_ref().map(|photo| {
+            (
+                photo.state.current_version(),
+                photo.state.version_names().len(),
+            )
+        })
+    }
+
+    fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
             Action::Edit(edit) => self.change(now, |state| state.edit(edit)),
-            Action::Undo => self.change(now, |state| {
-                state.undo();
-            }),
-            Action::Redo => self.change(now, |state| {
-                state.redo();
-            }),
+            Action::Undo | Action::Redo => {
+                let undo = matches!(action, Action::Undo);
+                let mut refused = false;
+                self.change(now, |state| {
+                    let step = match undo {
+                        true => state.undo(),
+                        false => state.redo(),
+                    };
+                    refused = step.is_err();
+                });
+                if refused {
+                    self.refusal = Some(Refusal::TooLarge);
+                }
+            }
             Action::AddVersion(name) => {
                 let fits = self.open.as_ref().is_none_or(|photo| {
                     photo.state.would_fit(|sidecar| {
@@ -1023,6 +1065,7 @@ impl Session {
                 result,
                 ..
             } => {
+                self.profile_results += 1;
                 let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
                     return;
                 };

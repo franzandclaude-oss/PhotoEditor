@@ -29,3 +29,14 @@ If you picked one profile file and then quickly another, the first could finish 
 
 1. Run all the tests on the Windows PC.
 2. Then start the viewer: the part where you actually see the photo.
+
+## Follow-up after the reviewer checked the fixes
+
+The reviewer confirmed problems 1 and 2 are fixed on the Mac. They found two loose ends in problems 3 and 4. Both were real, and both are now fixed:
+
+- **Deleting a version while a profile was still loading** could put that profile on the version that took its place. Now any change to the versions (add, delete or switch) cancels a profile that is still loading.
+- **Undo could make the edits too big to save** in an unusual sequence. Now that Undo (or Redo) is refused with a message, and nothing changes.
+
+Some tests also used to wait a fixed fraction of a second for something not to happen. They now wait for a definite signal, so they can't pass or fail by luck.
+
+All 318 tests pass on the Mac. Still to do: run them on Windows, and reduce how much memory large colour profiles use, before anyone tests custom profiles.

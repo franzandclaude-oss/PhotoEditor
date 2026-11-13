@@ -71,3 +71,19 @@ Undo, redo and *Discard* drop a pending read outright. An unrelated edit, such a
 1. Run the full suite plus `review_regressions` on Windows at this commit, and record both results in the results file.
 2. Then the viewer (Task 13b), as the review recommends.
 3. The single-copy profile storage (R4-M1 item 1) before custom profiles reach user testing.
+
+---
+
+## Follow-up: verification of this response
+
+**Verification:** `PhotoEditor-round-4-response-verification.md` (commit `f59faab`). It closed R4-B1 and R4-B2 for the Mac, and left R4-M1 and R4-M2 partly open, with two probes. Both are accepted. Both probes were appended to `review_regressions.rs`, and both failed here before the fixes.
+
+**R4-M2, deleted version.** Correct: the guard held a list position, not a version. *Change:* `Session::act` now records the current version and the number of versions before every action. If either has changed afterwards, a pending profile read is dropped. That covers add, delete and switch, and only when the change was accepted, so a refused *Add version* leaves the read alone. The probe `response_probe_deleted_version_does_not_receive_an_old_profile` passes unchanged.
+
+**R4-M1, undo.** Correct, and already listed above as not done. *Change:* `PhotoState::undo` and `redo` now return `Result<bool, TooLarge>`. They step the history, check `fits_in_file`, and step back if it fails, leaving the cursor and `revision` as they were. The session shows `Refusal::TooLarge`. The probe is adapted to that refusal: the undo is refused, the version keeps its automatic profile, and a later edit saves.
+
+**Test timing.** The profile-ordering tests no longer wait a fixed 300 ms. `Session::profile_results()` (test-only) counts profile reads that have come back, whether used or not. The tests wait until it rises, then check that the late result was ignored.
+
+**Results on this Mac:** 318 passed, 0 failed, 2 ignored. Clippy and fmt are clean. **Windows is still to be run at this commit.**
+
+**Still open:** sharing profile data between history states in memory, which the verification notes need not wait for the format change; storing each profile once per sidecar; and measuring retained memory. All three are to be done before custom-profile user testing. A redo-specific size test was not added; `redo` uses the same check as `undo`.
