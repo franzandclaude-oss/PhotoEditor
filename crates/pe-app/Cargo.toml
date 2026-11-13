@@ -26,3 +26,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Sh
 [dev-dependencies]
 pe-testkit = { path = "../pe-testkit" }
 tempfile = "3.27.0"
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }

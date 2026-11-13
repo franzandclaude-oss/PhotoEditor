@@ -284,6 +284,15 @@ impl SaveQueue {
             .any(|(entry, _)| entry.req.scan == scan)
     }
 
+    /// Why the snapshot held for this scan failed, if one is held.
+    pub fn held_failure(&self, scan: &Path) -> Option<SaveFailure> {
+        lock(&self.shared)
+            .held
+            .iter()
+            .find(|(entry, _)| entry.req.scan == scan)
+            .map(|(_, failure)| failure.clone())
+    }
+
     /// Tries the held snapshots again, except those that failed because
     /// their scan changed.
     pub fn retry_failed(&self) {
