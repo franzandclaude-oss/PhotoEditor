@@ -327,6 +327,10 @@ pub struct PhotoState {
     count_base: u64,
     /// Edits found under another name, while they are on offer.
     orphan: Option<Sidecar>,
+    /// `last_saved` is a snapshot this photo took back from the save queue
+    /// (`take_back`) and has not yet been written: Discard returns to it
+    /// but leaves it unsaved (IH-2). Cleared by the next acknowledged save.
+    taken_back_unwritten: bool,
 }
 
 impl PhotoState {
@@ -477,6 +481,7 @@ impl PhotoState {
             baseline,
             actual_hash: None,
             orphan: disk.orphan,
+            taken_back_unwritten: false,
         };
         let mut outcome = disk.outcome;
 
@@ -544,6 +549,7 @@ impl PhotoState {
         self.saved_to = Some(saved.path.clone());
         self.saved_revision = ack.revision;
         self.count_base = self.count_base.max(saved.written.save_count);
+        self.taken_back_unwritten = false;
         // This photo now has a sidecar of its own.
         self.orphan = None;
         if self.base_match != ScanMatch::Unconfirmed(Doubt::SourceChangedSinceOpen) {
@@ -853,6 +859,10 @@ impl PhotoState {
         if self.scan_match != ScanMatch::Trusted {
             self.baseline = None;
         }
+        if self.taken_back_unwritten {
+            // What it returns to has never reached the disk: still unsaved.
+            self.revision += 1;
+        }
     }
 
     /// The queue has handed back a snapshot this photo was opened from: its
@@ -860,6 +870,7 @@ impl PhotoState {
     /// dirty.
     pub fn take_back(&mut self) {
         self.revision += 1;
+        self.taken_back_unwritten = true;
     }
 
     /// What the reduced levels should be built for.

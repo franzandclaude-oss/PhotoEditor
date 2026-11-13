@@ -1455,6 +1455,40 @@ fn held_snapshot_is_taken_over_on_reopen() {
     assert!(w.closed);
 }
 
+/// IH-2: a photo opened from a held snapshot, which it then takes back, has
+/// nothing of those edits on disk. Discard must not make them look saved.
+#[test]
+fn discard_after_taking_back_a_held_snapshot_keeps_it_unsaved() {
+    let (mut w, a, b) = world_ab();
+    w.open(&a);
+    w.rotate();
+    w.disk.fail(DiskStep::Write, "The disk is full.");
+    w.open(&b);
+    w.settle("the save to give up", |w| !failed(w).is_empty());
+    w.disk.heal();
+
+    w.open(&a);
+    assert_eq!(*outcome(&w), OpenOutcome::FromQueue);
+    // A change made after opening, then Discard before the autosave.
+    w.rotate();
+    assert_eq!(w.turns(), 2);
+    w.act(Action::DiscardUnsaved);
+
+    // Back to what was opened, which has still not been written.
+    assert_eq!(w.turns(), 1);
+    assert!(w.state().dirty(), "unwritten edits shown as saved");
+    w.save();
+    assert!(has_sidecar(&a));
+    assert_eq!(stored_turns(&a), 1);
+    assert!(!w.state().dirty());
+
+    // Once written, Discard returns to it as saved.
+    w.rotate();
+    w.act(Action::DiscardUnsaved);
+    assert_eq!(w.turns(), 1);
+    assert!(!w.state().dirty());
+}
+
 #[test]
 fn orphan_is_adopted_without_touching_it() {
     for adopt in [true, false] {
