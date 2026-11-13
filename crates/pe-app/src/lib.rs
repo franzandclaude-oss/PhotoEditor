@@ -17,4 +17,5 @@ pub mod save_queue;
 pub mod session;
 #[doc(hidden)]
 pub mod test_support;
+pub mod view;
 pub mod worker;

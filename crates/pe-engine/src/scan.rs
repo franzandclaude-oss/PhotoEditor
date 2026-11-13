@@ -82,16 +82,9 @@ impl Scan {
         }
     }
 
-    /// The level to draw from at this zoom: the largest `L` with
-    /// `2^L ≤ 1/zoom`, capped to the last level; 0 at 100% and above.
+    /// The level to draw from at this zoom: see [`level_for`].
     pub fn level_for_zoom(&self, screen_px_per_image_px: f32) -> u8 {
-        let zoom = screen_px_per_image_px;
-        let last = self.level_count() - 1;
-        let mut level = 0u8;
-        while level < last && zoom * 2f32.powi(i32::from(level) + 1) <= 1.0 {
-            level += 1;
-        }
-        level
+        level_for(screen_px_per_image_px, self.level_count())
     }
 
     /// The last level: at most 512 px on its longer side, unless the scan
@@ -391,4 +384,16 @@ pub fn quick_preview(
         }
     }
     Ok((width, height, rgba))
+}
+
+/// The level to draw from at `zoom` (screen pixels per image pixel) when a
+/// scan has `level_count` levels: the largest `L` with `2^L ≤ 1/zoom`,
+/// capped to the last level; 0 at 100% and above.
+pub fn level_for(zoom: f32, level_count: u8) -> u8 {
+    let last = level_count.saturating_sub(1);
+    let mut level = 0u8;
+    while level < last && zoom * 2f32.powi(i32::from(level) + 1) <= 1.0 {
+        level += 1;
+    }
+    level
 }
