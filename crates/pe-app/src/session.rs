@@ -31,7 +31,10 @@ use crate::photo_state::{
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
 use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, Notice, Renderer, Scan, ScanMemory, TileCache, resolve_input_profile};
+use pe_engine::{
+    EditDoc, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, TileCache,
+    resolve_input_profile,
+};
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
 use std::fmt;
@@ -162,6 +165,8 @@ pub enum Refusal {
     CarriedHeld,
     /// Nothing is open, or the action does not fit what is.
     NotNow,
+    /// The edits would become too large to save. Nothing was changed.
+    TooLarge,
 }
 
 /// Something the user is told above the picture.
@@ -291,9 +296,20 @@ struct OpenPhoto {
     checking: bool,
     saved_in_fallback: bool,
     profile_error: Option<String>,
+    /// The profile file being read for the user's newest choice, if any.
+    profile_request: Option<ProfileRequest>,
     /// *Close without saving*: its unsaved changes have been given up.
     abandoned: bool,
     generation: u64,
+}
+
+/// A profile file the user chose, being read. Its result is used only if
+/// it is still this one, the same version is current, and the version's
+/// profile has not been changed some other way in the meantime.
+struct ProfileRequest {
+    token: u64,
+    version: usize,
+    profile_before: InputProfileChoice,
 }
 
 struct Loading {
@@ -354,6 +370,7 @@ pub struct Session {
     refusal: Option<Refusal>,
     next_token: u64,
     next_generation: u64,
+    next_profile_request: u64,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
@@ -393,6 +410,7 @@ impl Session {
             refusal: None,
             next_token: 1,
             next_generation: 1,
+            next_profile_request: 1,
             preview_override: None,
         }
     }
@@ -400,6 +418,14 @@ impl Session {
     /// Something the user did.
     pub fn act(&mut self, action: Action, now: Instant) -> Vec<Effect> {
         self.refusal = None;
+        // Going back or forward through the history, or throwing changes
+        // away, overtakes a profile choice still being read.
+        if matches!(action, Action::Undo | Action::Redo | Action::DiscardUnsaved)
+            && let Some(photo) = &mut self.open
+            && !photo.frozen
+        {
+            photo.profile_request = None;
+        }
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
@@ -410,7 +436,17 @@ impl Session {
             Action::Redo => self.change(now, |state| {
                 state.redo();
             }),
-            Action::AddVersion(name) => self.change(now, |state| state.add_version(&name)),
+            Action::AddVersion(name) => {
+                let fits = self.open.as_ref().is_none_or(|photo| {
+                    photo.state.would_fit(|sidecar| {
+                        sidecar.add_version(&name);
+                    })
+                });
+                match fits {
+                    true => self.change(now, |state| state.add_version(&name)),
+                    false => self.refusal = Some(Refusal::TooLarge),
+                }
+            }
             Action::RenameVersion(i, name) => {
                 self.change(now, |state| state.rename_version(i, &name));
             }
@@ -424,8 +460,17 @@ impl Session {
             Action::ChooseProfileFile(path) => match &mut self.open {
                 Some(photo) if !photo.frozen => {
                     photo.profile_error = None;
+                    let token = self.next_profile_request;
+                    self.next_profile_request += 1;
+                    // Replaces any earlier choice still being read.
+                    photo.profile_request = Some(ProfileRequest {
+                        token,
+                        version: photo.state.current_version(),
+                        profile_before: photo.state.doc().input_profile.clone(),
+                    });
                     self.worker.submit(Job::ReadProfile {
                         photo: photo.state.photo,
+                        request: token,
                         path,
                     });
                 }
@@ -972,13 +1017,29 @@ impl Session {
                 }
                 self.after_change(now);
             }
-            Done::ProfileRead { photo, result, .. } => {
+            Done::ProfileRead {
+                photo,
+                request,
+                result,
+                ..
+            } => {
                 let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
                     return;
                 };
                 if open.frozen {
                     return;
                 }
+                // Only the newest choice counts, and only while nothing has
+                // overtaken it: another choice, undo, a version switch.
+                let still_wanted = open.profile_request.as_ref().is_some_and(|wanted| {
+                    wanted.token == request
+                        && wanted.version == open.state.current_version()
+                        && wanted.profile_before == open.state.doc().input_profile
+                });
+                if !still_wanted {
+                    return;
+                }
+                open.profile_request = None;
                 // An unusable choice is refused before it becomes an edit.
                 let usable = result.and_then(|choice| {
                     let with_it = EditDoc {
@@ -986,6 +1047,19 @@ impl Session {
                         ..(**open.state.doc()).clone()
                     };
                     profile_for(&open.scan, &with_it).map(|_| choice)
+                });
+                // As is one that would make the edits too large to save.
+                let usable = usable.and_then(|choice| {
+                    let fits = open.state.would_fit(|sidecar| {
+                        let current = sidecar.current.min(sidecar.versions.len() - 1);
+                        sidecar.versions[current].doc.input_profile = choice.clone();
+                    });
+                    match fits {
+                        true => Ok(choice),
+                        false => Err("This profile is too large to keep with this photo's \
+                             edits, so it was not used."
+                            .to_string()),
+                    }
                 });
                 match usable {
                     Ok(choice) => {
@@ -1046,6 +1120,7 @@ impl Session {
             checking: false,
             saved_in_fallback: false,
             profile_error: None,
+            profile_request: None,
             abandoned: false,
             generation,
             scan,

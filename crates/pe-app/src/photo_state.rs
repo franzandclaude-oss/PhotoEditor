@@ -315,7 +315,11 @@ pub struct PhotoState {
     baseline: Option<String>,
     /// The hash a check found, when it differed from the stored one.
     actual_hash: Option<String>,
-    /// `save_count` is this plus `revision`.
+    /// `save_count` is this plus `revision`. Never lowered, and raised
+    /// whenever `revision` is moved back, so that every snapshot this
+    /// opening hands out has a higher `save_count` than any handed out
+    /// before it, and than any it carried over or found on disk: see
+    /// [`PhotoState::count_above`].
     count_base: u64,
     /// Edits found under another name, while they are on offer.
     orphan: Option<Sidecar>,
@@ -480,8 +484,12 @@ impl PhotoState {
             && !state.read_only
         {
             state.histories = histories_of(&carried);
-            state.shell = carried;
             state.revision = 1;
+            // Saves of these edits made before the reload may still reach
+            // the disk with this count: the ones made from now on must
+            // win over them.
+            state.count_above(carried.save_count);
+            state.shell = carried;
             state.scan_match = ScanMatch::Unconfirmed(Doubt::CarriedOver);
             state.baseline = None;
             outcome = OpenOutcome::Carried;
@@ -531,7 +539,7 @@ impl PhotoState {
         self.last_saved = (*saved.written).clone();
         self.saved_to = Some(saved.path.clone());
         self.saved_revision = ack.revision;
-        self.count_base = saved.written.save_count;
+        self.count_base = self.count_base.max(saved.written.save_count);
         // This photo now has a sidecar of its own.
         self.orphan = None;
         if self.base_match != ScanMatch::Unconfirmed(Doubt::SourceChangedSinceOpen) {
@@ -549,8 +557,37 @@ impl PhotoState {
         sidecar.fingerprint = self.fingerprint.clone();
         sidecar.scan_modified_ms = self.source.modified_ms;
         sidecar.scan_full_hash = self.baseline.clone();
-        sidecar.save_count = self.count_base + self.revision;
+        // Saturating, never wrapping: the counts read from disk are at most
+        // `MAX_SAVE_COUNT`, far below where this could saturate, and a
+        // count above that is refused by the save, not written.
+        sidecar.save_count = self.count_base.saturating_add(self.revision);
         sidecar
+    }
+
+    /// Makes the `save_count` of what is held now higher than `count`.
+    fn count_above(&mut self, count: u64) {
+        let now = self.count_base.saturating_add(self.revision);
+        if now <= count {
+            self.count_base = count.saturating_add(1).saturating_sub(self.revision);
+        }
+    }
+
+    /// Moves `revision` back to `revision` without lowering the
+    /// `save_count` of what is held.
+    fn rewind(&mut self, revision: u64) {
+        let now = self.count_base.saturating_add(self.revision);
+        self.revision = revision;
+        self.count_base = now.saturating_sub(revision);
+    }
+
+    /// Whether the edits, changed by `change`, would still be small enough
+    /// to save. Asked before a change that can make them much larger is
+    /// accepted, so that it is refused instead of making every later save
+    /// fail.
+    pub fn would_fit(&self, change: impl FnOnce(&mut Sidecar)) -> bool {
+        let mut sidecar = self.current_sidecar();
+        change(&mut sidecar);
+        sidecar.fits_in_file()
     }
 
     /// An owned, complete snapshot for the save queue.
@@ -759,7 +796,10 @@ impl PhotoState {
                         _ => None,
                     };
                     self.histories = histories_of(&orphan);
-                    self.count_base = orphan.save_count;
+                    // Nothing was saved under the fresh edits (they were
+                    // in doubt), so only the orphan's count matters; the
+                    // change below puts the next save above it.
+                    self.count_base = self.count_base.max(orphan.save_count);
                     self.shell = orphan;
                     self.revision += 1;
                 }
@@ -790,8 +830,8 @@ impl PhotoState {
     pub fn discard_unsaved(&mut self) {
         self.shell = self.last_saved.clone();
         self.histories = histories_of(&self.last_saved);
-        self.count_base = self.last_saved.save_count;
-        self.revision = self.saved_revision;
+        self.rewind(self.saved_revision);
+        self.count_base = self.count_base.max(self.last_saved.save_count);
         self.scan_match = self.base_match;
         if self.scan_match != ScanMatch::Trusted {
             self.baseline = None;

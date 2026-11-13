@@ -1274,3 +1274,37 @@ fn unknown_fields_are_skipped_and_names_are_kept_valid() {
     s.current = 5000;
     assert_eq!(s.current_doc(), &EditDoc::default());
 }
+
+#[test]
+fn a_save_count_above_the_limit_is_damaged_and_never_written() {
+    let mut s = fresh();
+    s.save_count = pe_sidecar::MAX_SAVE_COUNT;
+    assert!(s.validate().is_ok());
+    s.save_count += 1;
+    assert!(matches!(s.validate(), Err(SidecarError::Corrupt)));
+
+    // Read: damaged.
+    let (_dir, path) = place();
+    fs::write(&path, zip_with(&[("edit.json", &edit_json(&s))])).unwrap();
+    assert!(matches!(load(&path), Err(SidecarError::Corrupt)));
+    // Written: refused, and nothing is put on disk.
+    let (_dir, path) = place();
+    assert!(save(&path, &s, None).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn fits_in_file_agrees_with_what_a_save_accepts() {
+    let mut s = fresh();
+    assert!(s.fits_in_file());
+    let mut bytes = pe_color::IccProfile::srgb().bytes().to_vec();
+    bytes.resize(13 << 20, 0);
+    s.versions[0].doc.input_profile = InputProfileChoice::Custom {
+        name: "big".into(),
+        icc_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+    };
+    assert!(s.validate().is_ok(), "valid, only too large");
+    assert!(!s.fits_in_file());
+    let (_dir, path) = place();
+    assert!(save(&path, &s, None).is_err());
+}

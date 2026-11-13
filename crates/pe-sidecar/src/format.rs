@@ -17,6 +17,11 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The most `edit.json` may hold, stored or when read.
 pub const MAX_EDIT_JSON_BYTES: u64 = 16 << 20;
+/// The highest `save_count` a sidecar may hold. Nothing real comes near it
+/// (a save every millisecond would take 285,000 years), so a file that
+/// claims more is damaged or made up. Kept far below `u64::MAX` so that
+/// counting on from any valid file can never wrap.
+pub const MAX_SAVE_COUNT: u64 = (1 << 53) - 1;
 /// The most `preview.jpg` may hold.
 pub const MAX_PREVIEW_BYTES: u64 = 4 << 20;
 /// The most entries the container may list: room for stage 4's heal patches.
@@ -117,11 +122,13 @@ impl Sidecar {
     /// - Every rotation is 0 to 3 quarter turns.
     /// - Every custom input profile is valid base64 of at most 16 MiB that
     ///   is a usable ICC profile.
+    /// - `save_count` is at most [`MAX_SAVE_COUNT`].
     pub fn validate(&self) -> Result<(), SidecarError> {
         if self.format_version > FORMAT_VERSION {
             return Err(SidecarError::TooNew);
         }
         let shape_ok = self.format_version == FORMAT_VERSION
+            && self.save_count <= MAX_SAVE_COUNT
             && (1..=MAX_VERSIONS).contains(&self.versions.len())
             && self.current < self.versions.len();
         if !shape_ok {
@@ -145,6 +152,26 @@ impl Sidecar {
             }
         }
         Ok(())
+    }
+
+    /// Whether `edit.json` for these edits would be small enough to save
+    /// and load again. Counts the bytes without keeping them.
+    pub fn fits_in_file(&self) -> bool {
+        struct Count(u64);
+        impl std::io::Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len() as u64;
+                if self.0 > MAX_EDIT_JSON_BYTES {
+                    // Stop early: the answer is already known.
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        serde_json::to_writer(&mut Count(0), self).is_ok()
     }
 
     /// Adds a copy of the current version under `name`, makes it current

@@ -1,0 +1,31 @@
+# Round 4 review: what was found and what Billy did (plain English)
+
+**Date:** 13 November 2026
+
+The reviewer found four problems and sent five small tests that each showed one of them going wrong. All five tests went wrong on our Mac too, so the problems were real. All four are now fixed.
+
+**Where things stand:** all 316 tests pass on the Mac. That's the 302 from before plus 14 new ones. **They have not yet been run on the Windows PC.**
+
+## The four problems
+
+**1. Reopening a photo could show older edits than the ones you saved (the serious one).**
+Each save carries a counter, and on reopening the app picks the save with the higher counter. After the app reloaded a photo whose file had changed, it started counting again from too low a number. So an older save could carry a higher counter than a newer one, and win.
+*Fix:* the counter now never goes backwards while a photo is open, including after a reload, *Discard* or a late "saved" message.
+
+**2. A damaged edits file could crash the app.**
+A file claiming a ridiculously large counter made the next autosave crash.
+*Fix:* the app now treats any counter too big to be real as a sign the file is damaged. It handles the file like any other damaged one: it uses the backup if there is one, or says so if there isn't. Counting can never overflow.
+
+**3. Some colour profile choices made every later save fail.**
+A very large colour profile, or lots of version copies of a medium one, made the edits file too big to save. The app only found out when saving.
+*Fix:* the app now checks the size first. If it won't fit, it says so and changes nothing, so saving keeps working.
+*Still to do:* a better long-term fix is to store each profile only once per photo instead of once per version. That changes the file format, so it's planned as its own step before anyone tests custom profiles.
+
+**4. A slow colour profile could overwrite a newer choice.**
+If you picked one profile file and then quickly another, the first could finish last and replace your second choice.
+*Fix:* each choice now gets a number, and only the latest one counts. Undo, switching version or picking a built-in profile also cancels a choice that is still loading.
+
+## What's next
+
+1. Run all the tests on the Windows PC.
+2. Then start the viewer: the part where you actually see the photo.

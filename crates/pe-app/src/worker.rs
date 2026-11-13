@@ -95,8 +95,13 @@ pub enum Job {
         profile: IccProfile,
         key: RebuildKey,
     },
-    /// Read a colour profile the user picked from a file.
-    ReadProfile { photo: PhotoId, path: PathBuf },
+    /// Read a colour profile the user picked from a file. `request` is
+    /// handed back with the result, so that only the newest choice counts.
+    ReadProfile {
+        photo: PhotoId,
+        request: u64,
+        path: PathBuf,
+    },
 }
 
 /// Why a scan could not be checked against its stored hash.
@@ -156,6 +161,7 @@ pub enum Done {
     /// The profile read from `path`, as a choice the document can hold.
     ProfileRead {
         photo: PhotoId,
+        request: u64,
         path: PathBuf,
         result: Result<InputProfileChoice, String>,
     },
@@ -443,7 +449,11 @@ impl Worker {
                     }
                 });
             }
-            Job::ReadProfile { photo, path } => {
+            Job::ReadProfile {
+                photo,
+                request,
+                path,
+            } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.pool.spawn(move || {
                     let result = shared
@@ -451,6 +461,7 @@ impl Worker {
                         .and_then(|()| read_profile(&path));
                     shared.send(Done::ProfileRead {
                         photo,
+                        request,
                         path,
                         result,
                     });
@@ -1686,6 +1697,7 @@ mod tests {
         let read = |h: &Harness, path: &Path| {
             h.worker.submit(Job::ReadProfile {
                 photo: 1,
+                request: 1,
                 path: path.to_path_buf(),
             })
         };

@@ -15,8 +15,8 @@ mod migrate;
 mod store;
 
 pub use format::{
-    FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar, Version,
-    matches,
+    FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_SAVE_COUNT, MAX_ZIP_ENTRIES,
+    Sidecar, Version, matches,
 };
 pub use store::{
     Loaded, SaveStep, fallback_path, find_orphan, load, load_main_only, load_preview, save,
