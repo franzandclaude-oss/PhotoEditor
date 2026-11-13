@@ -206,6 +206,30 @@ The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-mo
 
 One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
+## Task 13b: window and tiled viewer, checks by hand
+
+### In plain English
+
+The viewer was tried by hand on the Windows laptop and everything worked: the photo is sharp at 100%, no lines appear between the tiles while zooming, the long film strip pans and zooms smoothly, and every way of opening, zooming and panning does what it should.
+
+### Windows
+
+Laptop (AMD Ryzen 5 5500U, AMD Radeon integrated graphics, Vulkan), built-in 1920×1080 display at 150 % scaling, Windows 11 Home, 2026-11-13, commit `c1fd4ea`, `cargo run -p pe-app`. Checked by Ste at the screen (plan, Task 13b step 4):
+
+| Check | Result |
+|---|---|
+| `35mm-colour/Few.tif` at 100% (Ctrl+1) | Sharp |
+| Zooming slowly between 30% and 95% over sky or film base | No seams |
+| `souped-bw/22 - …_2.tif` (23,651 × 3,021 strip): fit, zoom in, pan end to end, zoom in and out | Smooth; no blank, stale or patchy tiles |
+| Open button; drag-and-drop | Work |
+| Ctrl+0, Ctrl+1, Ctrl+plus / minus | Work |
+| Scroll-wheel zoom about the pointer | Works |
+| Space-drag and middle-drag pan | Work |
+
+### macOS
+
+Checked by screenshots (handover, decision 25): seams measured absent at fit, the HDRi RAW and the strip open with their notices, and the nearest-filtering path shows exact values with no blended pixels.
+
 ## First milestone gate: open → edit → save → close → reopen
 
 ### In plain English
