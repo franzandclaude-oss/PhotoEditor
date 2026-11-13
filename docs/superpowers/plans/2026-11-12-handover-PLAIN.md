@@ -1,0 +1,15 @@
+# Handover in plain English: picking up on the Windows PC
+
+The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 November 2026.
+
+## What to do on the PC
+
+1. **Bring the PC up to date.** Billy downloads the latest work. You copy one small folder across from the Mac by hand: `spikes` (in the PhotoEditor folder). It holds the colour test program, which isn't stored online.
+2. **Check that everything still works.** Billy runs all the automatic tests. 325 should pass on Windows (the Mac has two extra Mac-only tests).
+3. **The colour check.** Billy runs a small test program that shows coloured squares with known values. You take a screenshot (PrintScreen, paste into Paint, save it), and Billy checks that every square reached the screen with exactly the value put in. The Mac passed this exactly. Building the viewer depends on it.
+4. **Send the work for the next independent review.** It should cover the parts not yet reviewed by someone outside, including today's two changes (the autosave fix and the new saved-file format).
+5. **Then build the viewer.** This is the first part you'll actually see: a window showing your scan, with zoom and pan.
+
+## Where things stand
+
+The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. None of it has a window yet. The viewer comes next, then the panels, the thumbnail strip and export.
