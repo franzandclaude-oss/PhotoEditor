@@ -1,0 +1,43 @@
+# Round 5 reviews: what was found and what Billy did (plain English)
+
+**Date:** 13 November 2026
+
+The plain-English companion to `2026-11-13-response-to-round-5-review.md`.
+
+Two reviews looked at the same parts of the app. The **independent review** scored the foundation 7 out of 10, approved on condition, and found three moderate problems (R5-M1 to R5-M3). The **in-house review** found fifteen more, labelled IH-1 to IH-15. Two were serious, four moderate and nine small.
+
+**Where things stand:** the five problems that had to be fixed before the viewer are fixed, plus the four Discard-related ones. Every fix was first shown by a test that failed, then made to pass. All 344 tests pass on the Mac. The first batch of fixes also passes on the Windows laptop (336 tests). **The last batch still has to be run on Windows.**
+
+The reviewer also listed the Windows screen-colour check as still to do. It was actually done the same day, after the code was sent for review, and it passed exactly.
+
+## The independent review's three problems
+
+**R5-M1. Colours could shift slightly when zoomed out.** *Fixed.*
+Some colour profiles treat red, green and blue a little differently. The part that makes the zoomed-out pictures treated all three the same way. Now each colour is handled by its own curve. Opening a colour scan takes about a hundredth of a second longer, which you won't notice.
+
+**R5-M2. A scan replaced by a black-and-white one opened but couldn't be drawn.** *Fixed.*
+The app now has one rule for this case, used for opening, drawing, saving and exporting alike. If the saved colour profile doesn't suit the scan, the app uses the scan's own profile for now and puts up a notice saying so. Your saved choice isn't changed behind your back, and nothing is written just because you opened the photo.
+
+**R5-M3. A tampered edits file could use too much memory before it was turned away.** *Agreed, not yet fixed.*
+This only matters for edits files that come from somewhere else. It will be fixed before anyone tests the app with files like that, together with a similar in-house finding (IH-14).
+
+## The in-house review's problems
+
+**IH-1. Cancelling "Try again" could delete changes being held for you.** *Fixed.* They stay held, with their notice.
+
+**IH-2. Discard could make edits that never reached the disk look saved.** *Fixed.* Discard goes back to those edits but keeps them marked unsaved, so they still get saved and the app still asks before you leave.
+
+**IH-3 to IH-5. Pressing Discard while a save was still being written** could leave the disk and the screen disagreeing, or bring back edits you'd discarded. *Fixed.*
+Discard now means "go back to what is saved or already on its way to being saved". That's the same rule the app already uses when you leave a photo. So after Discard, what you see is always what ends up on disk, and pressing it twice changes nothing.
+One thing to know: after you answer "Keep edits" or "Start again", Discard can undo that answer only in the first half-second, before saving starts.
+
+**IH-6. Cancelling "Close without saving" still threw things away.** *Fixed.* Nothing is thrown away unless the window actually closes.
+
+**IH-7 to IH-15. Small items:** mostly edge cases, wording, and gaps in the tests. Each has a proposed fix or decision in the full response. They'll all be dealt with before stage 1 is signed off. One of them (IH-9, about the save system if something goes badly wrong) comes before the close button works in the real window.
+
+## What's next
+
+1. Run all the tests on the Windows laptop with the latest fixes.
+2. Then build the viewer: the first part where you actually see your scan.
+3. Before anyone tests with edits files from elsewhere: R5-M3 and IH-14.
+4. Before stage 1 is signed off: the small items.

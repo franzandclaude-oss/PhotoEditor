@@ -123,3 +123,28 @@ fn fallback_ends_once_a_usable_profile_is_chosen() {
     assert!(!w.banners().contains(&Banner::StoredProfileUnusable));
     assert!(tile_ok(&w));
 }
+
+#[test]
+fn fallback_with_a_read_only_edits_file_writes_nothing_and_keeps_the_export_gate() {
+    let mut w = World::new();
+    let scan = replaced(&w, InputProfileChoice::Srgb, Chan::Rgb, Chan::Gray);
+    let path = pe_sidecar::sidecar_path(&scan);
+    let before = fs::read(&path).unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions.clone()).unwrap();
+
+    w.open(&scan);
+    assert!(tile_ok(&w));
+    assert!(w.banners().contains(&Banner::StoredProfileUnusable));
+    // The scan was replaced: the edits are in doubt, and export waits for
+    // the user's answer whatever profile is being shown.
+    assert!(w.session.may_export().is_err());
+    w.advance(600);
+    w.pump_for(100);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&path, permissions).unwrap();
+}
