@@ -26,7 +26,9 @@ The review's two supplied engine tests and its one application test were added u
 | Mac, fmt, clippy `-D warnings`, `cargo deny check licenses` | this commit | clean |
 | Windows laptop, full suite and gates | `bdbec08` (R5-M1, R5-M2, IH-1, IH-2) | 336 passed, 0 failed, 2 ignored; the Mac's two extra are its macOS-only sidecar tests (recorded in the handover, `320813a`) |
 | CI, Windows and macOS | `bdbec08` and `320813a` | green |
-| Windows, IH-3 to IH-6 | `975d192` | **not yet run.** CI was in progress at the time of writing |
+| Windows laptop, IH-3 to IH-6 | `975d192` | 341 passed, 0 failed, 2 ignored; fmt, clippy and licences pass (recorded in the handover, `32fb528`) |
+| CI, Windows and macOS | `975d192` | green |
+| Windows, the added read-only test | this commit | through CI only |
 
 The real sample scans were not part of these runs' changes. The sample-dependent checks were not re-run for this response.
 
@@ -111,7 +113,7 @@ These are planned for the same stage, and each will be fixed or will get a recor
 
 ## Next
 
-1. **Run the full suite on Windows at this commit** (IH-3 to IH-6 and the read-only test), and record the result in the handover.
+1. **Confirm CI is green on Windows at this commit**, which adds only the R5-M2 read-only test. IH-3 to IH-6 already pass on the laptop at `975d192`.
 2. **Then the viewer, Task 13b**, as both reviews recommend, starting with `view/transform.rs` (decision 12).
 3. **Before user testing with edits files from elsewhere:** R5-M3 with IH-14.
 4. **Before stage 1 sign-off:** IH-7 to IH-13 and IH-15, fixed or decided. IH-9 comes before the window's close path.

@@ -6,7 +6,7 @@ The plain-English companion to `2026-11-13-response-to-round-5-review.md`.
 
 Two reviews looked at the same parts of the app. The **independent review** scored the foundation 7 out of 10, approved on condition, and found three moderate problems (R5-M1 to R5-M3). The **in-house review** found fifteen more, labelled IH-1 to IH-15. Two were serious, four moderate and nine small.
 
-**Where things stand:** the five problems that had to be fixed before the viewer are fixed, plus the four Discard-related ones. Every fix was first shown by a test that failed, then made to pass. All 344 tests pass on the Mac. The first batch of fixes also passes on the Windows laptop (336 tests). **The last batch still has to be run on Windows.**
+**Where things stand:** the five problems that had to be fixed before the viewer are fixed, plus the four Discard-related ones. Every fix was first shown by a test that failed, then made to pass. All 344 tests pass on the Mac. Both batches of fixes also pass on the Windows laptop (341 tests there; the Mac has a few Mac-only extras).
 
 The reviewer also listed the Windows screen-colour check as still to do. It was actually done the same day, after the code was sent for review, and it passed exactly.
 
@@ -37,7 +37,7 @@ One thing to know: after you answer "Keep edits" or "Start again", Discard can u
 
 ## What's next
 
-1. Run all the tests on the Windows laptop with the latest fixes.
+1. Check that the automatic tests pass on Windows for the last small addition.
 2. Then build the viewer: the first part where you actually see your scan.
 3. Before anyone tests with edits files from elsewhere: R5-M3 and IH-14.
 4. Before stage 1 is signed off: the small items.
