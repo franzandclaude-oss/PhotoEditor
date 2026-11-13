@@ -124,4 +124,4 @@ Undo, redo and *Discard* drop a pending read outright. An unrelated edit, such a
 
 **New tests** (`pe-sidecar`): `each_distinct_profile_is_stored_once`, `many_versions_of_one_large_profile_now_fit`, `a_format_1_file_still_loads_and_is_saved_as_format_2`, `a_damaged_profile_table_is_refused` (six kinds of damage, each against a file that loads undamaged).
 
-**Results on this Mac:** 327 passed, 0 failed, 2 ignored. Clippy, fmt and the licence check are clean. Windows: see CI for this commit.
+**Results on this Mac:** 327 passed, 0 failed, 2 ignored. Clippy, fmt and the licence check are clean. CI is green on Windows and the Mac for this change (run 43439184061).
