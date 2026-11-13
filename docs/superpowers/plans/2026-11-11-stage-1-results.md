@@ -176,7 +176,7 @@ The file carries each of these twice, in the Exif block and in the XMP block, an
 
 ### In plain English
 
-The viewer will put exact colour numbers on screen and trusts the computer not to change them on the way. On the Mac that is now checked: every test patch reached the screen with exactly the number put in, with no extra settings needed. The Windows laptop still has to be checked the same way before the viewer is built.
+The viewer will put exact colour numbers on screen and trusts the computer not to change them on the way. This is now checked on both machines: on the Mac and on the Windows laptop, every test patch reached the screen with exactly the number put in, with no extra settings needed.
 
 ### macOS
 
@@ -192,7 +192,19 @@ Configuration needed: none. The plan's tolerance was ±1; the result is exact.
 
 ### Windows
 
-Not yet run. Plan Task 1b step 2 (screenshot on the laptop, read the patch values) is still to do before Task 13b.
+Laptop (AMD Ryzen 5 5500U, AMD Radeon integrated graphics, driver 20.40.36), built-in 1920×1080 display at 150 % scaling, Windows 11 Home, 2026-11-13. wgpu used the Vulkan backend and chose the surface format `Bgra8Unorm` (not an sRGB one), the same as on the Mac. The spike showed its patches one texel per physical pixel (`pixels_per_point` 1.5; the image starts 8 points = 12 physical pixels in from the window's corner).
+
+The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-monitor DPI-aware process, so the capture is in physical pixels and holds the values the desktop sends to the display. A script found the patch block on screen by its first three grey steps against the purple background, then read every pixel back:
+
+| Patches | Put in | Read back |
+|---|---|---|
+| 17 neutral steps | 0, 16, 32 … 240, 255 | identical, every pixel |
+| R, G, B | 64, 128, 255 each | identical, every pixel |
+| 0–255 ramp | 512 pixels wide | 0 differ |
+
+62,080 pixels checked, 0 differ. Configuration needed: none. The result is exact, as on the Mac.
+
+One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
 ## First milestone gate: open → edit → save → close → reopen
 
