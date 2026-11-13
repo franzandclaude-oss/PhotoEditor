@@ -437,14 +437,27 @@ impl Session {
         {
             photo.profile_request = None;
         }
-        // Which version is current, and how many there are, before the
-        // action: a profile choice still being read is for that version.
+        // A profile choice still being read is for the version that was
+        // current, and is the newest profile decision. Any accepted action
+        // that changes either overtakes it: a version added, deleted or
+        // switched, or the profile changed some other way (even if it is
+        // later changed back). An unrelated edit does not.
         let versions_before = self.version_context();
+        let doc_before = self
+            .open
+            .as_ref()
+            .map(|photo| Arc::clone(photo.state.doc()));
         let effects = self.act_inner(action, now);
-        if self.version_context() != versions_before
-            && let Some(photo) = &mut self.open
-        {
-            photo.profile_request = None;
+        if let Some(photo) = &mut self.open {
+            let profile_changed = doc_before
+                .is_some_and(|before| before.input_profile != photo.state.doc().input_profile);
+            let versions_after = Some((
+                photo.state.current_version(),
+                photo.state.version_names().len(),
+            ));
+            if profile_changed || versions_after != versions_before {
+                photo.profile_request = None;
+            }
         }
         effects
     }

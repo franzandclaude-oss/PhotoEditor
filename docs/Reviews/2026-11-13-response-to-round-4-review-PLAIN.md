@@ -40,3 +40,9 @@ The reviewer confirmed problems 1 and 2 are fixed on the Mac. They found two loo
 Some tests also used to wait a fixed fraction of a second for something not to happen. They now wait for a definite signal, so they can't pass or fail by luck.
 
 All 318 tests pass on the Mac. Still to do: run them on Windows, and reduce how much memory large colour profiles use, before anyone tests custom profiles.
+
+## Second follow-up
+
+The reviewer confirmed the last two fixes work. They found one more small case: picking a profile file, then Adobe RGB, then back to Auto, still let the old file win when it finished loading. Now any profile change you make cancels a file that's still loading, even if you change it back. A rotation still doesn't cancel it.
+
+All 320 tests pass on the Mac. Still to do: run them on Windows, and the memory work for large colour profiles.

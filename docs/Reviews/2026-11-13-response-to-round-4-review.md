@@ -87,3 +87,15 @@ Undo, redo and *Discard* drop a pending read outright. An unrelated edit, such a
 **Results on this Mac:** 318 passed, 0 failed, 2 ignored. Clippy and fmt are clean. **Windows is still to be run at this commit.**
 
 **Still open:** sharing profile data between history states in memory, which the verification notes need not wait for the format change; storing each profile once per sidecar; and measuring retained memory. All three are to be done before custom-profile user testing. A redo-specific size test was not added; `redo` uses the same check as `undo`.
+
+---
+
+## Second follow-up: verification of `1f94e57`
+
+**Verification:** `PhotoEditor-round-4-latest-fix-verification.md`. It confirmed the deleted-version and undo fixes, and added a redo check, which passes. One remaining R4-M2 case is accepted: Adobe RGB, then back to Auto, while a file is read. The value at completion equals the value at the request, so the old read applied.
+
+**Change:** `Session::act` now drops a pending profile read after any accepted action that changes the current version's `input_profile`, even if a later action changes it back, as well as on a version change. It compares the document before and after through a cheap `Arc` clone. An unrelated edit, such as a rotation, still leaves the read in place (`an_unrelated_edit_neither_drops_a_profile_read_nor_is_lost_to_it`).
+
+**Tests:** both of the verification's checks were appended unchanged: `final_probe_built_in_choices_invalidate_an_earlier_file_read` (failed before the change, passes now) and `final_probe_redo_refuses_an_oversized_state_and_saving_continues` (passes).
+
+**Results on this Mac:** 320 passed, 0 failed, 2 ignored. Clippy and fmt are clean. **Windows is still to be run.** The profile-memory work is still open, as before.

@@ -510,3 +510,67 @@ fn response_probe_undo_does_not_create_an_unsaveable_state() {
         w.session.view().queue.failed
     );
 }
+
+// Checks from the verification of commit 1f94e57.
+#[test]
+fn final_probe_built_in_choices_invalidate_an_earlier_file_read() {
+    let Some((mut w, gate)) = world_holding_the_first_profile_read() else {
+        return;
+    };
+    let scan = w.scan("frame.tif", 700, 500);
+    w.open(&scan);
+    choose_srgb_file_and_hold(&mut w, &gate);
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::AdobeRgb
+    })));
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::Auto
+    })));
+    assert_eq!(w.state().doc().input_profile, InputProfileChoice::Auto);
+    let_the_held_read_finish(&mut w, &gate);
+    assert!(
+        w.state().doc().input_profile == InputProfileChoice::Auto,
+        "The old file read overwrote the user's newer choice of Auto after Adobe RGB"
+    );
+}
+
+#[test]
+fn final_probe_redo_refuses_an_oversized_state_and_saving_continues() {
+    use pe_app::session::Refusal;
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 700, 500);
+    w.open(&scan);
+    let path = w.root.path().join("medium.icc");
+    let mut bytes = IccProfile::srgb().bytes().to_vec();
+    bytes.resize(MIB as usize, 0);
+    fs::write(&path, bytes).unwrap();
+    w.act(Action::ChooseProfileFile(path.clone()));
+    w.settle("initial profile", |w| {
+        is_custom(&w.state().doc().input_profile)
+    });
+    w.act(Action::Undo);
+    assert_eq!(w.state().doc().input_profile, InputProfileChoice::Auto);
+    for i in 1..=11 {
+        w.act(Action::AddVersion(format!("Version {i}")));
+    }
+    for i in 1..=11 {
+        w.act(Action::SwitchVersion(i));
+        w.act(Action::ChooseProfileFile(path.clone()));
+        w.settle("other version profile", |w| {
+            is_custom(&w.state().doc().input_profile)
+        });
+        w.save();
+    }
+    w.act(Action::SwitchVersion(0));
+    let revision = w.state().revision;
+    assert!(w.state().can_redo());
+    w.act(Action::Redo);
+    assert_eq!(w.refusal(), Some(Refusal::TooLarge));
+    assert_eq!(w.state().doc().input_profile, InputProfileChoice::Auto);
+    assert_eq!(w.state().revision, revision);
+    assert!(w.state().can_redo());
+    w.rotate();
+    w.save();
+    assert!(w.session.view().queue.failed.is_empty());
+    assert_eq!(stored_turns(&scan), 1);
+}
