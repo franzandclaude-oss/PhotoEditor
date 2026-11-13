@@ -1,6 +1,6 @@
 //! The reduced levels of a scan: each half the size of the one before.
 
-use crate::linearize::Tables;
+use crate::linearize::Curve;
 use crate::raster::raster_bytes;
 use crate::scan::Progress;
 use crate::{EngineError, Linearizer, Raster, Reservation, ScanHeader, channel_count};
@@ -112,7 +112,7 @@ trait Sample: Copy + Send + Sync {
     const MAX: f32;
     fn index(self) -> usize;
     fn from_rounded(v: u32) -> Self;
-    fn forward(tables: &Tables) -> &[f32];
+    fn forward(curve: &Curve) -> &[f32];
 }
 
 impl Sample for u8 {
@@ -123,8 +123,8 @@ impl Sample for u8 {
     fn from_rounded(v: u32) -> Self {
         v.min(255) as u8
     }
-    fn forward(tables: &Tables) -> &[f32] {
-        tables.forward8()
+    fn forward(curve: &Curve) -> &[f32] {
+        curve.forward8()
     }
 }
 
@@ -136,8 +136,8 @@ impl Sample for u16 {
     fn from_rounded(v: u32) -> Self {
         v.min(65535) as u16
     }
-    fn forward(tables: &Tables) -> &[f32] {
-        tables.forward16()
+    fn forward(curve: &Curve) -> &[f32] {
+        curve.forward16()
     }
 }
 
@@ -207,11 +207,12 @@ fn reduce_samples<T: Sample>(
                     }
                 }
                 Some(tables) => {
-                    let forward = T::forward(tables);
                     for x in 0..dw {
                         let wide = x < pairs;
                         let at = 2 * x * ch;
                         for c in 0..ch {
+                            let curve = tables.curve(c);
+                            let forward = T::forward(curve);
                             let i = at + c;
                             let mut sum = forward[top[i].index()];
                             let mut n = 1.0f32;
@@ -227,7 +228,7 @@ fn reduce_samples<T: Sample>(
                                     n += 1.0;
                                 }
                             }
-                            let encoded = tables.encode(sum / n) * T::MAX;
+                            let encoded = curve.encode(sum / n) * T::MAX;
                             out[x * ch + c] = T::from_rounded((encoded + 0.5) as u32);
                         }
                     }

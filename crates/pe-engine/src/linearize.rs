@@ -7,14 +7,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Entries of the inverse table.
 const INVERSE: usize = 4096;
 
-/// Luminance (Y) of linear ProPhoto RGB.
-const LUMA: [f32; 3] = [0.288_040_2, 0.711_874_1, 0.000_085_7];
+/// Largest difference, as a share of full scale, at which two channels'
+/// curves count as the same, so that one table serves them all.
+const SAME_CURVE: f32 = 1.0e-4;
 
 /// Encoded value → linear light and back, for averaging.
 ///
 /// Either the identity (the encoding is already linear: integers are
-/// averaged directly and no table is touched) or a pair of tables made from
-/// the neutral ramp of a profile.
+/// averaged directly and no table is touched) or tables made from the
+/// profile's channel curves: one set shared by every channel when the
+/// curves are the same (greyscale, and most RGB profiles), or one set per
+/// channel when they differ (an RGB matrix profile may give red, green and
+/// blue different tone curves, R5-M1).
 #[derive(Debug)]
 pub struct Linearizer {
     tables: Option<Tables>,
@@ -24,6 +28,12 @@ pub struct Linearizer {
 
 #[derive(Debug)]
 pub(crate) struct Tables {
+    /// One curve shared by every channel, or one per channel.
+    curves: Vec<Curve>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Curve {
     /// Linear light of each 8-bit value.
     forward8: Vec<f32>,
     /// Linear light of each 16-bit value.
@@ -45,8 +55,8 @@ impl Linearizer {
         }
     }
 
-    /// From the neutral ramp of `profile`. A linear profile (its ramp is the
-    /// identity to within one 16-bit step) gives the `identity()` form, so
+    /// From the channel curves of `profile`. A linear profile (every curve is
+    /// the identity to within one 16-bit step) gives the `identity()` form, so
     /// raw files take the fast path without the caller choosing it. So does
     /// a profile no ramp can be made from: this only decides how views below
     /// 100% are averaged.
@@ -77,6 +87,12 @@ impl Linearizer {
 }
 
 impl Tables {
+    /// Each channel's curve is measured by a ramp of that channel alone, the
+    /// others at zero, and read as how far along that channel's own full
+    /// value the working-space result lies. For a matrix profile this is
+    /// exactly the channel's tone curve, so averages are in linear light.
+    /// For a LUT-based profile it is an approximation (views below 100%
+    /// only), forced to rise.
     fn from_profile(profile: &IccProfile) -> Option<Self> {
         let ch = if profile.is_gray() { Ch::Gray } else { Ch::Rgb };
         let to_working = ToWorking::new(profile, ch).ok()?;
@@ -84,40 +100,70 @@ impl Tables {
             Ch::Gray => 1,
             Ch::Rgb => 3,
         };
-        let luminance = |linear: &[f32]| -> Vec<f32> {
-            linear
-                .chunks_exact(n)
-                .map(|px| match px {
-                    [r, g, b] => r * LUMA[0] + g * LUMA[1] + b * LUMA[2],
-                    _ => px[0],
-                })
-                .collect()
-        };
-
-        let ramp16: Vec<u16> = (0..=u16::MAX)
-            .flat_map(|v| std::iter::repeat_n(v, n))
-            .collect();
-        let mut linear = vec![0.0f32; ramp16.len()];
-        to_working.apply_u16(&ramp16, &mut linear);
-        let mut forward16 = luminance(&linear);
-
-        let is_linear = forward16
-            .iter()
-            .enumerate()
-            .all(|(v, &y)| (y * 65535.0 - v as f32).abs() <= 1.0);
+        let mut curves = Vec::with_capacity(n);
+        for c in 0..n {
+            curves.push(Curve::measure(&to_working, n, c)?);
+        }
+        let is_linear = curves.iter().all(|curve| {
+            curve
+                .forward16
+                .iter()
+                .enumerate()
+                .all(|(v, &y)| (y / curve.top * 65535.0 - v as f32).abs() <= 1.0)
+        });
         if is_linear {
             return None;
         }
+        let same = curves[1..].iter().all(|other| {
+            other
+                .forward16
+                .iter()
+                .zip(&curves[0].forward16)
+                .all(|(&a, &b)| (a / other.top - b / curves[0].top).abs() <= SAME_CURVE)
+        });
+        if same {
+            curves.truncate(1);
+        }
+        Some(Tables { curves })
+    }
 
-        let ramp8: Vec<u8> = (0..=u8::MAX)
-            .flat_map(|v| std::iter::repeat_n(v, n))
+    /// The curve for channel `c`.
+    #[inline]
+    pub(crate) fn curve(&self, c: usize) -> &Curve {
+        &self.curves[if self.curves.len() == 1 { 0 } else { c }]
+    }
+}
+
+impl Curve {
+    /// The curve of channel `c` of `n`, from a ramp of that channel alone.
+    fn measure(to_working: &ToWorking, n: usize, c: usize) -> Option<Self> {
+        let ramp16: Vec<u16> = (0..=u16::MAX)
+            .flat_map(|v| (0..n).map(move |k| if k == c { v } else { 0 }))
             .collect();
-        let mut linear = vec![0.0f32; ramp8.len()];
-        to_working.apply_u8(&ramp8, &mut linear);
-        let mut forward8 = luminance(&linear);
+        let mut out16 = vec![0.0f32; ramp16.len()];
+        to_working.apply_u16(&ramp16, &mut out16);
+        let ramp8: Vec<u8> = (0..=u8::MAX)
+            .flat_map(|v| (0..n).map(move |k| if k == c { v } else { 0 }))
+            .collect();
+        let mut out8 = vec![0.0f32; ramp8.len()];
+        to_working.apply_u8(&ramp8, &mut out8);
 
-        // A LUT-based profile's ramp is an approximation: force both tables
-        // to rise (never fall), from 0.
+        // How far along the channel's full value each result lies: its
+        // projection onto the result for the highest 16-bit value.
+        let full: Vec<f32> = out16[65535 * n..].to_vec();
+        let full_sq: f32 = full.iter().map(|f| f * f).sum();
+        if full_sq <= 0.0 || !full_sq.is_finite() {
+            return None;
+        }
+        let along = |out: &[f32]| -> Vec<f32> {
+            out.chunks_exact(n)
+                .map(|px| px.iter().zip(&full).map(|(p, f)| p * f).sum::<f32>() / full_sq)
+                .collect()
+        };
+        let mut forward16 = along(&out16);
+        let mut forward8 = along(&out8);
+
+        // Force both tables to rise (never fall), from 0.
         for table in [&mut forward8, &mut forward16] {
             let mut highest = 0.0f32;
             for y in table.iter_mut() {
@@ -150,14 +196,13 @@ impl Tables {
             };
             inverse.push((j as f32 + part) / 65535.0);
         }
-        Some(Tables {
+        Some(Curve {
             forward8,
             forward16,
             inverse,
             top,
         })
     }
-
     pub(crate) fn forward8(&self) -> &[f32] {
         &self.forward8
     }
