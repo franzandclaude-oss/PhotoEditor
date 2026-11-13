@@ -5,14 +5,19 @@
 
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
+use crate::display_profile::{
+    DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
+};
+use crate::notices::{SOUPED_TEXT, notice_text};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
 use crate::session::{Action, Banner, CloseStep, Effect, Refusal, Session};
 use crate::shortcuts::{Command, take_commands};
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
-use crate::worker::Worker;
+use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, RichText, ViewportCommand};
+use pe_color::IccProfile;
 use pe_engine::{ScanMemory, TileCache, cache_budget, scan_budget};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +37,8 @@ pub struct PhotoEditorApp {
     dismissed: Vec<String>,
     /// The session has said the window may close.
     may_close: bool,
+    /// The colour profile of the screen the window is on (Task 13c).
+    display: DisplayProfileState,
 }
 
 /// The computer's memory, in bytes.
@@ -83,6 +90,7 @@ impl PhotoEditorApp {
             viewer: Viewer::new(cc.egui_ctx.clone(), texture_budget(ram)),
             dismissed: Vec::new(),
             may_close: false,
+            display: DisplayProfileState::new(),
         }
     }
 
@@ -105,6 +113,34 @@ impl PhotoEditorApp {
         }
     }
 
+    /// Asks the worker for the screen's colour profile when it is due: on
+    /// the first frame, when the window moves to another screen, and once a
+    /// second while focused. Nothing here reads a file (M4).
+    fn check_display(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let monitor = current_monitor(frame);
+        let focused = ctx.input(|i| i.focused);
+        if let Some(monitor) = self.display.tick(Instant::now(), monitor, focused) {
+            let source = profile_source(frame, monitor);
+            self.session
+                .worker()
+                .submit(Job::DisplayProfile { monitor, source });
+        }
+        if focused {
+            // A profile changed in the system's settings sends the window
+            // no event, so it looks again anyway.
+            ctx.request_repaint_after(RECHECK);
+        }
+    }
+
+    /// A screen profile has been read.
+    fn display_read(&mut self, monitor: MonitorId, profile: IccProfile) {
+        if self.display.on_result(monitor, profile) {
+            let profile = self.display.profile().clone();
+            eprintln!("Screen colour profile: {}", profile.description());
+            self.viewer.set_display(profile);
+        }
+    }
+
     /// The toolbar. Returns what was pressed.
     fn toolbar(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) -> Vec<Command> {
         let mut pressed = Vec::new();
@@ -120,7 +156,20 @@ impl PhotoEditorApp {
                 .unwrap_or_default()
         });
         let saving = view.queue.busy;
+        let badges: Vec<&'static str> = view
+            .photo
+            .as_ref()
+            .map(|p| {
+                let souped = p.state.doc().film.souped.then_some(SOUPED_TEXT);
+                p.notice
+                    .map(notice_text)
+                    .into_iter()
+                    .chain(souped)
+                    .collect()
+            })
+            .unwrap_or_default();
         drop(view);
+        let screen = self.display.profile().description().to_string();
         let mut cancel = false;
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -149,7 +198,8 @@ impl PhotoEditorApp {
                 }
                 if let (Some(zoom), true) = (self.viewer.zoom(), has_photo) {
                     // Physical pixels per photo pixel: 100% is one to one.
-                    ui.label(format!("{:.0}%", zoom * 100.0));
+                    ui.label(format!("{:.0}%", zoom * 100.0))
+                        .on_hover_text(format!("Screen colour profile: {screen}"));
                 }
                 ui.separator();
                 if let Some((path, fraction)) = &loading {
@@ -169,6 +219,9 @@ impl PhotoEditorApp {
                 } else if let Some(name) = &photo_name {
                     ui.label(name);
                 }
+                for text in &badges {
+                    badge(ui, text);
+                }
                 if saving {
                     ui.separator();
                     ui.label(RichText::new("Saving…").weak());
@@ -181,7 +234,7 @@ impl PhotoEditorApp {
         pressed
     }
 
-    /// Notices above the picture. Each can be closed.
+    /// Banners above the picture. Each can be closed.
     fn banners(&mut self, ui: &mut egui::Ui) {
         let texts: Vec<String> = {
             let view = self.session.view();
@@ -245,10 +298,23 @@ impl PhotoEditorApp {
     }
 }
 
+/// A short note that stays in the top bar while it applies.
+fn badge(ui: &mut egui::Ui, text: &str) {
+    let colour = ui.visuals().warn_fg_color;
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, colour))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(colour));
+        });
+}
+
 impl eframe::App for PhotoEditorApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut effects = Vec::new();
+        self.check_display(&ctx, frame);
 
         // The window's close button goes through the session's gate.
         if ctx.input(|i| i.viewport().close_requested()) && !self.may_close {
@@ -312,6 +378,10 @@ impl eframe::App for PhotoEditorApp {
                 Effect::CloseWindow => {
                     self.may_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                Effect::DisplayProfileRead { monitor, profile } => {
+                    self.display_read(monitor, profile);
+                    ctx.request_repaint();
                 }
             }
         }

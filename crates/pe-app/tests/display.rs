@@ -1,0 +1,49 @@
+//! What the window is told about the screen and the scan (Task 13c).
+#![allow(clippy::unwrap_used)]
+mod common;
+use common::*;
+use pe_app::display_profile::{MonitorId, ProfileSource};
+use pe_app::session::Effect;
+use pe_app::worker::Job;
+use pe_color::IccProfile;
+use pe_engine::Notice;
+use std::time::{Duration, Instant};
+
+#[test]
+fn a_display_profile_read_reaches_the_window() {
+    let mut w = World::new();
+    let p3 = IccProfile::display_p3();
+    w.session.worker().submit(Job::DisplayProfile {
+        monitor: MonitorId(3),
+        source: ProfileSource::Bytes(p3.bytes().to_vec()),
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let effects = w.session.pump(w.now);
+        let read = effects.into_iter().find_map(|e| match e {
+            Effect::DisplayProfileRead { monitor, profile } => Some((monitor, profile)),
+            _ => None,
+        });
+        if let Some((monitor, profile)) = read {
+            assert_eq!(monitor, MonitorId(3));
+            assert_eq!(profile, p3);
+            return;
+        }
+        assert!(Instant::now() < deadline, "no display profile came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_assumed_profile_is_a_notice_not_a_banner() {
+    let mut w = World::new();
+    // Written with no colour profile, so sRGB is assumed.
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let view = w.session.view();
+    assert_eq!(
+        view.photo.as_ref().unwrap().notice,
+        Some(Notice::AssumedSrgb)
+    );
+    assert!(view.banners.is_empty(), "{:?}", view.banners);
+}

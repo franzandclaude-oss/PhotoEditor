@@ -24,6 +24,7 @@
 
 use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
+use crate::display_profile::MonitorId;
 use crate::photo_state::{
     Doubt, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution, ScanMatch,
     Unsaved, may_leave,
@@ -103,10 +104,16 @@ impl fmt::Debug for Action {
 }
 
 /// Something the window must do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Repaint,
     CloseWindow,
+    /// The colour profile of `monitor`'s screen has been read (Task 13c).
+    /// The window decides whether it is still wanted.
+    DisplayProfileRead {
+        monitor: MonitorId,
+        profile: IccProfile,
+    },
 }
 
 /// What a close request should do next.
@@ -178,7 +185,6 @@ pub enum Banner {
     ReadOnly(String),
     RecoveredFromBackup,
     OtherEditsIgnored,
-    AssumedProfile(Notice),
     SavedInFallback,
     /// Some edits could not be saved; listed in the queue's status.
     SaveFailed,
@@ -226,18 +232,6 @@ impl Banner {
             Banner::OtherEditsIgnored => {
                 "Other edits for this photo exist in the app's own folder.".into()
             }
-            Banner::AssumedProfile(Notice::AssumedSrgb) => {
-                "This scan has no colour profile. sRGB is assumed.".into()
-            }
-            Banner::AssumedProfile(Notice::AssumedGrayGamma22) => {
-                "This scan has no colour profile. Grey with gamma 2.2 is assumed.".into()
-            }
-            Banner::AssumedProfile(Notice::AssumedLinearAdobeRgb) => {
-                "This raw scan has no colour profile. Linear data is assumed.".into()
-            }
-            Banner::AssumedProfile(Notice::RawNegativeNotConverted) => {
-                "This is a raw negative. It is shown as it was scanned.".into()
-            }
             Banner::SavedInFallback => "This folder can't be written to, so your edits are \
                  being kept in the app's own folder instead."
                 .into(),
@@ -270,6 +264,9 @@ pub struct PhotoView<'a> {
     pub rebuilding: bool,
     /// Goes up whenever the renderer is replaced.
     pub generation: u64,
+    /// Why the scan is shown the way it is, when its profile was assumed
+    /// or it is a raw negative. Shown as a badge in the top bar.
+    pub notice: Option<Notice>,
 }
 
 /// Everything the window draws from.
@@ -405,6 +402,8 @@ pub struct Session {
     next_profile_request: u64,
     /// How many profile reads have come back, used or not.
     profile_results: u64,
+    /// Display profiles read by the worker, for the window.
+    display_reads: Vec<(MonitorId, IccProfile)>,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
@@ -446,6 +445,7 @@ impl Session {
             next_generation: 1,
             next_profile_request: 1,
             profile_results: 0,
+            display_reads: Vec::new(),
             preview_override: None,
         }
     }
@@ -639,7 +639,11 @@ impl Session {
             changed = true;
             self.open_photo(path);
         }
-        let mut effects = Vec::new();
+        let mut effects: Vec<Effect> = self
+            .display_reads
+            .drain(..)
+            .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
+            .collect();
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
         }
@@ -685,9 +689,6 @@ impl Session {
             if fell_back {
                 banners.push(Banner::StoredProfileUnusable);
             }
-            if let Some(notice) = photo.notice {
-                banners.push(Banner::AssumedProfile(notice));
-            }
             if photo.saved_in_fallback {
                 banners.push(Banner::SavedInFallback);
             }
@@ -710,6 +711,7 @@ impl Session {
                 frozen: photo.frozen,
                 rebuilding: photo.rebuild.requested.is_some(),
                 generation: photo.generation,
+                notice: photo.notice,
             }),
             loading: self
                 .loading
@@ -1047,6 +1049,9 @@ impl Session {
 
     fn worker_done(&mut self, done: Done, now: Instant) {
         match done {
+            Done::DisplayProfile { monitor, profile } => {
+                self.display_reads.push((monitor, profile));
+            }
             Done::LoadProgress { token, fraction } => {
                 if let Some(loading) = &mut self.loading
                     && loading.token == token

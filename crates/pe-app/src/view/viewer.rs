@@ -160,7 +160,8 @@ pub struct Viewer {
     layout: Option<Layout>,
     made: Option<Made>,
     generation: u64,
-    /// sRGB until Task 13c reads the monitor's profile.
+    /// The colour profile of the screen the window is on; sRGB until it
+    /// has been read.
     display: IccProfile,
 }
 
@@ -181,6 +182,13 @@ impl Viewer {
     /// has been shown.
     pub fn zoom(&self) -> Option<f32> {
         self.transform.map(|t| t.zoom)
+    }
+
+    /// The screen's colour profile. A different one starts a new
+    /// generation: the tiles are drawn again for it, and the old ones stay
+    /// on screen until replaced.
+    pub fn set_display(&mut self, profile: IccProfile) {
+        self.display = profile;
     }
 
     /// No photo is open: frees every texture.

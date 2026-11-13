@@ -18,6 +18,7 @@
 //!   being drawn holds the renderer, and only until it has finished.
 
 use crate::dirs::AppDirs;
+use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
 use crate::export::folder_memory::load_folder_memory;
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use base64::Engine as _;
@@ -102,6 +103,12 @@ pub enum Job {
         request: u64,
         path: PathBuf,
     },
+    /// Read and parse the colour profile of the screen the window is on,
+    /// so that no file is read on the UI thread.
+    DisplayProfile {
+        monitor: MonitorId,
+        source: ProfileSource,
+    },
 }
 
 /// Why a scan could not be checked against its stored hash.
@@ -164,6 +171,11 @@ pub enum Done {
         request: u64,
         path: PathBuf,
         result: Result<InputProfileChoice, String>,
+    },
+    /// The colour profile of `monitor`'s screen (sRGB when it has none).
+    DisplayProfile {
+        monitor: MonitorId,
+        profile: IccProfile,
     },
 }
 
@@ -465,6 +477,13 @@ impl Worker {
                         path,
                         result,
                     });
+                });
+            }
+            Job::DisplayProfile { monitor, source } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let profile = read_display_profile(source);
+                    shared.send(Done::DisplayProfile { monitor, profile });
                 });
             }
         }
@@ -1714,6 +1733,25 @@ mod tests {
             message.starts_with("Couldn't read that profile"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn display_profile_is_read_off_the_ui_thread() {
+        let mut h = Harness::new(MIB);
+        let p3 = IccProfile::display_p3();
+        h.worker.submit(Job::DisplayProfile {
+            monitor: MonitorId(7),
+            source: ProfileSource::Bytes(p3.bytes().to_vec()),
+        });
+        match h.take("the display profile", |d| {
+            matches!(d, Done::DisplayProfile { .. })
+        }) {
+            Done::DisplayProfile { monitor, profile } => {
+                assert_eq!(monitor, MonitorId(7));
+                assert_eq!(profile, p3);
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[test]
