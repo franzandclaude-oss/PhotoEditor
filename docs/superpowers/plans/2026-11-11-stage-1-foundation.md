@@ -871,6 +871,7 @@ pub fn export(renderer: &Renderer, scan: &Scan, doc: &EditDoc, spec: &ExportSpec
 
 **Interfaces:**
 - Consumes: `pe_engine::{EditDoc, Fingerprint}`, `pe_io::ExportMeta`, `pe_color::IccProfile` (to validate a stored custom profile).
+- *Superseded in part (13 November): the file is now format 2, which stores each custom profile once in a `profiles` table. The in-memory shape below is unchanged. See handover decision 19.*
 - Produces:
 ```rust
 pub const FORMAT_VERSION: u32 = 1;
