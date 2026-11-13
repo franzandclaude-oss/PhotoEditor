@@ -92,6 +92,13 @@ impl<T: Clone + PartialEq> History<T> {
         true
     }
 
+    /// Every state held, current or not: for measuring what the history
+    /// keeps in memory.
+    #[doc(hidden)]
+    pub fn steps(&self) -> impl Iterator<Item = &Arc<T>> {
+        self.steps.iter()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.cursor > usize::from(self.open_step_is_empty())
     }

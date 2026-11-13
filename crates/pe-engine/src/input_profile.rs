@@ -62,7 +62,7 @@ pub fn resolve_input_profile(
         InputProfileChoice::LinearAdobeRgb => (IccProfile::linear_adobe_rgb(), None),
         InputProfileChoice::Custom { icc_base64, .. } => {
             let bytes = STANDARD
-                .decode(icc_base64)
+                .decode(icc_base64.as_bytes())
                 .map_err(|_| ColorError::BadProfile)?;
             (IccProfile::from_bytes(&bytes)?, None)
         }

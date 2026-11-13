@@ -604,7 +604,9 @@ fn validate_states_the_rules() {
     let mut s = good.clone();
     s.versions[0].doc.input_profile = InputProfileChoice::Custom {
         name: "sRGB copy".into(),
-        icc_base64: base64::engine::general_purpose::STANDARD.encode(icc.bytes()),
+        icc_base64: base64::engine::general_purpose::STANDARD
+            .encode(icc.bytes())
+            .into(),
     };
     assert!(s.validate().is_ok());
     let (_dir, path) = place();
@@ -1301,10 +1303,42 @@ fn fits_in_file_agrees_with_what_a_save_accepts() {
     bytes.resize(13 << 20, 0);
     s.versions[0].doc.input_profile = InputProfileChoice::Custom {
         name: "big".into(),
-        icc_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        icc_base64: base64::engine::general_purpose::STANDARD
+            .encode(&bytes)
+            .into(),
     };
     assert!(s.validate().is_ok(), "valid, only too large");
     assert!(!s.fits_in_file());
     let (_dir, path) = place();
     assert!(save(&path, &s, None).is_err());
+}
+
+#[test]
+fn a_profile_used_by_several_versions_is_one_copy_once_loaded() {
+    let mut s = fresh();
+    let profile =
+        base64::engine::general_purpose::STANDARD.encode(pe_color::IccProfile::adobe_rgb().bytes());
+    s.versions[0].doc.input_profile = InputProfileChoice::Custom {
+        name: "adobe".into(),
+        icc_base64: profile.into(),
+    };
+    for i in 2..=5 {
+        s.add_version(&format!("Version {i}"));
+    }
+    let (_dir, path) = place();
+    save(&path, &s, None).unwrap();
+    let Ok(Loaded::Ok(loaded)) = load(&path) else {
+        panic!("did not load")
+    };
+    let ptrs: Vec<*const u8> = loaded
+        .versions
+        .iter()
+        .map(|v| match &v.doc.input_profile {
+            InputProfileChoice::Custom { icc_base64, .. } => icc_base64.as_ptr(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ptrs.len(), 5);
+    assert!(ptrs.iter().all(|p| *p == ptrs[0]));
+    assert_eq!(loaded, s, "sharing changes nothing that is stored");
 }

@@ -197,6 +197,8 @@ fn parse<R: Read + Seek>(reader: R) -> Result<Sidecar, SidecarError> {
             .ok_or(SidecarError::Corrupt)?
     };
     sidecar.validate().map_err(|_| SidecarError::Corrupt)?;
+    let mut sidecar = sidecar;
+    sidecar.share_profiles();
     Ok(sidecar)
 }
 

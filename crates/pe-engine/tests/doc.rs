@@ -116,7 +116,7 @@ fn resolve_table() {
     let none = meta(None, None);
     let custom = |profile: &IccProfile| Choice::Custom {
         name: "picked.icc".to_string(),
-        icc_base64: STANDARD.encode(profile.bytes()),
+        icc_base64: STANDARD.encode(profile.bytes()).into(),
     };
 
     // (what the scan carries, channels, scan type, choice) → (profile, notice)
@@ -320,7 +320,7 @@ fn mismatched_profile_is_error() {
         InputProfileChoice::LinearAdobeRgb,
         InputProfileChoice::Custom {
             name: "p3.icc".to_string(),
-            icc_base64: STANDARD.encode(IccProfile::display_p3().bytes()),
+            icc_base64: STANDARD.encode(IccProfile::display_p3().bytes()).into(),
         },
     ] {
         let result = resolve_input_profile(&none, Channels::Gray, &developed(choice.clone()));
@@ -332,7 +332,7 @@ fn mismatched_profile_is_error() {
         InputProfileChoice::GrayGamma22,
         InputProfileChoice::Custom {
             name: "grey.icc".to_string(),
-            icc_base64: STANDARD.encode(IccProfile::linear_gray().bytes()),
+            icc_base64: STANDARD.encode(IccProfile::linear_gray().bytes()).into(),
         },
     ] {
         let result = resolve_input_profile(&none, Channels::Rgb, &developed(choice.clone()));
@@ -366,7 +366,7 @@ fn unreadable_profile_is_error() {
     for icc_base64 in ["not base64 at all!", "", "AAAA"] {
         let choice = InputProfileChoice::Custom {
             name: "broken.icc".to_string(),
-            icc_base64: icc_base64.to_string(),
+            icc_base64: icc_base64.into(),
         };
         assert!(
             bad(resolve_input_profile(&none, Channels::Rgb, &with(choice))),
@@ -466,7 +466,7 @@ fn doc_serde_roundtrip() {
             film: setup(ScanType::RawNegative, FilmKind::ColourNegative, true),
             input_profile: InputProfileChoice::Custom {
                 name: "Scanner – Portra 400.icc".to_string(),
-                icc_base64: STANDARD.encode(IccProfile::adobe_rgb().bytes()),
+                icc_base64: STANDARD.encode(IccProfile::adobe_rgb().bytes()).into(),
             },
             geometry: Geometry { quarter_turns: 3 },
         },
@@ -512,7 +512,7 @@ fn doc_json_shape_is_pinned() {
         film: setup(ScanType::RawNegative, FilmKind::BwNegative, false),
         input_profile: InputProfileChoice::Custom {
             name: "a.icc".to_string(),
-            icc_base64: "QUJD".to_string(),
+            icc_base64: "QUJD".into(),
         },
         geometry: Geometry { quarter_turns: 1 },
     };

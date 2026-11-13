@@ -99,3 +99,15 @@ Undo, redo and *Discard* drop a pending read outright. An unrelated edit, such a
 **Tests:** both of the verification's checks were appended unchanged: `final_probe_built_in_choices_invalidate_an_earlier_file_read` (failed before the change, passes now) and `final_probe_redo_refuses_an_oversized_state_and_saving_continues` (passes).
 
 **Results on this Mac:** 320 passed, 0 failed, 2 ignored. Clippy and fmt are clean. **Windows is still to be run.** The profile-memory work is still open, as before.
+
+---
+
+## Profile memory (R4-M1, the memory part)
+
+**Change:** `InputProfileChoice::Custom::icc_base64` is now `Arc<str>` (serde `rc`). Cloning a document, which happens on every edit, every undo step, every version copy and every save snapshot, now shares the profile instead of copying it. The file format is unchanged: it is still written and read as a plain string. Loading a sidecar calls `Sidecar::share_profiles`, so versions that hold the same profile share one copy from the moment it is read.
+
+**Measured:** `a_custom_profile_is_kept_once_however_many_edits_and_versions` uses a 1 MiB profile (1.4 MB as base64) with 5 versions and 286 undo steps. All of them hold **one** copy of the profile. Before this change, each edit deep-copied the string into its undo step, so the first 200 edits alone kept about 280 MB. `a_profile_used_by_several_versions_is_one_copy_once_loaded` (in `pe-sidecar`) checks sharing after a load, and that the loaded edits equal what was saved.
+
+**Still open:** the file still stores the profile once per version. The size refusals keep that safe: nothing unsaveable is accepted, including through undo and redo. Storing each profile once per file would let more versions fit. It needs a format version and a migration, and is left as a separate decision.
+
+**Results on this Mac:** 322 passed, 0 failed, 2 ignored. Clippy and fmt are clean. Windows is still to be run.

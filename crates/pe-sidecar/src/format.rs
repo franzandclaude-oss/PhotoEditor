@@ -143,15 +143,30 @@ impl Sidecar {
                 return Err(SidecarError::Corrupt);
             }
             if let InputProfileChoice::Custom { icc_base64, .. } = &version.doc.input_profile
-                && !checked.contains(&icc_base64.as_str())
+                && !checked.contains(&&**icc_base64)
             {
                 if !is_profile(icc_base64) {
                     return Err(SidecarError::Corrupt);
                 }
-                checked.push(icc_base64);
+                checked.push(&**icc_base64);
             }
         }
         Ok(())
+    }
+
+    /// Makes every version that holds the same custom profile hold one
+    /// shared copy of it. Versions are copies of one another, so a file
+    /// read from disk would otherwise hold a separate copy per version.
+    pub fn share_profiles(&mut self) {
+        let mut seen: Vec<std::sync::Arc<str>> = Vec::new();
+        for version in &mut self.versions {
+            if let InputProfileChoice::Custom { icc_base64, .. } = &mut version.doc.input_profile {
+                match seen.iter().find(|known| **known == *icc_base64) {
+                    Some(known) => *icc_base64 = std::sync::Arc::clone(known),
+                    None => seen.push(std::sync::Arc::clone(icc_base64)),
+                }
+            }
+        }
     }
 
     /// Whether `edit.json` for these edits would be small enough to save

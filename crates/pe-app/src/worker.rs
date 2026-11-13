@@ -808,7 +808,7 @@ fn read_profile(path: &Path) -> Result<InputProfileChoice, String> {
     };
     Ok(InputProfileChoice::Custom {
         name,
-        icc_base64: STANDARD.encode(&bytes),
+        icc_base64: STANDARD.encode(&bytes).into(),
     })
 }
 
@@ -1706,7 +1706,7 @@ mod tests {
         match h.profile_read().unwrap() {
             InputProfileChoice::Custom { name, icc_base64 } => {
                 assert!(name.contains("Adobe RGB"), "{name}");
-                assert_eq!(STANDARD.decode(icc_base64).unwrap(), adobe.bytes());
+                assert_eq!(STANDARD.decode(&*icc_base64).unwrap(), adobe.bytes());
             }
             other => panic!("{other:?}"),
         }

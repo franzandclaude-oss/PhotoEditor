@@ -574,3 +574,48 @@ fn final_probe_redo_refuses_an_oversized_state_and_saving_continues() {
     assert!(w.session.view().queue.failed.is_empty());
     assert_eq!(stored_turns(&scan), 1);
 }
+
+// R4-M1, memory. Every undo step and version holding the same custom
+// profile shares one copy of it. Before, each edit copied the whole
+// profile into its undo step: 200 edits with a 1 MiB profile (1.4 MB as
+// text) kept about 280 MB of copies.
+#[test]
+fn a_custom_profile_is_kept_once_however_many_edits_and_versions() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 700, 500);
+    w.open(&scan);
+    let path = w.root.path().join("medium.icc");
+    let mut bytes = IccProfile::srgb().bytes().to_vec();
+    bytes.resize(MIB as usize, 0);
+    fs::write(&path, bytes).unwrap();
+    w.act(Action::ChooseProfileFile(path));
+    w.settle("the profile", |w| is_custom(&w.state().doc().input_profile));
+    for _ in 0..200 {
+        w.rotate();
+    }
+    for i in 2..=5 {
+        w.act(Action::AddVersion(format!("Version {i}")));
+        for _ in 0..20 {
+            w.rotate();
+        }
+    }
+    let mut copies: Vec<*const u8> = Vec::new();
+    let mut steps = 0;
+    for history in &w.state().histories {
+        for doc in history.steps() {
+            steps += 1;
+            if let InputProfileChoice::Custom { icc_base64, .. } = &doc.input_profile
+                && !copies.contains(&icc_base64.as_ptr())
+            {
+                copies.push(icc_base64.as_ptr());
+            }
+        }
+    }
+    eprintln!(
+        "{steps} undo steps hold {} copy of the profile",
+        copies.len()
+    );
+    assert!(steps > 280);
+    assert_eq!(copies.len(), 1);
+    w.save();
+}

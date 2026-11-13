@@ -46,3 +46,11 @@ All 318 tests pass on the Mac. Still to do: run them on Windows, and reduce how 
 The reviewer confirmed the last two fixes work. They found one more small case: picking a profile file, then Adobe RGB, then back to Auto, still let the old file win when it finished loading. Now any profile change you make cancels a file that's still loading, even if you change it back. A rotation still doesn't cancel it.
 
 All 320 tests pass on the Mac. Still to do: run them on Windows, and the memory work for large colour profiles.
+
+## Memory for large colour profiles
+
+Before, every single edit made a full copy of a custom colour profile in memory. With a 1 MB profile, 200 edits kept around 280 MB of copies, which matters on the 8 GB Windows laptop. Now there is one copy, shared by every undo step and every version. A test proves it: 286 undo steps across 5 versions hold one copy.
+
+Saved files haven't changed. They still store the profile once per version, and the app refuses anything that would make them too big to save. Storing it once per file would allow more versions with large profiles, but it means changing the file format, so it's left for later.
+
+All 322 tests pass on the Mac.

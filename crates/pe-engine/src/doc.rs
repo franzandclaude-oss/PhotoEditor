@@ -8,6 +8,7 @@
 
 use crate::geometry::Geometry;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// What kind of scan the file holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,9 +53,13 @@ pub enum InputProfileChoice {
     LinearAdobeRgb,
     /// A profile the user picked from a file: stored by value so the sidecar
     /// works on the other computer.
+    ///
+    /// The profile is shared, not copied, when a document is cloned: every
+    /// undo step and version holding the same profile holds one copy of it.
+    /// Stored in the file as an ordinary string.
     Custom {
         name: String,
-        icc_base64: String,
+        icc_base64: Arc<str>,
     },
 }
 
