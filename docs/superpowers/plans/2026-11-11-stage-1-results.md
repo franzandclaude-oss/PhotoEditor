@@ -171,3 +171,50 @@ Windows 11 Home, 2026-11-12. A 64×48 JPEG was written with `pe_io::write_jpeg` 
 | Title (`System.Title`) | `Film: Ilford HP5` |
 
 The file carries each of these twice, in the Exif block and in the XMP block, and Windows does not say which copy it read. What is confirmed is that the result on screen is right.
+
+## First milestone gate: open → edit → save → close → reopen
+
+### In plain English
+
+The part of the app that decides when to save, when a photo may be left, when the window may close, and what happens when a scan or its edits file has changed, now exists and has been driven through every awkward sequence the three reviews asked for: 46 scenarios, each run against real files on disk with no window. All 46 pass on the Windows laptop, repeatedly. On real scans the first save (which also checks the whole scan file and makes the small preview) takes about a tenth to a fifth of a second, and reopening a photo takes the same time as opening it the first time.
+
+To be sure the scenarios can fail, three of the rules were broken on purpose, one at a time (saving while it is still uncertain the edits belong to the scan; reopening a photo from the disk instead of from a save still on its way; taking back a failed save for a photo that is being left). Each break was caught by between one and seven scenarios, and the code was then put back.
+
+Still to come for this gate: the same tests on the Mac (CI runs them on both systems on every push).
+
+### What was run
+
+```
+cargo test -p pe-app --test persistence
+cargo test -p pe-app --test persistence -- --ignored --nocapture
+cargo test --workspace
+```
+
+`tests/persistence.rs` drives a real `Session` with the real `Worker`, `SaveQueue`, `DiskWriter` and `pe_sidecar`, in a temporary folder. Its hooks only hold back or fail a step that really runs (a named step of the disk writer, a kind of worker job, creating a file in a named folder). The autosave's clock is the test's own; everything on another thread is waited for.
+
+### Windows
+
+AMD Ryzen 5 5500U, Windows 11 Home, rustc 1.99.1, measured 2026-11-13.
+
+- `persistence.rs`: **46 of 46 pass**, in about 1.5 s, six runs in a row with no failure.
+- Whole workspace: **300 pass, 2 ignored** (the near-black measurement of Task 5 and the timing run below). `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo deny check licenses` pass.
+- Every acceptance test named in the plan's milestone table that belongs to Task 14 is present under the plan's name. Of Task 14's other tests, only `close_with_an_export_running` is missing: it needs Task 16.
+
+Timings, through the `Session` (`sample_first_save_and_reopen_timings`), on copies of three samples in a temporary folder; the samples themselves are not touched. Test build (optimised), file already in the system's cache, five runs, median:
+
+| Sample | Open (s) | First save (s) | Reopen (s) |
+|---|---|---|---|
+| `35mm-colour/Edited.tif` (53 MB, 16-bit LZW) | 0.49 | 0.09 | 0.49 |
+| `120-colour/EDITED.tif` (103 MB) | 0.14 | 0.15 | 0.14 |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` (113 MB, with infrared) | 0.15 | 0.09 | 0.14 |
+
+"First save" is from the moment the save is handed over to the moment it is on disk and acknowledged: the whole-file hash of the scan, the 256 px preview and the write. It does not include the half second the app waits after the last change before saving. "Reopen" is opening the photo again after another one, with its edits read back and trusted.
+
+### Found while writing the tests
+
+- **A save that is still on its way keeps the photo's smallest level in memory** (for its preview), as the plan says it would: at most 512 px a side. With a memory budget of exactly one scan, the next photo cannot load until that save finishes or the worker's wait (5 s) runs out. With the real budget (2 GiB) this cannot matter; the test `photo_released_for_memory_was_already_saved` allows for it in its budget.
+- **Stale rebuild results are stopped twice:** the worker never reports a rebuild that was replaced, and the session would ignore it anyway. The tests show the outcome, not which of the two stopped it.
+
+### macOS
+
+Not yet run by hand. CI's macOS job runs the same 46 tests.
