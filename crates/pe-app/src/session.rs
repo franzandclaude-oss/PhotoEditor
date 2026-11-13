@@ -187,6 +187,9 @@ pub enum Banner {
     /// Unsaved changes are being held over a reload that did not finish.
     CarriedHeld(String),
     ProfileRefused(String),
+    /// The stored input profile can't be used with this scan; the scan's
+    /// own (or an assumed one) is used meanwhile. The choice is unchanged.
+    StoredProfileUnusable,
 }
 
 impl Banner {
@@ -246,6 +249,10 @@ impl Banner {
             Banner::LoadFailed(why) => why.clone(),
             Banner::CarriedHeld(why) => why.clone(),
             Banner::ProfileRefused(why) => why.clone(),
+            Banner::StoredProfileUnusable => "The colour profile saved with these edits \
+                 can't be used with this scan, so the scan's own profile is used for now. \
+                 Choose a profile to replace it."
+                .into(),
         }
     }
 }
@@ -341,6 +348,18 @@ fn channels_of(scan: &Scan) -> Channels {
     }
 }
 
+/// The profile the open photo is drawn with under `doc`: the renderer's,
+/// which lets a stored choice this scan cannot use give way to `Auto`, as
+/// opening does (R5-M2).
+fn shown_profile(renderer: &Renderer, doc: &EditDoc) -> Result<IccProfile, String> {
+    renderer
+        .effective_input_profile(doc)
+        .map(|(profile, _)| profile)
+        .map_err(|err| err.to_string())
+}
+
+/// Whether `doc`'s profile can be used with `scan` as it is: the check for a
+/// choice being made, which is refused, not replaced, if it cannot.
 fn profile_for(scan: &Scan, doc: &EditDoc) -> Result<IccProfile, String> {
     resolve_input_profile(&scan.meta, channels_of(scan), doc)
         .map(|(profile, _)| profile)
@@ -648,6 +667,13 @@ impl Session {
             if photo.state.other_edits_ignored {
                 banners.push(Banner::OtherEditsIgnored);
             }
+            let fell_back = photo
+                .renderer
+                .effective_input_profile(photo.state.doc())
+                .is_ok_and(|(_, fell_back)| fell_back);
+            if fell_back {
+                banners.push(Banner::StoredProfileUnusable);
+            }
             if let Some(notice) = photo.notice {
                 banners.push(Banner::AssumedProfile(notice));
             }
@@ -771,7 +797,7 @@ impl Session {
                 let Some((id, _)) = photo.rebuild.requested.clone() else {
                     return;
                 };
-                match profile_for(&photo.scan, photo.state.doc()) {
+                match shown_profile(&photo.renderer, photo.state.doc()) {
                     Ok(profile) => self.worker.submit(Job::Rebuild {
                         photo: photo.state.photo,
                         id,
@@ -800,7 +826,7 @@ impl Session {
         }
         let input = match &self.preview_override {
             Some(with) => with.clone(),
-            None => profile_for(&photo.scan, state.doc()).ok(),
+            None => shown_profile(&photo.renderer, state.doc()).ok(),
         };
         let preview = input.map(|input| PreviewSource {
             level: photo.scan.smallest_level(),

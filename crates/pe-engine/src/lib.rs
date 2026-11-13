@@ -33,7 +33,7 @@ pub use error::EngineError;
 pub use fingerprint::Fingerprint;
 pub use geometry::Geometry;
 pub use history::History;
-pub use input_profile::{Notice, resolve_input_profile};
+pub use input_profile::{Notice, resolve_effective_input_profile, resolve_input_profile};
 pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};

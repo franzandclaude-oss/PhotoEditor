@@ -74,3 +74,31 @@ pub fn resolve_input_profile(
     ToWorking::new(&profile, ch_of(channels))?;
     Ok((profile, notice))
 }
+
+/// The profile a scan is shown, rebuilt, previewed and exported with under
+/// `doc`: the same as [`resolve_input_profile`], except that a stored choice
+/// this scan cannot use (made for another file, say, or for the scan before
+/// it was replaced) gives way to [`InputProfileChoice::Auto`] (R5-M2).
+///
+/// The third value says whether that happened, so the user can be told.
+/// `doc` is not changed: the choice stays the user's to change. A choice
+/// being *made* is still checked with [`resolve_input_profile`], so an
+/// unusable one is refused rather than replaced.
+pub fn resolve_effective_input_profile(
+    meta: &ScanMeta,
+    channels: Channels,
+    doc: &EditDoc,
+) -> Result<(IccProfile, Option<Notice>, bool), EngineError> {
+    match resolve_input_profile(meta, channels, doc) {
+        Ok((profile, notice)) => Ok((profile, notice, false)),
+        Err(err) if doc.input_profile == InputProfileChoice::Auto => Err(err),
+        Err(_) => {
+            let automatic = EditDoc {
+                input_profile: InputProfileChoice::Auto,
+                ..doc.clone()
+            };
+            resolve_input_profile(meta, channels, &automatic)
+                .map(|(profile, notice)| (profile, notice, true))
+        }
+    }
+}

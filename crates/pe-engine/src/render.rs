@@ -6,7 +6,7 @@
 use crate::cache::{CacheKey, TILE, TileCache, TileId};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Geometry;
-use crate::input_profile::resolve_input_profile;
+use crate::input_profile::resolve_effective_input_profile;
 use crate::{EngineError, Raster, Scan};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
@@ -53,6 +53,8 @@ struct Resolved {
     choice: InputProfileChoice,
     scan_type: ScanType,
     profile: IccProfile,
+    /// The choice could not be used with this scan; `Auto` was.
+    fell_back: bool,
 }
 
 /// Draws one scan. Shares the scan's buffers and the app-wide tile cache,
@@ -169,18 +171,32 @@ impl Renderer {
 
     /// The profile the scan's samples are read with under `doc`.
     fn input_profile(&self, doc: &EditDoc) -> Result<IccProfile, EngineError> {
+        self.effective_input_profile(doc)
+            .map(|(profile, _)| profile)
+    }
+
+    /// The profile the scan's samples are read with under `doc`, by
+    /// [`resolve_effective_input_profile`], and whether a stored choice this
+    /// scan cannot use gave way to `Auto`. Everything that draws from this
+    /// scan (tiles, rebuilds, previews, exports) goes through here, so they
+    /// all agree with what opening used.
+    pub fn effective_input_profile(
+        &self,
+        doc: &EditDoc,
+    ) -> Result<(IccProfile, bool), EngineError> {
         let mut resolved = lock(&self.resolved);
         let known = resolved
             .iter()
             .find(|r| r.choice == doc.input_profile && r.scan_type == doc.film.scan_type);
         if let Some(known) = known {
-            return Ok(known.profile.clone());
+            return Ok((known.profile.clone(), known.fell_back));
         }
         let channels = match self.channels() {
             1 => Channels::Gray,
             _ => Channels::Rgb,
         };
-        let (profile, _) = resolve_input_profile(&self.scan.meta, channels, doc)?;
+        let (profile, _, fell_back) =
+            resolve_effective_input_profile(&self.scan.meta, channels, doc)?;
         if resolved.len() >= REMEMBERED_PROFILES {
             resolved.remove(0);
         }
@@ -188,8 +204,9 @@ impl Renderer {
             choice: doc.input_profile.clone(),
             scan_type: doc.film.scan_type,
             profile: profile.clone(),
+            fell_back,
         });
-        Ok(profile)
+        Ok((profile, fell_back))
     }
 
     /// The transform from `profile`, built the first time it is wanted.

@@ -27,7 +27,7 @@ use pe_engine::{
     DisplayTile, EditDoc, EngineError, InputProfileChoice, Linearizer, LoadHooks, Notice, Progress,
     Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp, TileCache,
     TileId, build_reduced, hash_source, load_scan_hooked, reduced_bytes_needed,
-    resolve_input_profile, scan_bytes_needed,
+    resolve_effective_input_profile, scan_bytes_needed,
 };
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -653,16 +653,10 @@ fn run_load(
         remembered.film.as_ref(),
     );
     // Stored edits that name a profile this scan cannot use (they may have
-    // been made for another file) must not stop the photo opening.
-    let (profile, notice) = resolve_input_profile(&header.meta, channels, state.doc())
-        .or_else(|_| {
-            let automatic = EditDoc {
-                input_profile: InputProfileChoice::Auto,
-                ..(**state.doc()).clone()
-            };
-            resolve_input_profile(&header.meta, channels, &automatic)
-        })
-        .map_err(text)?;
+    // been made for another file) must not stop the photo opening. The
+    // renderer applies the same rule, so what opens can also be drawn.
+    let (profile, notice, _) =
+        resolve_effective_input_profile(&header.meta, channels, state.doc()).map_err(text)?;
     let lin = Linearizer::from_profile(&profile);
 
     // Everything the load will allocate is granted here, before the first
