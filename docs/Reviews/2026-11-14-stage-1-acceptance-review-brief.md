@@ -1,6 +1,6 @@
 # PhotoEditor: independent review for stage 1 acceptance, round 6 (brief)
 
-**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. It is a documentation-only commit after `1dd42e1`, which records the PC's last run of the checks after the round 5 small items were fixed. The code is as at `2306d00`.
+**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. The code is as at `dbe5dc0`, after R5-M3 and IH-14 were fixed; the commit given is that or a documentation-only one after it.
 
 **Previous rounds:** round 5 reviewed `e2d902d` (7/10, conditional go); the check of our response to it reviewed `42a7f5b` (8/10, go for the viewer). Both reports and our responses are in the zip, under `docs/Reviews/`.
 
@@ -21,8 +21,14 @@ Everything since `42a7f5b` has **not had an independent review**: about 10,000 l
 3. **The window's control of the session** (decisions 26 and 28): `app.rs`, `panels/`, `shortcuts.rs`. Above all the close path (IH-9's save-queue shutdown, `380558b`) and what the banners offer, including the wording of *Discard* (your verification asked that it not suggest a return to the state at opening).
 4. **The screen's colour profile and the notices** (decision 27): `display_profile.rs`, `notices.rs`.
 5. **The thumbnail strip** (decision 30): `crates/pe-app/src/strip/`, and the thumbnail jobs in `worker.rs`. Stored JPEGs are refused by their header before they are decoded.
-6. **The stage review fixes** (14 November): IH-7, IH-8, IH-10, IH-11, IH-12 and IH-15 (`2e1066c` to `2306d00`). The status table is at the end of `docs/Reviews/2026-11-13-response-to-round-5-review.md`.
-7. **Task 17's checks:**
+6. **R5-M3 and IH-14, fixed since your verification** (`68b372d`, `dbe5dc0`; handover decision 33):
+   - the container check in `crates/pe-sidecar/src/container.rs`, run before the zip reader on every read;
+   - the bounded list reading in `format.rs`;
+   - the fixed format 1 file in `crates/pe-sidecar/tests/data/`.
+
+   Your `review_round5.rs` is in unchanged; its largest allocation before refusal is now 65,557 bytes. Please verify against the acceptance you set: ZIP64, contradictory fields, actual records, duplicate names, a declared count that can't bypass the budget, one shared protected path, bounded JSON collections, and the historical format 1 fixture. The metadata budget we chose is 16 MiB.
+7. **The stage review fixes** (14 November): IH-7, IH-8, IH-10, IH-11, IH-12 and IH-15 (`2e1066c` to `2306d00`). The status table is at the end of `docs/Reviews/2026-11-13-response-to-round-5-review.md`.
+8. **Task 17's checks:**
    - `crates/pe-engine/tests/golden.rs` and its files;
    - `crates/pe-engine/tests/samples.rs`;
    - `crates/pe-app/src/debug.rs`, the `--debug` readout the laptop figures were read from.
@@ -31,7 +37,6 @@ Everything since `42a7f5b` has **not had an independent review**: about 10,000 l
 
 ## Already known: please don't report these again, but do say if you think we have judged one wrongly
 
-- **R5-M3 with IH-14 (open):** an edits file from elsewhere can cost memory before its limits are checked. We scheduled it "before edits files from other people are opened". Your verification called it "acceptance work". **We would like your view on whether it should block stage 1 acceptance or be the first job of stage 2.**
 - **IH-13 (accepted by Ste as a known limit):** the 64-bit profile hash used in cache keys (comment on `IccProfile::hash`).
 - **CI:** since 14 November it runs only when asked, and only on Windows, to stay within the free minutes. The last green run is at `711c0b4`; the two runs asked for since were refused by GitHub before starting (spending limit). In its place, the four gates run on the Mac before every commit and on the PC at each milestone (figures below).
 - **Not written:**
@@ -64,13 +69,13 @@ Everything since `42a7f5b` has **not had an independent review**: about 10,000 l
 
 - The same format as round 5: a score, a decision, and findings, each with an ID, severity, location, cause and a reproducing sequence where possible.
 - Regression tests for confirmed findings, in a separate file, as before.
-- **Your decision on stage 1:** accept, accept with conditions (which, and whether before or early in stage 2), or not yet. Include your view on R5-M3 with IH-14.
+- **Your decision on stage 1:** accept, accept with conditions (which, and whether before or early in stage 2), or not yet. Include whether R5-M3 and IH-14 can now be closed.
 
 ## Checks
 
 - `cargo test --workspace`:
-  - macOS: **485 passed, 0 failed, 2 ignored**, at `2306d00`, 14 November;
-  - Windows: **483 passed, 0 failed, 2 ignored**, at `2306d00` (recorded in `1dd42e1`), 14 November.
+  - macOS: **496 passed, 0 failed, 2 ignored**, at `dbe5dc0`, 14 November;
+  - Windows: **483 passed, 0 failed, 2 ignored** at `2306d00` (recorded in `1dd42e1`), before the R5-M3 and IH-14 fixes. The run at `dbe5dc0` is to be added (expected 494).
 
   The two ignored tests are hand-run measurements; two sidecar tests are macOS only.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `cargo deny check licenses`: pass.

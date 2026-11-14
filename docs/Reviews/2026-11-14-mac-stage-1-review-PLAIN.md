@@ -44,7 +44,7 @@ None of the six affects anything that was measured or checked. They are:
 - The automatic checks on GitHub now run only by hand and only on Windows, to stay within the free minutes. The last two attempts were refused by GitHub's spending limit. In their place, every check was run on both computers directly.
 - The OneDrive check was skipped, at your choice.
 - On the PC, you checked the viewer and the notices yourself; the later checks were done by Billy. Smoothness on the PC was measured but you haven't judged it by eye. Two minutes dragging the big file would close that, if you want.
-- Things carried into later stages: an edits file from someone else must be made safe before it's opened; the thumbnail cache never shrinks; the top bar wraps onto several rows with a long file name; two tests not yet written; and an outside review of two early parts.
+- Things carried into later stages (the edits-file-from-someone-else problem has since been fixed, before the outside review): the thumbnail cache never shrinks; the top bar wraps onto several rows with a long file name; two tests not yet written; and an outside review of two early parts.
 
 ## What the Mac recommends
 

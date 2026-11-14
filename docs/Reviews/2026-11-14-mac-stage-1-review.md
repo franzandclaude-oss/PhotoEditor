@@ -81,7 +81,7 @@ From the PC's run (results file, Task 17 → Windows). Targets that belong to la
 
 ## 7. Carried forward (agreed with the PC's list)
 
-1. R5-M3 with IH-14: before edits files from other people are opened.
+1. ~~R5-M3 with IH-14~~: fixed 14 November before the acceptance review (`68b372d`, `dbe5dc0`; handover decision 33). Mac at `dbe5dc0`: 496 passed.
 2. The thumbnail cache is never trimmed (about 20 KB per save).
 3. The top bar wraps onto two or three rows with a long file name or a notice, which moves *Export…* (seen on the PC).
 4. Tests not written: `quick_preview_reads_little` (needs a counting reader), and the Windows half of `scan_swapped_in_before_rename_is_refused`.

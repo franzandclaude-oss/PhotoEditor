@@ -49,3 +49,11 @@ One thing to know: after you answer "Keep edits" or "Start again", Discard can u
 - **Decided by Ste:** IH-10, the app keeps setting old edits in its own folder aside (kept, never deleted), and its message now says so. IH-13, the rare crafted-profile case is written down as a known limit.
 
 Every small item is now fixed or decided, as promised before stage 1 sign-off.
+
+## The tampered-edits-file problem, fixed (14 November)
+
+Before the outside stage 1 review, at your request, Billy fixed R5-M3 and IH-14. An edits file made up to be harmful could make the app use a great deal of memory before turning it away. In the reviewer's own test that was 43 MB at once, and in Billy's tests up to 101 MB.
+
+The app now checks the file's table of contents with strict limits before anything else reads it. While it reads the edits themselves, it stops any list the moment it passes its limit. The reviewer's test now shows at most 64 KB used before the file is turned away.
+
+Billy also saved a real edits file in the old format, made by the old version of the app, and checks that today's app still opens it correctly.

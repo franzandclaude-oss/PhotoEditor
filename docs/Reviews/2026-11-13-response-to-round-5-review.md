@@ -131,7 +131,48 @@ Item 4 above, as found at the stage review (`docs/Reviews/2026-11-14-mac-stage-1
 | IH-10 | **Decided by Ste, done** (`2306d00`): the behaviour stays, and the notice now says the other edits "aren't used, and will be set aside (kept, not deleted) when this photo is next saved". Test `other_edits_in_the_app_folder_are_set_aside_as_the_notice_says` (failed first on the old wording) also covers opening with other edits ignored and then saving |
 | IH-11 | **Fixed** (`2e1066c`). `SourceStamp::is_same_file`: an unreported modified time or file id never counts as the same; used by every "same file?" check (`load_scan`, `hash_source`). Test `a_detail_the_system_does_not_report_never_counts_as_the_same` |
 | IH-12 | **Fixed** (`2e1066c`). `load_scan` checks the stamp before refusing an undersized grant. Test `a_scan_rewritten_larger_says_it_changed_not_that_memory_ran_out`, which failed first (`TooLarge`) |
+| IH-14 | **Fixed** (`dbe5dc0`), with R5-M3 below |
 | IH-13 | **Decided by Ste: a known limit**, recorded on `IccProfile::hash` (`2306d00`). It needs a crafted profile the user loads; the worst outcome is wrong colours on screen, and no file is changed |
 | IH-15 | **Fixed** (`378207b`): `table_path_keeps_flat_areas` now allows one step (measured exact on the Mac, was 48); `quick_preview_is_small_rgba` requires a grey preview's channels to be equal. Decision 16's path was replaced by decision 24, which has tests. **Decided:** the near-black measurement stays an ignored test, run by hand at each stage review on each machine, since CI is now run only by hand; at this review it was run on the Mac and matched the Task 5 table exactly |
 
 Every item of point 4 is now fixed or decided. All four gates pass on the Mac at `2306d00` (485 passed, 0 failed, 2 ignored), and the golden renders and all 21 samples pass in release.
+
+### R5-M3 and IH-14, fixed before the acceptance review (14 November)
+
+Ste asked for these before the independent stage 1 review, since the verification called them acceptance work.
+
+**R5-M3** (`68b372d`): `container::check` (`crates/pe-sidecar/src/container.rs`) runs before the zip reader on every read: through `parse` (so the main file, the backup, and save's preflight through `load_main_only`) and in `load_preview`.
+
+- It reads the end record from a bounded tail and follows a ZIP64 locator when there is one; the writer uses ZIP64 past 65,535 entries, so `MAX_ZIP_ENTRIES` stays at 100,000.
+- It checks every number before using it to seek or to size a buffer.
+- It requires:
+  - at most 100,000 entries;
+  - a central directory of at most `MAX_CENTRAL_DIRECTORY_BYTES`;
+  - one disk;
+  - classic fields either saturated or equal to the ZIP64 ones;
+  - the directory to end exactly where the end records begin, and the end record to end at the end of the file;
+  - exactly the declared number of records, walked within the directory's bytes, so a small declared count cannot hide more;
+  - names of at most 512 bytes, none twice.
+- `has_duplicate_names()` is also checked after the reader is built.
+
+**The metadata budget, the number left "to be agreed": 16 MiB**, the same as the other limits. 100,000 entries named like `heals/<32 hex digits>.png` take under 10 MiB.
+
+The review's test is in `crates/pe-sidecar/tests/review_round5.rs`, unchanged. It failed first at 43,200,144 bytes, as reported. The largest allocation before refusal is now **65,557 bytes**: the tail that is searched for the end record.
+
+New tests:
+
+- a saved container passes;
+- each of these is refused: forged counts, sizes and offsets; a duplicated name (also through `load_main_only` and `load_preview`); an overlong name; an over-budget directory; trailing bytes;
+- a 70,000-entry ZIP64 container within the limits passes.
+
+With the check switched off, the five refusal tests fail.
+
+**IH-14** (`dbe5dc0`):
+
+- `versions` and `profiles` are read through a bounded list reader that stops at 1,000; `supersedes` stops at the new `MAX_SUPERSEDES` (1,000), which `validate` also checks. Format 1 is read through the same fields.
+- A profile stored twice in the table is refused.
+- *Start again* lets the oldest replaced lineage go when the list is full, so it can never make edits that can't be saved.
+- `tests/list_limits.rs` (its own binary, since it watches every allocation) failed first for all three lists: one allocation of 67 MB, 101 MB and 46 MB from 7.5 to 8.4 MB files. The largest allocation is now the JSON buffer itself (8, 8 and 16 MiB).
+- The fixed format 1 file asked for, `tests/data/format1_custom_profile.pedit`, was written by the code at `6342870`, the commit before format 2, with a custom profile in two of its three versions. It loads with every field as written and saves as format 2 with one table entry.
+
+All four gates pass on the Mac at `dbe5dc0`: **496 passed, 0 failed, 2 ignored**. The golden renders and all 21 samples pass in release.
