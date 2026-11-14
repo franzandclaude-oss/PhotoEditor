@@ -118,3 +118,20 @@ These are planned for the same stage, and each will be fixed or will get a recor
 3. **Before user testing with edits files from elsewhere:** R5-M3 with IH-14.
 4. **Before stage 1 sign-off:** IH-7 to IH-13 and IH-15, fixed or decided. IH-9 comes before the window's close path.
 5. **For a higher foundation score, as the review sets out:** re-run the real-scan checks with the sample set.
+
+## Status at the stage 1 review (14 November)
+
+Item 4 above, as found at the stage review (`docs/Reviews/2026-11-14-mac-stage-1-review.md`, section 2) and then done:
+
+| Item | Status |
+|---|---|
+| IH-7 | **Fixed** (`221bc96`). Discard is refused with `Refusal::Frozen` while a reload carrying the held changes is loading. Test `discard_while_a_try_again_carries_the_held_changes_is_refused`, which failed first (Discard accepted) |
+| IH-8 | **Fixed** (`fca72d3`). The test waits on `Worker::results_waiting` instead of sleeping 300 ms. Shown still to pin decision 18: with the old autosave rule put back, it times out |
+| IH-9 | **Fixed** earlier (`380558b`) |
+| IH-10 | **For Ste to decide**: leave other edits files in the app's folder in place, or change the notice's sentence |
+| IH-11 | **Fixed** (`2e1066c`). `SourceStamp::is_same_file`: an unreported modified time or file id never counts as the same; used by every "same file?" check (`load_scan`, `hash_source`). Test `a_detail_the_system_does_not_report_never_counts_as_the_same` |
+| IH-12 | **Fixed** (`2e1066c`). `load_scan` checks the stamp before refusing an undersized grant. Test `a_scan_rewritten_larger_says_it_changed_not_that_memory_ran_out`, which failed first (`TooLarge`) |
+| IH-13 | **For Ste to decide**: record as a known limit, or key the caches by the SHA-256 |
+| IH-15 | **Fixed** (`378207b`): `table_path_keeps_flat_areas` now allows one step (measured exact on the Mac, was 48); `quick_preview_is_small_rgba` requires a grey preview's channels to be equal. Decision 16's path was replaced by decision 24, which has tests. **Decided:** the near-black measurement stays an ignored test, run by hand at each stage review on each machine, since CI is now run only by hand; at this review it was run on the Mac and matched the Task 5 table exactly |
+
+All four gates pass on the Mac at `221bc96` (484 passed, 0 failed, 2 ignored), and the golden renders and all 21 samples pass in release.

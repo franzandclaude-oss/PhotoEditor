@@ -41,3 +41,9 @@ One thing to know: after you answer "Keep edits" or "Start again", Discard can u
 2. Then build the viewer: the first part where you actually see your scan.
 3. Before anyone tests with edits files from elsewhere: R5-M3 and IH-14.
 4. Before stage 1 is signed off: the small items.
+
+## Where the small items stand (14 November, at the stage 1 review)
+
+- **Fixed, each with a test:** the mix-up when you discard changes while an older copy is reloading (IH-7); a test that depended on a fixed wait (IH-8); the "same file?" check that was too trusting when the computer doesn't report a file's date (IH-11); the "not enough memory" message that now says "this file changed" (IH-12); and two test tolerances that were looser than they should be (IH-15). IH-9 was fixed earlier.
+- **Decided:** a precision measurement that can't run in the automatic checks is run by hand at every stage review on both computers. It was run on the Mac today and matched the earlier figures exactly.
+- **Waiting for Ste:** two decisions, IH-10 (what happens to other edits files in the app's own folder) and IH-13 (record a rare limit, or remove it).
