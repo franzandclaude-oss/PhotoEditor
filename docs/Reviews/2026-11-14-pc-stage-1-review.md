@@ -14,6 +14,8 @@ The Windows PC's review of stage 1 against the design's "done when" (design sect
 
 > **R6-B1 at the commit step, checked on the PC (14 November, at `ca8608d`; code as of `a2a770f`, decision 35):** fmt, clippy and licences pass; this is the first build of the Windows half of `install.rs` (`MoveFileExW` without replace). `cargo test --workspace`: **515 passed, 0 failed, 3 ignored**, as expected. `review_round6_signoff --locked`: passes; the commit after the original arrived returns `DestinationChanged` and the original is kept. `review_round6`: 3 pass; `install` unit tests: 4 pass. In release: golden largest difference **0**; **21 of 21** samples pass. The optional FAT/exFAT stick run was not made: no stick on the PC.
 
+> **R6-B1 cleanup, checked on the PC (14 November, at `170d2ad`; code as of `2af846f`, decision 36):** fmt, clippy and licences pass; `cargo test --workspace`: **516 passed, 0 failed, 4 ignored**, as expected. `review_round6_signoff --locked`: passes (`DestinationChanged`, the original kept); `review_round6`: 3 pass. In release: golden largest difference **0**; **21 of 21** samples pass.
+
 ## 1. The design's four conditions
 
 | Condition (design section 15) | Seen on the PC | From the Mac's record |

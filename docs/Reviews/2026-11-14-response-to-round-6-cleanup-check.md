@@ -92,7 +92,8 @@ The image used the system's own exFAT driver but was not a physical stick.
 | Mac, the four gates | `2af846f` | fmt, clippy, licences pass; `cargo test --workspace` **518 passed, 0 failed, 5 ignored** (2 measurements, 3 by-hand disk tests) |
 | Mac, release | `d46b173` | golden largest difference 0; 21 of 21 samples pass |
 | Mac, `review_round6_signoff --locked` | `d46b173` | passes |
-| Windows | | to run (Next); expected **516 passed, 4 ignored** |
+| Windows (the PC) | `170d2ad` | fmt, clippy, licences pass; `cargo test --workspace` **516 passed, 0 failed, 4 ignored**, as expected. `review_round6_signoff --locked`: passes (`DestinationChanged`, the original kept); `review_round6` (pe-app, pe-engine): 3 pass |
+| Windows, release | `170d2ad` | golden largest difference 0; 21 of 21 samples pass, byte for byte unchanged |
 
 ## Next
 

@@ -20,6 +20,6 @@ The reviewer found that the tidy-up after an export could, at exactly the wrong 
 
 ## What happens next
 
-1. **On the PC:** Billy runs all the checks (516 tests expected).
+1. **On the PC:** Billy runs all the checks (516 tests expected). **Done (14 November): all 516 pass, with the reviewer's tests, the golden pictures and all 21 scans.**
 2. **The reviewer** gets a zip for a short check of this change.
 3. **You** decide on stage 1.
