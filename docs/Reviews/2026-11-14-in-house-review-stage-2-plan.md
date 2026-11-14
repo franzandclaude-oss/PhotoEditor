@@ -22,7 +22,7 @@ Billy spot-checked the gravest claims in the code before accepting them: the for
 | B3 | Must fix | The photo strip takes the arrow keys whenever nothing has focus, so **nudging a curve point would open the next photo** | The editor takes focus on click; `+`/`−` for next/previous point, as Photoshop; a test that arrows in the editor don't change photo (Task 13) |
 | B4, R-C11 | Must fix | A slider still held after a photo switch, version switch or Undo would **edit the other photo, or redo what was undone** | Drag tokens (photo, version, drag id) checked by the session; drags ended on Undo, switch, close, and any frame with no button down (Task 11) |
 | B5 | Must fix | A late eyedropper sample carried no photo or document, so it **could edit the wrong photo** | Every sample job and reply carries photo, version and document; stale replies dropped; edit worked out against the current document (Task 12) |
-| R-C3 | Must fix | The bounded list reader lives in pe-sidecar, which pe-engine can't use, so the 64-point curve limit could only be checked **after** the list was built (the IH-14 pattern) | `bounded` moves to pe-engine; `Curve` has its own bounded reader (Task 3) |
+| R-C3 | Must fix | The bounded list reader lives in pe-sidecar, which pe-engine can't use, so the curve-point limit could only be checked **after** the list was built (the IH-14 pattern) | `bounded` moves to pe-engine; `Curve` has its own bounded reader (Task 3) |
 | A1 | Must fix | Range checks written as exact float differences fail for values the app itself makes, so **a curve saved from the editor would reopen as a corrupt file** | Checks on the 0–255 grid, rounded; a test over every spacing the editor can make (Task 3) |
 | A2 | Must fix | A colour photo turned black-and-white stayed three channels: it couldn't be written grey, the app's export window would disable Export, and **the colour speckle stage 1 fixed would come back** | Black-and-white without toning is one channel; one channel count everywhere, including the app's two callers; neutrals stay exact (Tasks 7, 8) |
 | A3, R-C10 | Must fix | The per-channel table was indexed by linear value: **errors near a Levels black point were about an 8-bit step at gamma 2, and 0.3 at gamma 9.99**, and the test grid never sampled there | The table is indexed by perceptual value; an honest tolerance; dense test points where it is hardest (Task 7) |
@@ -57,7 +57,7 @@ Billy spot-checked the gravest claims in the code before accepting them: the for
 | R-C9 | Cache trim had no fence | Absolute system path only; link checks; no recursion; only the cache's own file names (Task 19) |
 | R-C12 | Which machine's identity hashes | Per-OS hashes, Windows recorded on the PC before the change (Task 8) |
 | R-C13 | "Too new" assumed, not observed | The stage 1 code run against a format 3 file, recorded (Task 3) |
-| R-C14 | 64 points changes a confirmed design call | Marked as needing Ste's explicit OK (C12) |
+| R-C14 | A curve-point limit changes a confirmed design call | Put to Ste, who agreed a limit on 14 November and asked for no more than needed: 16, a little above Photoshop's 14 (C12) |
 | R-C15 | `FilmSetup` needn't drop `Eq` | Only `EditDoc` drops it (Task 3) |
 | R-C16 | Open-time targets left out of acceptance | Added (Task 20) |
 | R-C17 | Fast display path's safety | Self-check against Little CMS on build; refuses non-zero black points and curves it can't invert (Task 9) |
@@ -65,7 +65,7 @@ Billy spot-checked the gravest claims in the code before accepting them: the for
 
 ## Needing Ste
 
-- **C12** changes a confirmed design call ("unlimited" curve points becomes up to 64). It needs Ste's explicit OK.
+- **C12** changes a confirmed design call ("unlimited" curve points). Ste agreed a limit on 14 November and asked for no more than needed; it is 16, a little above Photoshop's 14.
 - New calls from this review: **C13** (a preset name in use is refused, never replaced), **C14** (`+`/`−` between curve points), **C15** (a toned photo can't be written greyscale).
 - Changed calls: **C4** (new black-and-white values, on standard primaries), **C7** (wording), **C9** (Alt-drag added).
 

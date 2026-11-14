@@ -26,7 +26,7 @@ Three reviewers each read the plan with fresh eyes, one for the colour maths, on
 
 ## What I need from you
 
-1. **Curve points.** The design says "unlimited" curve points. The plan limits them to 64 per curve (Photoshop allows 14), so a damaged file can't hold millions. This changes something you confirmed, so it needs your OK.
+1. **Curve points.** The design says "unlimited" curve points. You agreed a limit, and asked for no more than needed: it is 16 per curve, a little above Photoshop's 14, so a damaged file can't hold millions. *(Settled 14 November.)*
 2. **Three new small choices** (all in the plan's list, all changeable):
    - a saved-settings name that's already used is refused rather than replaced;
    - `+` and `−` jump between curve points, as in Photoshop;

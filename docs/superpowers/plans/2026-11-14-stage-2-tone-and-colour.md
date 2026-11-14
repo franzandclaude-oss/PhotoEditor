@@ -42,7 +42,7 @@ The last two stay as they are in this stage and are listed in the handover. Noth
 
 New for stage 2:
 
-- **Tone values are always valid** *(A1, R-C5)*. One function, `Tone::make_valid` (Task 3), makes any tone valid. It replaces non-finite values with the default, clamps to range, orders Levels' input black below white, spaces curve points, and keeps at most 64 points. The panels, eyedroppers, applied presets and `PhotoState::edit` (before it commits) all pass through it. `Tone::validate` checks the same rules on read, comparing on the 0–255 grid (rounded), never with exact float differences. A failing edits file is corrupt; a failing preset is unusable.
+- **Tone values are always valid** *(A1, R-C5)*. One function, `Tone::make_valid` (Task 3), makes any tone valid. It replaces non-finite values with the default, clamps to range, orders Levels' input black below white, spaces curve points, and keeps at most 16 points. The panels, eyedroppers, applied presets and `PhotoState::edit` (before it commits) all pass through it. `Tone::validate` checks the same rules on read, comparing on the 0–255 grid (rounded), never with exact float differences. A failing edits file is corrupt; a failing preset is unusable.
 - **Identity is free.** A document whose tone is identity (Task 7) exports and previews byte for byte as stage 1 did. Display tiles are byte for byte the same as stage 1 **until** the fast display path (Task 9), if it is built. Then they are re-baselined once, in their own reviewed commit, against Little CMS within half an 8-bit step *(A4)*. Exports and previews never use the fast path.
 - **The stage 1 golden files are never rewritten** *(R-C1)*. `golden.rs` writes only the files named in `PE_REGEN_GOLDEN`, and refuses to overwrite an existing file unless it is named. Every task that touches rendering ends with `git diff --exit-code crates/pe-engine/tests/golden/` on the three stage 1 files.
 - **One pipeline.** The screen, export, the stored preview, the histogram and samples all use the same `ToneStage`.
@@ -269,7 +269,7 @@ pub struct Tone {
 }
 #[serde(default)] pub struct Curves { pub on: bool, pub master: Curve, pub red: Curve, pub green: Curve, pub blue: Curve }
 pub struct Curve { pub points: Vec<[f32; 2]> }   // perceptual; default [[0,0],[1,1]]; Deserialize through `bounded`
-pub const MAX_CURVE_POINTS: usize = 64;
+pub const MAX_CURVE_POINTS: usize = 16;   // call C12
 #[serde(default)] pub struct Saturation { pub on: bool, pub saturation: f32, pub vibrance: f32 }  // -100..=100, 0
 #[serde(default)] pub struct BwMix { pub on: bool, pub red: f32, pub green: f32, pub blue: f32 }  // on: false; -200..=300 each; default 21, 72, 7 (call C4)
 #[serde(default)] pub struct Toning { pub on: bool, pub highlights: Tint, pub shadows: Tint, pub split: bool, pub balance: f32 }  // on: false; balance -100..=100
@@ -279,7 +279,7 @@ impl Tone {
     /// The nearest valid tone (A1, R-C5): non-finite → default; clamp; Levels
     /// in_black at least 2/255 below in_white; curve points sorted, at least
     /// 1/255 apart (a point too close to its neighbour is dropped, never the
-    /// end points), at most 64.
+    /// end points), at most 16.
     pub fn make_valid(&mut self);
 }
 impl Curve { pub fn identity() -> Self; pub fn is_identity(&self) -> bool; }
@@ -375,7 +375,7 @@ impl Curve {
     - `identity_curve_is_identity`; `the_spline_passes_through_every_point`; `flat_beyond_the_end_points`;
     - `s_curve_is_symmetric_and_monotone` (points (0,0), (0.25,0.15), (0.75,0.85), (1,1));
     - `close_steep_points_overshoot_then_clamp` (points (0,0), (0.2,0), (0.25,0.5), (1,1): the unclamped spline leaves 0..1, the result stays in it; A14);
-    - `sixty_four_points_evaluate`.
+    - `sixteen_points_evaluate`.
 - [ ] **Step 2:** Run `cargo test -p pe-engine tone::` → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat(engine): colour balance, Levels and curves maths`.
 
 ---
@@ -763,13 +763,13 @@ impl CurveEditor {
   - points as small squares, the selected one filled;
   - the input/output fields for the selected point;
   - the channel picker (Master only on grey), eyedropper buttons, channel reset and whole-tool reset, and a presets menu (Task 18).
-- **Drags.** A drag is a `StartDrag`/`EditDrag`/`EndDrag` drag (Task 11), so it is one undo step. Every edit goes through `make_valid`. At most 64 points (call C12): a press that would add the 65th does nothing.
+- **Drags.** A drag is a `StartDrag`/`EditDrag`/`EndDrag` drag (Task 11), so it is one undo step. Every edit goes through `make_valid`. At most 16 points (call C12): a press that would add the 17th does nothing.
 - **Keyboard** *(B3)*. A click in the editor calls `request_focus()`, and the editor keeps focus while a point is selected. The strip's arrow-key stepping already does nothing while a widget has focus (app.rs). `Tab` is left to egui's focus movement.
 
 - [ ] **Step 1:** Write tests:
   - Points: `click_on_empty_space_adds_a_point_on_the_curve`; `click_on_a_point_selects_it`; `a_point_cannot_pass_its_neighbours`; `dragging_off_the_box_removes_it`; `end_points_cannot_be_removed`.
   - Keys and fields: `arrow_keys_nudge` (results always validate); `delete_removes_the_selected_point`; `plus_and_minus_move_the_selection`; `numbers_move_the_point`.
-  - Limits and outside changes: `the_sixty_fifth_point_is_not_added`; `selection_is_forgotten_when_the_curve_changes_outside`.
+  - Limits and outside changes: `the_seventeenth_point_is_not_added`; `selection_is_forgotten_when_the_curve_changes_outside`.
   - `a_drag_is_one_edit_stream_then_end`.
   - `arrow_in_curve_editor_does_not_change_photo` (B3), including Shift+arrow.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS; hand check on the Mac. Commit: `feat(app): the curve editor`.
@@ -787,7 +787,7 @@ Samples here go through Task 12's job, with the photo, version and document chec
 - **Live marker.** While the pointer is over the image and the Curves panel is open, the worker samples the pixel under it. At most one sample is waiting; a newer position replaces it. The editor draws a vertical line at the sample's Curves input for the picked channel, and a dot where the curve sends it.
 - **On-image adjustment** (`ImageTool::CurvePoint`, a button in the panel):
   - Pressing on the image samples the Curves input there.
-  - It adds a point at that input on the picked channel's curve, or takes the point already within 2/255 of it. If adding it would make 65 points, it takes the nearest point instead.
+  - It adds a point at that input on the picked channel's curve, or takes the point already within 2/255 of it. If adding it would make 17 points, it takes the nearest point instead.
   - Dragging up and down moves the point's output, one image-height drag being the full range. The drag is one undo step.
 - **Eyedroppers:**
   - **Black** and **White** move each of R, G and B's curve end points so the sample's value maps to 0 or 1. The sample is clamped to 0..=1 and kept at least 1/255 from the other end.
@@ -796,7 +796,7 @@ Samples here go through Task 12's job, with the photo, version and document chec
 
 - [ ] **Step 1:** Write tests:
   - On the image: `on_image_press_adds_a_point_at_the_sampled_input`; `pressing_near_an_existing_point_takes_it`; `vertical_drag_moves_the_output`.
-  - Eyedroppers: `curve_black_and_white_eyedroppers_move_the_end_points`; `curve_grey_eyedropper_neutralises_the_sample` (traced output R = G = B within 1e-3); `curve_eyedroppers_never_double_a_point_or_pass_64`.
+  - Eyedroppers: `curve_black_and_white_eyedroppers_move_the_end_points`; `curve_grey_eyedropper_neutralises_the_sample` (traced output R = G = B within 1e-3); `curve_eyedroppers_never_double_a_point_or_pass_16`.
   - `marker_follows_the_latest_sample_only`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS; hand check. Commit: `feat(app): curves on the image, live marker and eyedroppers`.
 
@@ -993,7 +993,7 @@ Choices the design leaves open, made here so building can start. Each can be cha
 | C9 | Clipping overlay: clipped highlights red, clipped shadows blue (Lightroom's colours), switched on from the histogram's corners, and shown while Alt-dragging a Levels handle (Photoshop's way). Judged on the working colours, not the export profile. | Tasks 10, 11, 12 |
 | C10 | The histogram shows the final image on the same scale as Levels (the perceptual encoding), from the picture size that fits the window. | Task 10 |
 | C11 | "Save and load curve presets" are saved settings holding only Curves, in the same Presets folder. Choosing a preset from the Curves menu applies only its curves. | Task 18 |
-| C12 | **A change to a confirmed design call (17, no. 10, "unlimited points"); needs Ste's explicit OK** *(R-C14)*: up to 64 points per curve (Photoshop allows 14), so a damaged file can't hold millions. | Task 3 |
+| C12 | **A change to a confirmed design call (17, no. 10, "unlimited points"), agreed by Ste on 14 November** *(R-C14)*: up to 16 points per curve, a little above Photoshop's 14, so nothing done there is refused here, and a damaged file can't hold millions. | Task 3 |
 | C13 | Saving a preset under a name already in use is refused; nothing is ever replaced, and the app never deletes presets. | Task 18 |
 | C14 | `+` and `−` step between curve points, as in Photoshop; `Tab` keeps its usual meaning. | Task 13 |
 | C15 | A toned photo can't be written in a greyscale profile (the toning would be lost); the app says so. | Task 8 |

@@ -43,7 +43,7 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 9. **Clipping warning:** clipped highlights in red, clipped shadows in blue, as Lightroom does. Alt-dragging a Levels slider shows it too, as in Photoshop.
 10. **The histogram** uses the same scale as Levels, so the sliders line up with it.
 11. **Curve presets** are saved settings that hold just a curve, in the same Presets folder (in your Documents).
-12. **"Unlimited" curve points** means up to 64 per curve. Photoshop allows 14. The limit stops a damaged file from holding millions. **This changes something you confirmed in the design, so it needs your OK.**
+12. **"Unlimited" curve points** means up to 16 per curve: a little above Photoshop's 14, so nothing you'd do there is refused, and the limit stops a damaged file from holding millions. This changes something you confirmed in the design; **you agreed it on 14 November.**
 13. **Saved settings:** a name that's already used is refused, never replaced, and the app never deletes saved settings.
 14. **Curve points:** `+` and `−` jump between them, as in Photoshop.
 15. **A toned photo** can't be saved as a greyscale file, because the toning would be lost. The app says so.
