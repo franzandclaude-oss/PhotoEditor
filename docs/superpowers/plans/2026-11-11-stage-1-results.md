@@ -475,6 +475,8 @@ The 120 export (target 30 s) was already inside target before the speed-up: 10.5
 
 Smoothness is judged by the numbers here (60 frames a second with no gap over 29 ms, export or not); Ste has not judged it by eye.
 
+**Note (14 November, round 6, R6-M2):** the longest-gap figures above came from a readout that showed every gap shorter than one second but could not show a stall of one second or more. They stand for gaps under a second; they do not show that no longer stall happened. The readout is fixed (`977ac83`); the two drag checks are to be read again on the laptop (handover step 9).
+
 **One question for the Mac:** "tiles skipped" stayed at **0** through every switching run, while the plan expects it to be large during the key-hold. Tiles drawn rose normally (104 to 116 over a run). Memory and timings are fine, so it looks like the one-load-at-a-time design means no tiles are ever requested for a photo that is about to be left, rather than a fault; worth confirming and, if so, changing the plan's expectation.
 
 **Answered on the Mac (14 November), from the code:** 0 is what this design gives. It is not a fault. `tiles_skipped` counts one thing only: a tile already handed to the tile pool that finds, when it starts, that its photo has gone or its generation is old (`render_tile` in `pe-app/src/worker.rs`). Stale work is mostly stopped earlier, and those cases are not counted:

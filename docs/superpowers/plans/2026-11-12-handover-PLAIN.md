@@ -71,6 +71,8 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 
 12. **The tampered-edits-file problem, fixed (14 November).** Before the outside review, at your request, Billy fixed the last open problem from round 5: an edits file made up to be harmful could make the app use a lot of memory before turning it away. Now it's turned away using at most 64 KB. Because the code changed, Billy runs the checks on the PC once more (494 tests expected).
 
+13. **The outside review, round 6 (14 November): "not yet", three problems, all fixed.** The reviewer found that an export could write over your original if it had been renamed while open (now it can't), that a screen colour profile of the wrong kind could stop photos drawing (now the app uses standard sRGB instead), and that the `--debug` freeze readout missed stalls of a second or more (fixed). Every check passes on the Mac. Next, on the PC, Billy runs the checks (505 tests expected) and does the dragging check again with the fixed readout; you're welcome to be at the screen for that. Then the reviewer takes a short final look, and you decide on stage 1.
+
 ## Where things stand
 
 The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. Task 17's checks are done on both computers (item 10). What's left of stage 1 is the stage's sign-off.
