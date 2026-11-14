@@ -206,6 +206,27 @@ The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-mo
 
 One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
+## Task 14: editing controls, checks by hand on Windows
+
+### In plain English
+
+On the Windows laptop every editing control worked: turning saves itself and is still there after reopening, the shortcuts and undo work, versions can be made, switched, renamed and deleted, a folder's film setting carries over to its other new scans, colour profiles can be chosen (also from a file), and a damaged edits file brings up the right notice with *Start again*. Two small bugs and one change were found along the way and are noted for the Mac.
+
+### Windows
+
+Same laptop as Task 13b, Windows 11 Home, 2026-11-14, commit `d14530c`. Steps 1 to 3 checked by Ste at the screen; steps 4 to 6 driven by Billy through the app's own controls (Open dialog, clicks, typed paths) with full-screen captures.
+
+| Step (handover PLAIN, item 7) | Result |
+|---|---|
+| 1. *Turn right* on `Few.tif`: turns, refits, `Few.tif.pedit` appears; reopened, still turned | Pass. A `.pedit.bak` also appeared after the second save, as designed |
+| 2. Ctrl+[ / Ctrl+], Ctrl+Z / Ctrl+Shift+Z; *Undo* / *Redo* greyed when empty | Pass |
+| 3. *New version…* "B&W", own turn, switching, *Rename…*, *Delete…* asks first | Pass |
+| 4. Film *Slide* + *Souped* on `Few.tif`; a new scan from the same folder starts the same | **Pass when opened through the Open dialog** (`Edited.tif` started as Slide, souped; opening it wrote no edits file). First attempt failed: the folder memory is keyed by the path's exact spelling, and `Few.tif` had been launched with a forward-slash path (bug noted under Open items in the handover) |
+| 5. `35mm-bw/OK.tif`: choosing *Greyscale, gamma 2.2* removes the no-profile notice, *Undo* brings it back; *From file…* on `Few.tif` with `sRGB Color Space Profile.icm` lists it as "sRGB IEC61966-2.1" | Pass; the choice was still selected on reopening |
+| 6. `Few.tif.pedit` replaced with text, no backup: notice "The edits file is damaged and there is no backup." with *Start again* and no *Close*; *Start again* clears it | Pass. Fresh edits saved; the damaged file kept as `Few.tif.pedit.replaced`, not deleted |
+
+Found along the way (all in the handover's Open items, for the Mac): Fit should leave a 5% margin (asked for by Ste); folder memory depends on the path's spelling; the automatic fit after switching from `OK.tif` to a turned `Few.tif` comes out at 29%, against the top of the viewer (*Fit* corrects it to 67%). Also seen twice: the fitted photo is a few physical pixels taller than the viewer (at 67% after a turn, and at 43% under the damaged-file banner), so its bottom edge is cut; the margin change covers it.
+
 ## Task 13c: screen colour profile and notices, checks on Windows
 
 ### In plain English
