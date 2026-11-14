@@ -68,4 +68,4 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 
 ## Where things stand
 
-The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. What's left of stage 1 is Task 17's checks on the PC (item 10), the export check (item 9), and then the stage's sign-off.
+The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. What's left of stage 1 is Task 17's checks on the PC (item 10), and then the stage's sign-off.
