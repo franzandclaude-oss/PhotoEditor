@@ -1,12 +1,15 @@
 //! Writing JPEGs, and the details written into them. Each file is read
 //! back with a different library from the one that wrote it.
 //!
-//! The TIFF writer of this task is not built yet (it is not part of the
-//! first milestone); its tests join this file when it is.
+//! TIFFs are read back with this crate's own reader (Tasks 3 and 4).
 
 #![allow(clippy::unwrap_used)]
 
-use pe_io::{ExportMeta, IoError, JpegWriteOpts, build_xmp, write_jpeg};
+use pe_io::{
+    Channels, ExportMeta, IoError, JpegWriteOpts, SampleDepth, Samples, TiffSource, TiffWriteOpts,
+    TiffWriter, build_xmp, write_jpeg,
+};
+use std::io::BufReader;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
@@ -280,4 +283,150 @@ fn awkward_details_do_not_break_the_file() {
         ..ExportMeta::default()
     };
     assert!(nothing.is_empty());
+}
+
+// ------------------------------------------------------------------ TIFF
+
+fn tiff_opts(channels: Channels, depth: SampleDepth, lzw: bool) -> TiffWriteOpts {
+    TiffWriteOpts {
+        width: W,
+        height: H,
+        channels,
+        depth,
+        lzw,
+        icc: Some(fake_icc()),
+        ppi: Some(360.0),
+        meta: None,
+    }
+}
+
+/// A pattern that uses every bit of the samples.
+fn samples16(channels: usize) -> Vec<u16> {
+    (0..W * H)
+        .flat_map(|i| (0..channels).map(move |c| (i * 7919 + c as u32 * 104_729) as u16))
+        .collect()
+}
+
+/// Writes `rows` in bands of `band` rows, and reads the file back.
+fn write_and_read(
+    opts: TiffWriteOpts,
+    all: Samples,
+    band: u32,
+) -> TiffSource<BufReader<std::fs::File>> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.tif");
+    let per_row = all.len() / H as usize;
+    let mut writer = TiffWriter::create(std::fs::File::create(&path).unwrap(), opts).unwrap();
+    let mut y = 0usize;
+    while y < H as usize {
+        let n = (band as usize).min(H as usize - y);
+        let rows = match &all {
+            Samples::U8(v) => Samples::U8(v[y * per_row..(y + n) * per_row].to_vec()),
+            Samples::U16(v) => Samples::U16(v[y * per_row..(y + n) * per_row].to_vec()),
+        };
+        writer.write_rows(&rows).unwrap();
+        y += n;
+    }
+    writer.finish().unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    // Kept alive by the reader's open file handle on every system but
+    // Windows, where deleting an open file fails: leak the folder there.
+    std::mem::forget(dir);
+    TiffSource::open(BufReader::new(file)).unwrap()
+}
+
+#[test]
+fn tiff16_rgb_roundtrip() {
+    for lzw in [false, true] {
+        let source = samples16(3);
+        let mut tiff = write_and_read(
+            tiff_opts(Channels::Rgb, SampleDepth::U16, lzw),
+            Samples::U16(source.clone()),
+            37,
+        );
+        let page = tiff.image_page().clone();
+        assert_eq!((page.width, page.height), (W, H), "lzw {lzw}");
+        assert_eq!(tiff.meta().icc.as_deref(), Some(&fake_icc()[..]));
+        assert_eq!(tiff.meta().dpi, Some(360.0));
+        assert_eq!(tiff.meta().software.as_deref(), Some("PhotoEditor"));
+        assert_eq!(
+            tiff.read_rows(page.index, 0, H).unwrap(),
+            Samples::U16(source),
+            "lzw {lzw}"
+        );
+    }
+}
+
+#[test]
+fn tiff8_gray_roundtrip() {
+    for lzw in [false, true] {
+        let source: Vec<u8> = (0..W * H).map(|i| (i * 31 % 251) as u8).collect();
+        let mut tiff = write_and_read(
+            tiff_opts(Channels::Gray, SampleDepth::U8, lzw),
+            Samples::U8(source.clone()),
+            64,
+        );
+        let page = tiff.image_page().clone();
+        assert_eq!(page.channels, Channels::Gray);
+        assert_eq!(
+            tiff.read_rows(page.index, 0, H).unwrap(),
+            Samples::U8(source),
+            "lzw {lzw}"
+        );
+    }
+}
+
+#[test]
+fn tiff_meta_written_and_omitted() {
+    let meta = ExportMeta {
+        film_stock: Some("Kodak Gold 200".into()),
+        camera: Some("Minolta X-700".into()),
+        location: None,
+        copyright: Some("© Ste 2026".into()),
+    };
+    let with = write_and_read(
+        TiffWriteOpts {
+            meta: Some(meta),
+            ..tiff_opts(Channels::Rgb, SampleDepth::U8, true)
+        },
+        Samples::U8(vec![128; (W * H * 3) as usize]),
+        64,
+    );
+    let xmp = with.meta().xmp.clone().unwrap();
+    assert!(xmp.contains("Kodak Gold 200"), "{xmp}");
+    assert!(xmp.contains("© Ste 2026"), "{xmp}");
+
+    let without = write_and_read(
+        tiff_opts(Channels::Rgb, SampleDepth::U8, true),
+        Samples::U8(vec![128; (W * H * 3) as usize]),
+        64,
+    );
+    assert!(without.meta().xmp.is_none());
+}
+
+#[test]
+fn tiff_writer_refuses_wrong_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("x.tif")).unwrap();
+    let mut writer =
+        TiffWriter::create(file, tiff_opts(Channels::Rgb, SampleDepth::U16, false)).unwrap();
+    // 8-bit samples for a 16-bit file, and a part row.
+    assert!(
+        writer
+            .write_rows(&Samples::U8(vec![0; (W * 3) as usize]))
+            .is_err()
+    );
+    assert!(writer.write_rows(&Samples::U16(vec![0; 5])).is_err());
+    // Finishing before every row is written is an error, not a short file.
+    assert!(writer.finish().is_err());
+    // A side of zero is refused when the writer is made.
+    let file = std::fs::File::create(dir.path().join("y.tif")).unwrap();
+    let zero = TiffWriteOpts {
+        width: 0,
+        ..tiff_opts(Channels::Rgb, SampleDepth::U8, false)
+    };
+    assert!(matches!(
+        TiffWriter::create(file, zero),
+        Err(IoError::Write(_))
+    ));
 }

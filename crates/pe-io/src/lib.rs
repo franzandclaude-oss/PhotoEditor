@@ -11,6 +11,7 @@ pub mod limits;
 mod meta;
 mod silverfast;
 mod tiff_read;
+mod tiff_write;
 
 pub use error::IoError;
 pub use jpeg_write::{JpegWriteOpts, write_jpeg};
@@ -20,3 +21,4 @@ pub use tiff_read::{
     Channels, Compression, LARGE_STRIP_BYTES, PageInfo, PageRole, SampleDepth, Samples, ScanMeta,
     StripPermit, TiffSource, large_strip_in_use, try_large_strip_permit,
 };
+pub use tiff_write::{TiffWriteOpts, TiffWriter};
