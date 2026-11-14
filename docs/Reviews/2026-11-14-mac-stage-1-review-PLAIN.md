@@ -37,6 +37,8 @@ None of the six affects anything that was measured or checked. They are:
   1. When the app first saves edits beside a scan, it moves aside any old edits files for that scan kept in its own folder (nothing is deleted). But the message shown earlier said those would be left alone. Should the app leave them alone, or should the message say what really happens?
   2. A very rare, deliberately crafted colour profile could, in theory, make the app draw your own photo with the wrong colours. Write it down as a known limit, or have Billy close it off using a stronger check the app already has?
 
+**Update, later the same day:** you chose to keep the promise. Billy fixed the small items, each with a test, and you made the two decisions (the message now says old edits will be set aside; the crafted-profile case is written down as a known limit). Every check passes again on the Mac. Because the code changed, the PC should run its checks once more before sign-off.
+
 ## Things noted, not hidden
 
 - The automatic checks on GitHub now run only by hand and only on Windows, to stay within the free minutes. The last two attempts were refused by GitHub's spending limit. In their place, every check was run on both computers directly.

@@ -67,6 +67,8 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    **Your part on the Mac:** done (14 November). The same scan in the app and in Preview side by side: the colours match, and at 100% it is just as crisp.
    After this, the stage review: the two of you go through what stage 1 promised, on both computers. Merging the work into the main copy and planning stage 2 follow, with your say-so.
 
+11. **The small review items, done (14 November).** At the stage review, the Mac found that seven small items from the round 5 reviews were promised before sign-off. Billy fixed five, each with a test, and you decided the other two (the message about old edits in the app's own folder now says they'll be set aside; the crafted-profile case is written down as a known limit). Because the code changed, Billy runs the checks on the PC once more; then you sign stage 1 off.
+
 ## Where things stand
 
 The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. Task 17's checks are done on both computers (item 10). What's left of stage 1 is the stage's sign-off.

@@ -35,6 +35,8 @@ IH-9 was fixed (`380558b`). The other six are still open; each was checked in th
 
 The PC's review lists these as carried forward ("to fix where cheap, or with a written decision"), with no date. That is the difference: by our own written word, they come before sign-off, not after. None of them changes a pixel, a measurement or a hand check above.
 
+**Done, 14 November, after this review (option A, Ste's choice):** IH-7, IH-8, IH-11, IH-12 and IH-15 fixed, each with a test that failed first or was shown to catch the fault (`2e1066c` to `221bc96`). The near-black test is decided as run by hand at each stage review; it was run on the Mac and matched the Task 5 table exactly. Ste decided IH-10 (the notice now says the other edits will be set aside, `2306d00`) and IH-13 (a known limit, recorded on `IccProfile::hash`). The round 5 response has a status table. Gates on the Mac at `2306d00`: 485 passed, 0 failed, 2 ignored; golden renders and the 21 samples pass in release. These are code changes, so the PC should run the gates, golden and samples once more.
+
 ## 3. Speed and memory on the laptop (design section 13)
 
 From the PC's run (results file, Task 17 → Windows). Targets that belong to later stages are listed so none is quietly dropped.
