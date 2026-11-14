@@ -5,7 +5,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 ## What to do on the PC
 
 1. **Bring the PC up to date.** Billy downloads the latest work. You copy one small folder across from the Mac by hand: `spikes` (in the PhotoEditor folder). It holds the colour test program, which isn't stored online.
-2. **Check that everything still works.** Billy runs all the automatic tests. 407 should pass on Windows (the Mac has two extra Mac-only tests).
+2. **Check that everything still works.** Billy runs all the automatic tests. 410 should pass on Windows (the Mac has two extra Mac-only tests).
 3. **The colour check. Done on 13 November: the PC passed exactly, like the Mac.** Billy runs a small test program that shows coloured squares with known values. You take a screenshot (PrintScreen, paste into Paint, save it), and Billy checks that every square reached the screen with exactly the value put in. The Mac passed this exactly. Building the viewer depends on it.
 4. **The next independent review. Done 13 November: 7 out of 10, approved on condition.** Nothing serious. Three moderate problems: colours can shift slightly when zoomed out with some colour profiles; a scan replaced by a black-and-white one can open but not display; and a tampered edits file can use too much memory before it is turned away. Billy fixes the first two before the viewer, and the third before other people test the app with their own files.
 4b. **A second, in-house review of the same parts (13 November, on the PC).** Its findings are labelled IH-1, IH-2, … so they don't get mixed up with the independent review's. It found two serious problems the independent review didn't, both ways of losing unsaved edits after an unusual run of events (IH-1, IH-2), plus a group about pressing Discard while a save is still being written, which Billy will check before fixing. Details in `docs/Reviews/2026-11-13-in-house-review-round-5-PLAIN.md`. Billy fixes IH-1 and IH-2 before the viewer, together with the first two independent-review problems.
@@ -26,11 +26,11 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    5. Open `35mm-bw/OK.tif` (it has no colour profile, so the top bar says so). Choose *Greyscale, gamma 2.2* as the colour profile: the label goes. *Undo*: it comes back. Then on `Few.tif` (a colour scan) press *From file…* and pick `C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm`: the list now shows it by its name.
    6. Close the app. Beside the scan, delete `Few.tif.pedit.bak` (the backup, if there is one), and replace `Few.tif.pedit` with any text file renamed to that name. Open the scan: a notice says the edits file is damaged, with *Start again* and no *Close*. Press *Start again*: the notice goes.
 
-**A change you asked for (14 November):** when a photo is fitted to the window (on opening, after turning, or with *Fit* or Ctrl+0), it should leave a small margin all round so you can see every edge of the frame. The photo fills 90% of the space. Not built yet; Billy does it on the Mac.
+**Done 14 November.** **A change you asked for (14 November):** when a photo is fitted to the window (on opening, after turning, or with *Fit* or Ctrl+0), it should leave a small margin all round so you can see every edge of the frame. The photo fills 90% of the space.
 
-**A small bug found (14 November):** the app remembers a folder's film setting under the exact spelling of the folder's name, so the same folder written two ways (forward or backward slashes) is treated as two folders. It doesn't happen when you open scans with the Open button or by dragging. Billy fixes it on the Mac.
+**Fixed 14 November.** **A small bug found (14 November):** the app remembers a folder's film setting under the exact spelling of the folder's name, so the same folder written two ways (forward or backward slashes) is treated as two folders. It doesn't happen when you open scans with the Open button or by dragging. Now the app uses the computer's own spelling of the folder.
 
-**Another small bug (14 November):** switching from one photo to another can show the new one too small and stuck to the top of the window; pressing *Fit* puts it right. Billy fixes it on the Mac.
+**Fixed 14 November; to check on the PC next time** (open `OK.tif`, then a turned `Few.tif`: it should fit at once). **Another small bug (14 November):** switching from one photo to another can show the new one too small and stuck to the top of the window; pressing *Fit* puts it right. Now a fitted photo keeps fitting the space it has until you zoom or move it yourself.
 
 ## Where things stand
 
