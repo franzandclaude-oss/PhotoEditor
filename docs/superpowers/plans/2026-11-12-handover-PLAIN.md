@@ -41,7 +41,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    5. (From the last check) Open `35mm-bw/OK.tif`, then a turned `Few.tif` with the Open button: it fits at once, centred, with a margin.
 
 9. **Export (14 November).** You can now save a finished photo as a TIFF or a JPEG: the *Export…* button in the top bar, or Ctrl+E. Pick one of three ready-made settings (*TIFF 16-bit (print / archive)*, *JPEG (web / phone)*, *For cyanoneg*) or set the format, size and colour profile yourself, and save your own settings as a preset. You can fill in the film, camera, place and copyright, which go inside the file if you tick the box; the app suggests them from the file name when it can, and remembers them for the folder. The export runs in the background with a progress bar and *Cancel*; when it's done the top bar says where it went, with *Show in folder*. It never touches your original scan, and an existing file is only replaced once the new one is complete. On the Mac, Billy exported `120-colour/BAD.tif` with each preset: the sizes, colour profiles and details were right, and the JPEG looks as the scan does.
-   **Your turn, on the Windows laptop:**
+   **Done on the Windows laptop (14 November), all six pass:**
    1. Open `120-colour/BAD.tif` and press *Export…*. Export it with each of the three presets. Each time the top bar should show progress, then "Exported to …"; *Show in folder* opens the folder with the file selected.
    2. Open the two TIFFs in the app (from the `Exports` folder beside the scan): they open and look like the scan.
    3. Open the JPEG in the Photos app: the colours look right.

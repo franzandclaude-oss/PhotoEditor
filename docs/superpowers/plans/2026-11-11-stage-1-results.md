@@ -206,6 +206,28 @@ The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-mo
 
 One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
+## Task 16: export, checks on Windows
+
+### In plain English
+
+On the Windows laptop export works: each of the three ready-made settings makes the right file (size, bit depth, colour profile, print resolution), the exports look the same as the scan, the photo details go inside the file and Windows shows them, details are suggested from the file name, replacing a file asks first, and cancelling or closing during an export leaves nothing half-written.
+
+### Windows
+
+Same laptop as Task 13b, Windows 11 Home, 2026-11-14, commit `711c0b4`. All steps driven by Billy through the app (export window, clicks, typed names) with full-screen captures; files read back with a script and through Windows' own property system.
+
+| Step (handover PLAIN, item 9) | Result |
+|---|---|
+| 1. `120-colour/BAD.tif`, each preset | Pass. Progress bar with *Cancel* while running, then "Exported to …" with *Show in folder*. Files: *TIFF 16-bit* 5373 x 6793, 16-bit LZW, Adobe RGB (the scan's own), 300 ppi, 13 s; *JPEG* 1620 x 2048, sRGB, 5 s; *For cyanoneg* 2242 x 2835, 16-bit uncompressed, sRGB, 360 ppi (200 mm), 6 s |
+| *Show in folder* | Pass. Opened the folder with the file selected 2 times out of 3; the miss was the first try, with another Explorer window already open (Explorer's behaviour; the same `explorer /select` run from outside the app selects the file) |
+| 2. The two TIFFs opened in the app | Pass. Against the original, on an 8 x 10 grid of the fitted view: TIFF 16-bit within 0.3 of 255 per cell, cyanoneg (sRGB) within 1.7 |
+| 3. The JPEG's colours | Pass. Its sRGB values, read straight from the file (as any colour-correct viewer shows them on this sRGB screen), are within 2.2 of the app's view of the original per cell |
+| 4. Details in the file | Pass. Windows' property system reads Camera "Mamiya 645", Copyright "© Ste Test 2026", Title "Film: Kodak Portra 400". A `souped-colour` scan with no details arrives with Film "Kodak 200", Camera "Minolta", Place "Whitefield - Bardedas", labelled "Suggested from the file name". Details entered once are remembered for that photo |
+| 5. Same name again; cancel a TIFF | Pass. "Replace BAD.jpg? The file there now stays as it is until the new one is complete." (*Cancel* left it unchanged). A cancelled full-size TIFF leaves "Cancelled." with *Close*, and no file and no `.part` |
+| 6. Close during an export | Pass. "An export is still running. Close and stop it?"; *Stop the export and close* closed the app within 3 s and left no file. If the question is left unanswered until the export finishes, the app closes on its own with the export complete (the close rule is re-checked continuously; nothing is lost) |
+
+Seen along the way: with a long scan name (`S3 - 2 - Kodak 200 - Minolta - Whitefield - Bardedas_25.tif`) the top bar wraps onto three rows and *Export…* moves to the third. The edits files, exports, settings and thumbnail cache made by the check were deleted afterwards.
+
 ## Task 15: thumbnail strip, checks on Windows
 
 ### In plain English
