@@ -3,10 +3,11 @@
 mod common;
 use common::*;
 use pe_app::display_profile::{MonitorId, ProfileSource};
+use pe_app::session::Action;
 use pe_app::session::Effect;
 use pe_app::worker::Job;
 use pe_color::IccProfile;
-use pe_engine::Notice;
+use pe_engine::{InputProfileChoice, Notice, ScanType};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -46,4 +47,34 @@ fn an_assumed_profile_is_a_notice_not_a_banner() {
         Some(Notice::AssumedSrgb)
     );
     assert!(view.banners.is_empty(), "{:?}", view.banners);
+}
+
+fn notice(w: &World) -> Option<Notice> {
+    w.session.view().photo.as_ref().unwrap().notice
+}
+
+#[test]
+fn the_notice_follows_the_choices_made() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
+
+    // A profile chosen by the user is not "assumed".
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::AdobeRgb;
+    })));
+    assert_eq!(notice(&w), None);
+
+    // Back to Auto, and told it is a raw negative.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::Auto;
+        doc.film.scan_type = ScanType::RawNegative;
+    })));
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotConverted));
+
+    w.act(Action::Undo);
+    assert_eq!(notice(&w), None);
+    w.act(Action::Undo);
+    assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
 }

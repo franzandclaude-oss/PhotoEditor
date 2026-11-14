@@ -10,6 +10,7 @@ use crate::display_profile::{
 };
 use crate::notices::{SOUPED_TEXT, notice_text};
 use crate::panels::banners::{Answer, answers};
+use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
 use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
@@ -20,7 +21,7 @@ use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, RichText, ViewportCommand};
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, ScanMemory, TileCache, cache_budget, scan_budget};
+use pe_engine::{EditDoc, InputProfileChoice, ScanMemory, TileCache, cache_budget, scan_budget};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -135,6 +136,64 @@ impl PhotoEditorApp {
         effects.extend(self.session.act(action, Instant::now()));
     }
 
+    /// The film setup panel, beside the photo, while a photo is open.
+    fn film_setup(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let view = {
+            let session = self.session.view();
+            let Some(photo) = &session.photo else {
+                return;
+            };
+            let doc = photo.state.doc();
+            let auto = (doc.input_profile == InputProfileChoice::Auto)
+                .then(|| photo.renderer.effective_input_profile(doc).ok())
+                .flatten()
+                .map(|(profile, _)| profile.description().to_string());
+            FilmSetupView {
+                film: doc.film.clone(),
+                profile: doc.input_profile.clone(),
+                auto,
+                gray: photo.scan.level0.channels == 1,
+                editable: !photo.frozen,
+            }
+        };
+        let mut change = None;
+        egui::Panel::left("film_setup_panel")
+            .resizable(false)
+            .default_size(230.0)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                change = film_setup_ui(ui, &view);
+            });
+        let action = match change {
+            None => return,
+            Some(FilmSetupChange::ProfileFromFile) => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Choose the scan's colour profile")
+                    .add_filter("Colour profiles", &["icc", "icm"])
+                    .pick_file();
+                match picked {
+                    Some(path) => Action::ChooseProfileFile(path),
+                    None => return,
+                }
+            }
+            Some(FilmSetupChange::ScanType(t)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.scan_type = t))
+            }
+            Some(FilmSetupChange::Film(f)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.film = f))
+            }
+            Some(FilmSetupChange::Souped(souped)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.souped = souped))
+            }
+            Some(FilmSetupChange::Profile(choice)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| {
+                    doc.input_profile = choice
+                }))
+            }
+        };
+        self.act(action, effects);
+    }
+
     fn open_dialog(&mut self, effects: &mut Vec<Effect>) {
         let picked = rfd::FileDialog::new()
             .set_title("Open a scan")
@@ -215,7 +274,7 @@ impl PhotoEditorApp {
         let screen = self.display.profile().description().to_string();
         let mut cancel = false;
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Open…").clicked() {
                     pressed.push(Command::Open);
                 }
@@ -603,6 +662,7 @@ impl eframe::App for PhotoEditorApp {
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
+        self.film_setup(ui, &mut effects);
 
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))

@@ -34,8 +34,8 @@ use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQu
 use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, TileCache,
-    resolve_input_profile,
+    EditDoc, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType,
+    TileCache, resolve_effective_input_profile, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -291,6 +291,9 @@ struct OpenPhoto {
     state: PhotoState,
     outcome: OpenOutcome,
     notice: Option<Notice>,
+    /// The choices `notice` was worked out for: the input profile and the
+    /// scan type are what decide it.
+    notice_for: (InputProfileChoice, ScanType),
     /// What the app remembers about the scan's folder.
     remembered: FolderMemory,
     rebuild: RebuildState,
@@ -361,6 +364,35 @@ fn shown_profile(renderer: &Renderer, doc: &EditDoc) -> Result<IccProfile, Strin
         .effective_input_profile(doc)
         .map(|(profile, _)| profile)
         .map_err(|err| err.to_string())
+}
+
+/// What decides the notice: the document's input profile and scan type.
+fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
+    let doc = state.doc();
+    (doc.input_profile.clone(), doc.film.scan_type)
+}
+
+impl OpenPhoto {
+    /// Works the notice out again when the choices that decide it have
+    /// changed (an edit, an undo, a version switch): a profile the user
+    /// chose is not "assumed", and a scan marked as a raw negative says so.
+    fn update_notice(&mut self) {
+        let key = notice_key(&self.state);
+        if key == self.notice_for {
+            return;
+        }
+        let resolved = resolve_effective_input_profile(
+            &self.scan.meta,
+            channels_of(&self.scan),
+            self.state.doc(),
+        );
+        // A profile that can't be used at all leaves the notice as it was;
+        // drawing reports that problem itself.
+        if let Ok((_, notice, _)) = resolved {
+            self.notice = notice;
+        }
+        self.notice_for = key;
+    }
 }
 
 /// Whether `doc`'s profile can be used with `scan` as it is: the check for a
@@ -816,6 +848,7 @@ impl Session {
         let Some(photo) = &mut self.open else {
             return;
         };
+        photo.update_notice();
         // The wait starts again only for a new edit. Anything else (a job
         // finishing, a check answered) only arms it if it is not already
         // waiting, so it cannot keep pushing a due save back.
@@ -1260,6 +1293,7 @@ impl Session {
             remembered,
             ..
         } = loaded;
+        let notice_for = notice_key(&state);
         self.open = Some(OpenPhoto {
             rebuild: RebuildState::new(state.rebuild_key()),
             rebuild_error: None,
@@ -1277,6 +1311,7 @@ impl Session {
             renderer,
             state,
             outcome,
+            notice_for,
             notice,
             remembered,
         });
