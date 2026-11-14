@@ -5,7 +5,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 ## What to do on the PC
 
 1. **Bring the PC up to date.** Billy downloads the latest work. You copy one small folder across from the Mac by hand: `spikes` (in the PhotoEditor folder). It holds the colour test program, which isn't stored online.
-2. **Check that everything still works.** Billy runs all the automatic tests. 410 should pass on Windows (the Mac has two extra Mac-only tests).
+2. **Check that everything still works.** Billy runs all the automatic tests. 424 should pass on Windows (the Mac has two extra Mac-only tests).
 3. **The colour check. Done on 13 November: the PC passed exactly, like the Mac.** Billy runs a small test program that shows coloured squares with known values. You take a screenshot (PrintScreen, paste into Paint, save it), and Billy checks that every square reached the screen with exactly the value put in. The Mac passed this exactly. Building the viewer depends on it.
 4. **The next independent review. Done 13 November: 7 out of 10, approved on condition.** Nothing serious. Three moderate problems: colours can shift slightly when zoomed out with some colour profiles; a scan replaced by a black-and-white one can open but not display; and a tampered edits file can use too much memory before it is turned away. Billy fixes the first two before the viewer, and the third before other people test the app with their own files.
 4b. **A second, in-house review of the same parts (13 November, on the PC).** Its findings are labelled IH-1, IH-2, … so they don't get mixed up with the independent review's. It found two serious problems the independent review didn't, both ways of losing unsaved edits after an unusual run of events (IH-1, IH-2), plus a group about pressing Discard while a save is still being written, which Billy will check before fixing. Details in `docs/Reviews/2026-11-13-in-house-review-round-5-PLAIN.md`. Billy fixes IH-1 and IH-2 before the viewer, together with the first two independent-review problems.
@@ -32,6 +32,14 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 
 **Fixed 14 November; to check on the PC next time** (open `OK.tif`, then a turned `Few.tif`: it should fit at once). **Another small bug (14 November):** switching from one photo to another can show the new one too small and stuck to the top of the window; pressing *Fit* puts it right. Now a fitted photo keeps fitting the space it has until you zoom or move it yourself.
 
+8. **The thumbnail strip (14 November).** Along the bottom of the window, the scans in the same folder as the open photo, in the order you'd expect (RR_5 before RR_14), each with a small picture and its name. The open one is highlighted. Click one, or press the left and right arrow keys, to open the one before or after; your edits to the photo you leave are saved as before. The small pictures are made in the background, two at a time, so the window never freezes, and they are kept, so the next time the folder opens they appear at once. An edited photo's picture shows the edit.
+   **Your turn, on the Windows laptop:**
+   1. Open any scan in `souped-colour`. The strip fills in with every scan in that folder, in order, without the window freezing.
+   2. Press the right arrow a few times, then the left: each step opens the next or previous scan, and the strip highlights it.
+   3. Turn one of them, wait a couple of seconds, then step to another: the turned one's small picture shows it turned.
+   4. Click a small picture: that scan opens.
+   5. (From the last check) Open `35mm-bw/OK.tif`, then a turned `Few.tif` with the Open button: it fits at once, centred, with a margin.
+
 ## Where things stand
 
-The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, and the first editing controls are in. Next is the thumbnail strip (Task 15), then export (Tasks 11 and 16).
+The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, and the thumbnail strip steps through a folder. Next is export (Tasks 11 and 16).
