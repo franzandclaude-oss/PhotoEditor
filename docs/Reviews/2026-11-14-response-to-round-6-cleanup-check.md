@@ -1,5 +1,7 @@
 # Response to the R6-B1 closure check (cleanup)
 
+> **Outcome:** the independent final check (`PhotoEditor-stage-1-final-signoff-verification.md`) closed R6-B1 and recommended accepting stage 1 with conditions, 8/10. Ste accepted stage 1 on 14 November.
+
 **Date:** 14 November 2026
 **Check answered:** the independent R6-B1 closure check, `PhotoEditor-round-6-cleanup-closure-verification.md`. Snapshot `aee3470`, code as at `a2a770f`. Verdict: not yet, 7/10. R6-B1 is still open at P1, now in cleanup: check-then-delete when the `.replaced` backup is removed, and when the copy fallback removes its source.
 

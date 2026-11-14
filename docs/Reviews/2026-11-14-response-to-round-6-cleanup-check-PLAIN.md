@@ -1,5 +1,7 @@
 # Our answer to the cleanup check, in plain English
 
+> **Outcome:** the reviewer closed this last problem and recommended accepting stage 1. You accepted it on 14 November.
+
 The plain-English companion to `2026-11-14-response-to-round-6-cleanup-check.md`.
 
 ## The short answer
