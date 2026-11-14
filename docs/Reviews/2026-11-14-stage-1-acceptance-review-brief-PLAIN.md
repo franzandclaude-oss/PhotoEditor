@@ -25,4 +25,4 @@
 
 **What we want back:** a score, a list of problems (if any) with tests that show each one, and a clear answer: accept stage 1, accept with conditions, or not yet.
 
-**Current state:** all 496 tests pass on the Mac with the new fix. The PC passed all of its tests before the fix (483) and runs them once more now (494 expected). The golden pictures and all 21 sample scans pass on both computers.
+**Current state:** with the new fix, every test passes on both computers (496 on the Mac, 494 on the PC, which can't run two Mac-only tests), and the golden pictures and all 21 sample scans pass on both.

@@ -1,6 +1,6 @@
 # PhotoEditor: independent review for stage 1 acceptance, round 6 (brief)
 
-**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. The code is as at `dbe5dc0`, after R5-M3 and IH-14 were fixed; the commit given is that or a documentation-only one after it.
+**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. The code is as at `dbe5dc0`, after R5-M3 and IH-14 were fixed; the commit given is a documentation-only one after it, which adds the PC's results.
 
 **Previous rounds:** round 5 reviewed `e2d902d` (7/10, conditional go); the check of our response to it reviewed `42a7f5b` (8/10, go for the viewer). Both reports and our responses are in the zip, under `docs/Reviews/`.
 
@@ -75,7 +75,7 @@ Everything since `42a7f5b` has **not had an independent review**: about 10,000 l
 
 - `cargo test --workspace`:
   - macOS: **496 passed, 0 failed, 2 ignored**, at `dbe5dc0`, 14 November;
-  - Windows: **483 passed, 0 failed, 2 ignored** at `2306d00` (recorded in `1dd42e1`), before the R5-M3 and IH-14 fixes. The run at `dbe5dc0` is to be added (expected 494).
+  - Windows: **494 passed, 0 failed, 2 ignored**, with the code as at `dbe5dc0` (run at `127dba0`, recorded in `2f959a2`), 14 November. Your `review_round5.rs` gives the same largest allocation there, 65,557 bytes.
 
   The two ignored tests are hand-run measurements; two sidecar tests are macOS only.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `cargo deny check licenses`: pass.
