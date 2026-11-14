@@ -16,10 +16,12 @@ use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
 use crate::session::{Action, CloseStep, Effect, Refusal, Session};
 use crate::shortcuts::{Command, take_commands};
+use crate::strip::listing::neighbour;
+use crate::strip::ui::Strip;
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
-use eframe::egui::{self, Align2, RichText, ViewportCommand};
+use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
 use pe_color::IccProfile;
 use pe_engine::{EditDoc, InputProfileChoice, ScanMemory, TileCache, cache_budget, scan_budget};
 use std::path::{Path, PathBuf};
@@ -44,6 +46,12 @@ pub struct PhotoEditorApp {
     display: DisplayProfileState,
     /// A question about versions being asked.
     version_dialog: Option<VersionDialog>,
+    /// The scans in the open photo's folder (Task 15).
+    strip: Strip,
+    /// Last frame: whether the window was in front, and whether the save
+    /// queue was busy.
+    was_focused: bool,
+    was_saving: bool,
 }
 
 /// A question about versions, with what has been typed so far.
@@ -124,6 +132,9 @@ impl PhotoEditorApp {
             may_close: false,
             display: DisplayProfileState::new(),
             version_dialog: None,
+            strip: Strip::default(),
+            was_focused: true,
+            was_saving: false,
         }
     }
 
@@ -134,6 +145,55 @@ impl PhotoEditorApp {
 
     fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
         effects.extend(self.session.act(action, Instant::now()));
+    }
+
+    /// The strip of the folder's scans along the bottom, and the arrow keys
+    /// that step through them. Opening one goes through the session, which
+    /// hands the current photo's edits to the save queue first and cancels
+    /// a load under way (Task 14).
+    fn thumbnail_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        effects: &mut Vec<Effect>,
+    ) {
+        let (open, saving) = {
+            let view = self.session.view();
+            let open = view
+                .loading
+                .map(|(path, _)| path.to_path_buf())
+                .or_else(|| view.photo.as_ref().map(|p| p.state.scan_path.clone()));
+            (open, view.queue.busy)
+        };
+        let focused = ctx.input(|i| i.focused);
+        // Back in front: files may have come or gone.
+        let relist = focused && !self.was_focused;
+        self.was_focused = focused;
+        self.strip
+            .follow(open.as_deref().and_then(Path::parent), relist);
+        // Saves have landed: the edited look may have changed.
+        if self.was_saving && !saving {
+            self.strip.refresh();
+        }
+        self.was_saving = saving;
+
+        let mut go = self.strip.show(ui, open.as_deref(), self.session.worker());
+        // Left and right step through the folder, unless something (a
+        // list, a text box) has the keyboard.
+        let free = ctx.memory(|m| m.focused().is_none()) && self.version_dialog.is_none();
+        if free && let Some(current) = &open {
+            let step = ctx.input_mut(|i| {
+                let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight) as i32;
+                let left = i.count_and_consume_key(Modifiers::NONE, Key::ArrowLeft) as i32;
+                right - left
+            });
+            if step != 0 {
+                go = go.or_else(|| neighbour(self.strip.scans(), current, step.signum()));
+            }
+        }
+        if let Some(path) = go {
+            self.act(Action::Open(path), effects);
+        }
     }
 
     /// The film setup panel, beside the photo, while a photo is open.
@@ -663,6 +723,7 @@ impl eframe::App for PhotoEditorApp {
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
         self.film_setup(ui, &mut effects);
+        self.thumbnail_strip(ui, &ctx, &mut effects);
 
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
