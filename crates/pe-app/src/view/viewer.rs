@@ -152,11 +152,47 @@ struct Layout {
     size: [u32; 2],
 }
 
+/// Where the photo is on screen, and whether it is still fitted: until the
+/// user zooms or pans, a fitted photo is fitted again every frame to the
+/// space it has, so a change of space (a banner, the top bar wrapping, a
+/// resize, a first frame measured before the layout settled) never leaves
+/// it the wrong size or off centre.
+#[derive(Default)]
+struct Placement {
+    transform: Option<ViewTransform>,
+    fitted: bool,
+}
+
+impl Placement {
+    /// The transform for this frame. `new_layout`: another photo, or a
+    /// turn, which is always fitted.
+    fn current(&mut self, new_layout: bool, fit: ViewTransform) -> &mut ViewTransform {
+        if new_layout || self.transform.is_none() {
+            self.fitted = true;
+        }
+        if self.fitted {
+            self.transform = Some(fit);
+        }
+        self.transform.get_or_insert(fit)
+    }
+
+    /// *Fit*.
+    fn fit(&mut self, fit: ViewTransform) {
+        self.transform = Some(fit);
+        self.fitted = true;
+    }
+
+    /// The user zoomed or panned: their view is kept as it is.
+    fn moved(&mut self) {
+        self.fitted = false;
+    }
+}
+
 /// See the module's description.
 pub struct Viewer {
     textures: EguiTextures,
     gpu: GpuTiles<EguiTextures>,
-    transform: Option<ViewTransform>,
+    placement: Placement,
     layout: Option<Layout>,
     made: Option<Made>,
     generation: u64,
@@ -170,7 +206,7 @@ impl Viewer {
         Viewer {
             textures: EguiTextures { ctx },
             gpu: GpuTiles::new(texture_budget),
-            transform: None,
+            placement: Placement::default(),
             layout: None,
             made: None,
             generation: 0,
@@ -181,7 +217,7 @@ impl Viewer {
     /// The zoom on screen (physical pixels per photo pixel), once a photo
     /// has been shown.
     pub fn zoom(&self) -> Option<f32> {
-        self.transform.map(|t| t.zoom)
+        self.placement.transform.map(|t| t.zoom)
     }
 
     /// The screen's colour profile. A different one starts a new
@@ -194,7 +230,7 @@ impl Viewer {
     /// No photo is open: frees every texture.
     pub fn clear(&mut self) {
         self.gpu.forget_older_than(u64::MAX);
-        self.transform = None;
+        self.placement = Placement::default();
         self.layout = None;
         self.made = None;
     }
@@ -233,20 +269,29 @@ impl Viewer {
         if new_layout {
             self.layout = Some(layout);
         }
-        let t = match (&mut self.transform, new_layout) {
-            (Some(t), false) => t,
-            (slot, _) => slot.insert(fit),
-        };
+        let mut moved = false;
+        let mut fitted = false;
+        let t = self.placement.current(new_layout, fit);
 
         // Keyboard and toolbar.
         let middle = [viewport[0] / 2.0, viewport[1] / 2.0];
         for command in commands {
             match command {
-                Command::Fit => *t = fit,
-                Command::ActualPixels => *t = ViewTransform::actual_pixels(image, viewport),
-                Command::ZoomIn => t.zoom_about(middle, clamped_factor(t.zoom, ZOOM_STEP, limits)),
+                Command::Fit => {
+                    *t = fit;
+                    (fitted, moved) = (true, false);
+                }
+                Command::ActualPixels => {
+                    *t = ViewTransform::actual_pixels(image, viewport);
+                    moved = true;
+                }
+                Command::ZoomIn => {
+                    t.zoom_about(middle, clamped_factor(t.zoom, ZOOM_STEP, limits));
+                    moved = true;
+                }
                 Command::ZoomOut => {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
+                    moved = true;
                 }
                 // The window acts on these; a turn re-fits through the layout.
                 Command::Open
@@ -265,6 +310,7 @@ impl Viewer {
             let factor = wheel_factor(scroll) * pinch;
             if factor != 1.0 {
                 t.zoom_about(cursor, clamped_factor(t.zoom, factor, limits));
+                moved = true;
             }
         }
         let space = ui.input(|i| i.key_down(egui::Key::Space));
@@ -275,10 +321,18 @@ impl Viewer {
             || (space && response.dragged_by(PointerButton::Primary))
         {
             let d = response.drag_delta();
-            t.pan([d.x * ppp, d.y * ppp]);
+            if d != egui::Vec2::ZERO {
+                t.pan([d.x * ppp, d.y * ppp]);
+                moved = true;
+            }
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         let t = *t;
+        if moved {
+            self.placement.moved();
+        } else if fitted {
+            self.placement.fit(t);
+        }
 
         // Nearest filtering at 100% and above, linear below; a change of
         // either starts a new generation, as an edit does.
@@ -382,13 +436,54 @@ impl Viewer {
                 draw(*id, handle);
             }
         }
-        self.transform = Some(t);
+        self.placement.transform = Some(t);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fit_for(viewport: [f32; 2]) -> ViewTransform {
+        ViewTransform::fit([2272, 1511], viewport)
+    }
+
+    #[test]
+    fn a_fitted_photo_follows_the_viewport() {
+        let mut p = Placement::default();
+        assert_eq!(
+            *p.current(true, fit_for([1000.0, 400.0])),
+            fit_for([1000.0, 400.0])
+        );
+        // The space changed (a banner went, the window was resized, the
+        // first frame was measured too small): still fitted, to the new
+        // space.
+        assert_eq!(
+            *p.current(false, fit_for([1500.0, 1000.0])),
+            fit_for([1500.0, 1000.0])
+        );
+    }
+
+    #[test]
+    fn a_view_the_user_chose_is_kept() {
+        let mut p = Placement::default();
+        p.current(true, fit_for([1000.0, 400.0]))
+            .zoom_about([10.0, 10.0], 2.0);
+        p.moved();
+        let chosen = *p.current(false, fit_for([1000.0, 400.0]));
+        assert_eq!(*p.current(false, fit_for([1500.0, 1000.0])), chosen);
+        // Fit, or another photo or a turn, fits again.
+        p.fit(fit_for([1500.0, 1000.0]));
+        assert_eq!(
+            *p.current(false, fit_for([900.0, 900.0])),
+            fit_for([900.0, 900.0])
+        );
+        p.moved();
+        assert_eq!(
+            *p.current(true, fit_for([800.0, 800.0])),
+            fit_for([800.0, 800.0])
+        );
+    }
 
     fn id(level: u8, tx: u32, ty: u32) -> TileId {
         TileId { level, tx, ty }
