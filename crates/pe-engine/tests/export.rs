@@ -683,6 +683,55 @@ fn scan_swapped_in_before_rename_is_refused() {
     assert!(parts(f.dir.path()).is_empty());
 }
 
+// R6-B1: the scan opened is guarded wherever it now is, not the file that
+// happens to have its old name.
+
+#[test]
+fn a_renamed_scan_is_still_refused_as_the_destination() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    let moved = f.out("moved.tif");
+    fs::rename(&f.scan.path, &moved).unwrap();
+    let got = hooked(&f, &moved, &ExportHooks::default());
+    assert!(
+        matches!(got, Err(EngineError::WouldOverwriteScan)),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&moved).unwrap(), before);
+    assert!(parts(f.dir.path()).is_empty());
+}
+
+#[test]
+fn a_scan_renamed_onto_the_destination_during_export_is_refused() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    let dest = f.out("dest.tif");
+    let rename = || fs::rename(&f.scan.path, &dest).unwrap();
+    let hooks = ExportHooks {
+        before_second_check: Some(&rename),
+        ..ExportHooks::default()
+    };
+    let got = hooked(&f, &dest, &hooks);
+    assert!(
+        matches!(got, Err(EngineError::WouldOverwriteScan)),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), before);
+    assert!(parts(f.dir.path()).is_empty());
+}
+
+#[test]
+fn a_renamed_scan_still_exports_elsewhere() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    let moved = f.out("moved.tif");
+    fs::rename(&f.scan.path, &moved).unwrap();
+    let dest = f.out("dest.tif");
+    hooked(&f, &dest, &ExportHooks::default()).unwrap();
+    assert_eq!(read_tiff(&dest).1.len(), 40 * 30 * 3);
+    assert_eq!(fs::read(&moved).unwrap(), before);
+}
+
 #[test]
 fn bad_sizes_are_refused_by_export_too() {
     let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));

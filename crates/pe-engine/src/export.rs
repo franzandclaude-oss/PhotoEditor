@@ -1,6 +1,7 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
+use crate::source::identity_at;
 use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -299,7 +300,7 @@ pub fn export_hooked(
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
     let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
-    refuse_the_scan(dest, &scan.path)?;
+    refuse_the_scan(dest, scan)?;
     // Windows: the scan is held open without delete sharing, so the system
     // itself refuses a rename over it while the export runs.
     let _held = hold_scan(&scan.path);
@@ -342,7 +343,7 @@ pub fn export_hooked(
     if let Some(hook) = hooks.before_second_check {
         hook();
     }
-    refuse_the_scan(dest, &scan.path)?;
+    refuse_the_scan(dest, scan)?;
     if let Some(hook) = hooks.after_second_check {
         hook();
     }
@@ -351,11 +352,20 @@ pub fn export_hooked(
 
 /// `WouldOverwriteScan` if `dest` is the scan's own file, by identity: the
 /// same file reached by another spelling, link or drive mapping counts.
-fn refuse_the_scan(dest: &Path, scan: &Path) -> Result<(), EngineError> {
-    match same_file::is_same_file(dest, scan) {
-        Ok(true) => Err(EngineError::WouldOverwriteScan),
-        // Not the scan, or `dest` does not exist (so it can't be the scan).
-        _ => Ok(()),
+///
+/// Both the file that was opened, wherever it is now (R6-B1: renamed or
+/// moved since), and whatever now has the scan's name are refused. Where
+/// the system did not report the opened file's identity, only the second
+/// check can be made.
+fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<(), EngineError> {
+    let opened = scan.source.file_id;
+    let is_opened = opened.is_some() && identity_at(dest) == opened;
+    // `false` if `dest` does not exist: then it can't be the scan.
+    let has_its_name = same_file::is_same_file(dest, &scan.path).unwrap_or(false);
+    if is_opened || has_its_name {
+        Err(EngineError::WouldOverwriteScan)
+    } else {
+        Ok(())
     }
 }
 

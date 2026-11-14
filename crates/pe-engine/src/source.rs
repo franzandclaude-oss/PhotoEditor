@@ -108,6 +108,13 @@ pub(crate) fn header_of<R: io::Read + io::Seek>(tiff: &TiffSource<R>) -> ScanHea
     }
 }
 
+/// The identity of the file at `path` now: `None` if there is none there,
+/// it can't be opened, or the system does not say.
+pub(crate) fn identity_at(path: &Path) -> Option<(u64, u64)> {
+    let file = File::open(path).ok()?;
+    stamp_of(&file).ok()?.file_id
+}
+
 fn stamp_of(file: &File) -> io::Result<SourceStamp> {
     let meta = file.metadata()?;
     let modified_ms = meta

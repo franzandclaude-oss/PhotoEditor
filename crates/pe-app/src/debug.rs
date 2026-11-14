@@ -122,11 +122,13 @@ impl FrameRate {
         self.recent(now).count()
     }
 
-    /// The longest time between two frames in the second up to `now`.
+    /// The longest time between two frames, among the gaps that ended in the
+    /// second up to `now`, however long before it they began (R6-M2).
     pub fn longest_gap(&self, now: Instant) -> Duration {
-        let recent: Vec<&Instant> = self.recent(now).collect();
-        recent
+        let frames: Vec<&Instant> = self.frames.iter().collect();
+        frames
             .windows(2)
+            .filter(|pair| *pair[1] + WINDOW >= now)
             .map(|pair| pair[1].saturating_duration_since(*pair[0]))
             .max()
             .unwrap_or(Duration::ZERO)
@@ -229,5 +231,29 @@ mod tests {
         let later = last + 2000 * MS;
         assert_eq!(rate.per_second(later), 0);
         assert_eq!(rate.longest_gap(later), Duration::ZERO);
+    }
+
+    // R6-M2: a gap counts while the frame that ended it is in the window,
+    // however long ago the frame before it was.
+
+    #[test]
+    fn a_gap_that_began_before_the_second_still_counts() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::default();
+        for ms in [0, 1200, 1300] {
+            rate.tick(t0 + ms * MS);
+        }
+        assert_eq!(rate.longest_gap(t0 + 1300 * MS), 1200 * MS);
+    }
+
+    #[test]
+    fn a_gap_whose_end_has_aged_out_no_longer_counts() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::default();
+        for ms in [0, 1500, 1600] {
+            rate.tick(t0 + ms * MS);
+        }
+        // Read later: the 1.5 s gap ended more than a second ago.
+        assert_eq!(rate.longest_gap(t0 + 2550 * MS), 100 * MS);
     }
 }

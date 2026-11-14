@@ -1,6 +1,6 @@
 //! The colour profile of the screen the window is on (plan, Task 13c).
 
-use pe_color::IccProfile;
+use pe_color::{Ch, FromWorking, IccProfile};
 use raw_window_handle::HasWindowHandle;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,8 @@ pub enum ProfileSource {
 }
 
 /// Worker only: reads the profile file (Windows) and parses the profile.
-/// sRGB when the system reports none, or one that can't be read.
+/// sRGB when the system reports none, one that can't be read, or one the
+/// tiles can't be drawn into (R6-M1: a greyscale profile, say).
 pub fn read_display_profile(source: ProfileSource) -> IccProfile {
     let bytes = match source {
         ProfileSource::Bytes(bytes) => Some(bytes),
@@ -25,7 +26,16 @@ pub fn read_display_profile(source: ProfileSource) -> IccProfile {
     };
     bytes
         .and_then(|bytes| IccProfile::from_bytes(&bytes).ok())
+        .filter(can_draw_tiles)
         .unwrap_or_else(IccProfile::srgb)
+}
+
+/// Whether both conversions the renderer makes to the screen, from grey
+/// and from colour working data, can be built for `profile`.
+fn can_draw_tiles(profile: &IccProfile) -> bool {
+    [Ch::Gray, Ch::Rgb]
+        .into_iter()
+        .all(|working| FromWorking::new(profile, working, Ch::Rgb).is_ok())
 }
 
 /// Which monitor the window is on. UI thread; an in-memory query, no file
@@ -286,6 +296,30 @@ mod tests {
             read_display_profile(ProfileSource::Bytes(Vec::new())),
             IccProfile::srgb()
         );
+    }
+
+    // R6-M1: a profile that reads but can't take the working space's colour
+    // is no use for a screen.
+
+    #[test]
+    fn a_profile_that_cannot_draw_colour_gives_srgb() {
+        for gray in [IccProfile::gray_gamma22(), IccProfile::linear_gray()] {
+            let read = read_display_profile(ProfileSource::Bytes(gray.bytes().to_vec()));
+            assert_eq!(read, IccProfile::srgb(), "{}", gray.description());
+        }
+    }
+
+    #[test]
+    fn colour_profiles_are_kept_as_they_are() {
+        for rgb in [
+            IccProfile::srgb(),
+            IccProfile::adobe_rgb(),
+            IccProfile::prophoto(),
+            IccProfile::display_p3(),
+        ] {
+            let read = read_display_profile(ProfileSource::Bytes(rgb.bytes().to_vec()));
+            assert_eq!(read, rgb, "{}", rgb.description());
+        }
     }
 
     #[test]
