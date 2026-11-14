@@ -1,5 +1,7 @@
 # Our answer to the final check, in plain English
 
+> **Since changed:** the app no longer deletes the old file after Replace; it keeps it with `.replaced` added to its name. See `2026-11-14-response-to-round-6-cleanup-check-PLAIN.md`.
+
 The plain-English companion to `2026-11-14-response-to-round-6-verification.md`.
 
 ## The short answer

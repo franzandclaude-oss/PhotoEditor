@@ -1,5 +1,7 @@
 # Response to the round 6 sign-off check
 
+> **Superseded on the cleanup step** by `2026-11-14-response-to-round-6-cleanup-check.md` (decision 36): Replace no longer deletes the old file, and the copy fallback no longer moves a file. The rest stands.
+
 **Date:** 14 November 2026
 **Check answered:** the independent focused sign-off check, `PhotoEditor-round-6-response-verification.md`. Snapshot `87fffb7`, code as at `d364d81`. Verdict: not yet, 7/10. R6-B1 is still open at P1. R6-M1's core defect and R6-M2 are closed.
 
