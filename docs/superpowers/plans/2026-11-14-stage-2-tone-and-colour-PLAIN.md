@@ -1,0 +1,56 @@
+# Stage 2 plan, in plain English
+
+The plain-English companion to `2026-11-14-stage-2-tone-and-colour.md`.
+
+## What stage 2 gives you
+
+By the end of stage 2 you should be able to take an 8-bit scan from opening it to an exported final photo, with tone and colour you're happy with, without Photoshop. On both the Mac and the PC, you'll have:
+
+- a **histogram** of the finished picture, with an optional warning that shows where highlights or shadows are clipped;
+- **Levels**, your most-used tool: built first, open at the top, with black, grey and white eyedroppers;
+- **Curves**, with everything on the list you confirmed: as many points as you need, dragging, arrow keys, typed numbers, the histogram behind it, dragging on the photo itself, a marker showing where the pixel under the pointer sits, and eyedroppers;
+- **colour balance** (temperature and tint), **saturation and vibrance**;
+- **black-and-white conversion** with filter presets, and **toning** (sepia, selenium, cyanotype blue, or your own split between shadows and highlights);
+- **saved settings** you can apply to another photo, including "copy from the previous photo" for a whole roll;
+- **before and after**: hold a key, or split the screen, plus an on/off switch on every tool.
+
+## How it's built (the short version)
+
+- Every tool works on a copy of the picture's numbers on the way to the screen or the file. **Your scan is never touched**, as before.
+- The screen, the exported file and the small picture in the strip all go through the **same code**, so what you see is what you get.
+- If you haven't used any of the new tools on a photo, it comes out **exactly as it did in stage 1**, byte for byte. Billy checks that with the stage 1 reference pictures.
+- Your existing edits files will open, and from then on are saved in a new format. An older copy of the app will refuse a new-format file rather than quietly lose your tone settings.
+
+## The order of work
+
+1. **First, the four small items the reviewer asked for** at the end of stage 1 (the Replace and USB-stick messages, and the screen-profile message). They're closed first.
+2. **Then everything for Levels, from start to finish:** the maths, the histogram, the panel, the eyedroppers and the clipping warning.
+   - Before any panel is built, Billy **measures how fast the picture redraws** while a slider moves. The target is at least 15 times a second on the laptop and 30 on the Mac. If it's too slow, he fixes the speed first, so the panels are built on the final timing.
+   - **Checkpoint:** you try Levels on both computers, and compare the same Levels settings in Photoshop and in the app. Anything that feels wrong is fixed before Curves starts.
+3. Then Curves; colour balance, saturation and vibrance; black-and-white and toning; before and after; saved settings; shortcuts.
+4. Finally the checks on both computers, the speed readings on the laptop, a Photoshop comparison for Curves, and your own test: two of your scans, one colour and one black-and-white, taken all the way to finished exports.
+
+## Choices made for you (you can change any of them)
+
+1. **Before/after:** "before" means all the tone tools switched off; your film setup and turns are kept. Hold the `\` key to see it, or use a split-screen view with a divider you can drag.
+2. **Toning** is only offered on black-and-white photos (a greyscale scan, or after you turn on black-and-white).
+3. **A toned greyscale photo** is exported in colour (Adobe RGB). A colour photo turned black-and-white can be exported as a true greyscale file if you choose.
+4. **Black-and-white filter presets:** Neutral, Red, Orange, Yellow and Green, set up so that a grey stays the same grey.
+5. **Vibrance** goes easier on skin tones, as the design says.
+6. **Levels and Curves** apply each colour's own setting first, then the overall one, as Photoshop does. You'll check this against Photoshop by eye at the checkpoint.
+7. **Temperature and tint:** the ends of the sliders shift the colour by about half a stop, keeping the brightness. Easy to retune once you've tried it.
+8. **Toning presets:** Sepia, Selenium and Cyanotype blue, with starting strengths Billy will tune with you.
+9. **Clipping warning:** clipped highlights in red, clipped shadows in blue, as Lightroom does.
+10. **The histogram** uses the same scale as Levels, so the sliders line up with it.
+11. **Curve presets** are saved settings that hold just a curve, in the same Presets folder (in your Documents).
+12. **"Unlimited" curve points** means up to 64 per curve. Photoshop allows 14. The limit stops a damaged file from holding millions.
+
+## Leftovers from stage 1
+
+- **In this stage:** the four reviewer items, the top bar spilling onto several rows, and the small-pictures cache that never shrinks.
+- **Still open:** two tests not yet written, the OneDrive check (which needs your say-so), and an outside read of two early parts of stage 1. That read will be offered to the stage 2 reviewer.
+- The stage 1 handover stays until you say it can go. Stage 2 gets its own.
+
+## What happens next
+
+As with stage 1, the plan should be reviewed before building starts: first an in-house review, then an independent one if you'd like. Nothing gets built until you say so.
