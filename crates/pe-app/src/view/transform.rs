@@ -17,11 +17,18 @@ pub struct ViewTransform {
     pub offset: [f32; 2],
 }
 
+/// How much of the viewport a fitted photo fills: a 5% margin each side,
+/// as a proportion so it holds at any window size (asked for by Ste,
+/// 14 November).
+pub const FIT_FILL: f32 = 0.9;
+
 impl ViewTransform {
-    /// The whole image, as large as fits, centred.
+    /// The whole image, centred, filling [`FIT_FILL`] of the viewport in
+    /// its limiting direction, so every edge of the frame shows with a
+    /// margin round it.
     pub fn fit(image: [u32; 2], viewport: [f32; 2]) -> Self {
         let (iw, ih) = (image[0].max(1) as f32, image[1].max(1) as f32);
-        let zoom = (viewport[0] / iw).min(viewport[1] / ih);
+        let zoom = FIT_FILL * (viewport[0] / iw).min(viewport[1] / ih);
         Self::centred(zoom, image, viewport)
     }
 
@@ -138,20 +145,19 @@ mod tests {
     }
 
     #[test]
-    fn fit_centres_and_contains() {
+    fn fit_centres_and_leaves_a_margin() {
         let t = ViewTransform::fit([4500, 3000], [1200.0, 900.0]);
-        assert!((t.zoom - 0.2667).abs() < 1e-3, "{}", t.zoom);
-        // 1200 × 800 on screen: centred across, with 50 above and below.
-        assert!(t.offset[0].abs() < 1e-3);
-        assert!((t.offset[1] - 50.0).abs() < 1e-3);
-        let right = t.offset[0] + 4500.0 * t.zoom;
-        let bottom = t.offset[1] + 3000.0 * t.zoom;
-        assert!(right <= 1200.0 + 1e-3 && bottom <= 900.0 + 1e-3);
+        // 90% of the limiting width: 1080 × 720 on screen, centred, with
+        // 60 at each side and 90 above and below.
+        assert!((t.zoom - 0.24).abs() < 1e-4, "{}", t.zoom);
+        assert!((t.offset[0] - 60.0).abs() < 1e-3, "{:?}", t.offset);
+        assert!((t.offset[1] - 90.0).abs() < 1e-3, "{:?}", t.offset);
 
         let tall = ViewTransform::fit([1000, 4000], [1200.0, 900.0]);
-        assert!((tall.zoom - 0.225).abs() < 1e-6);
-        assert!((tall.offset[0] - (1200.0 - 225.0) / 2.0).abs() < 1e-3);
-        assert!(tall.offset[1].abs() < 1e-3);
+        // 90% of the height: 810 high, 202.5 wide.
+        assert!((tall.zoom - 0.2025).abs() < 1e-6, "{}", tall.zoom);
+        assert!((tall.offset[0] - (1200.0 - 202.5) / 2.0).abs() < 1e-3);
+        assert!((tall.offset[1] - 45.0).abs() < 1e-3);
     }
 
     #[test]
@@ -226,7 +232,7 @@ mod tests {
     #[test]
     fn wide_strip_fit() {
         let t = ViewTransform::fit([23651, 3021], [1920.0, 900.0]);
-        assert!((t.zoom - 0.0812).abs() < 1e-4, "{}", t.zoom);
+        assert!((t.zoom - 0.0731).abs() < 1e-4, "{}", t.zoom);
         // 23651 → 11826 → 5913 → 2957 → 1479 → 740 → 370: seven levels.
         assert_eq!(level_for(t.zoom, 7), 3);
     }
