@@ -721,6 +721,39 @@ fn a_scan_renamed_onto_the_destination_during_export_is_refused() {
 }
 
 #[test]
+fn without_the_scans_identity_an_existing_file_is_never_replaced() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    // As on a system that does not report a file's identity.
+    let mut scan = f.scan.clone();
+    scan.source.file_id = None;
+    let run = |dest: &Path| {
+        let cancel = AtomicBool::new(false);
+        let tiff = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
+        export(
+            &f.renderer,
+            &scan,
+            &EditDoc::default(),
+            &tiff,
+            None,
+            dest,
+            &f.mem,
+            &progress(&cancel),
+        )
+    };
+    let existing = f.out("existing.tif");
+    fs::write(&existing, b"keep me").unwrap();
+    let got = run(&existing);
+    assert!(
+        matches!(got, Err(EngineError::WouldOverwriteScan)),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+    // A new file is still written.
+    run(&f.out("new.tif")).unwrap();
+    assert!(parts(f.dir.path()).is_empty());
+}
+
+#[test]
 fn a_renamed_scan_still_exports_elsewhere() {
     let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
     let before = fs::read(&f.scan.path).unwrap();

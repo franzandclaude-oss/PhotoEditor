@@ -355,14 +355,19 @@ pub fn export_hooked(
 ///
 /// Both the file that was opened, wherever it is now (R6-B1: renamed or
 /// moved since), and whatever now has the scan's name are refused. Where
-/// the system did not report the opened file's identity, only the second
-/// check can be made.
+/// the identity of the file opened, or of the one at `dest`, is not known,
+/// an existing `dest` is refused: it could be the scan.
 fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<(), EngineError> {
-    let opened = scan.source.file_id;
-    let is_opened = opened.is_some() && identity_at(dest) == opened;
-    // `false` if `dest` does not exist: then it can't be the scan.
+    // Nothing there (not even a link): it can't be the scan.
+    if std::fs::symlink_metadata(dest).is_err() {
+        return Ok(());
+    }
+    let may_be_opened = match (scan.source.file_id, identity_at(dest)) {
+        (Some(opened), Some(there)) => opened == there,
+        _ => true,
+    };
     let has_its_name = same_file::is_same_file(dest, &scan.path).unwrap_or(false);
-    if is_opened || has_its_name {
+    if may_be_opened || has_its_name {
         Err(EngineError::WouldOverwriteScan)
     } else {
         Ok(())
