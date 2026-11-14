@@ -369,7 +369,7 @@ Three small made-up pictures are now exported by the app and compared, sample by
 
 All 21 sample scans pass the fuller check: each opens, is recognised as the right kind of scan, shows the right notice (or none), draws on screen, exports a small 16-bit TIFF that reads back correctly, and is left byte for byte unchanged.
 
-On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame takes about 7.5 seconds. The target is under 30 seconds **on the laptop**, which has been about three times slower than the Mac at this kind of work, so the laptop should take about 21 to 24 seconds: inside the target, but closer than anything else. The laptop's figures are the ones that count; they are still to be measured.
+On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame took about 7.5 seconds, which on the laptop (about three times slower at this kind of work) would have been 21 to 24 seconds against a 30 second target: the closest of all the targets. At Ste's request the export was then sped up: it now shares its work across all the processor's cores, and the same export takes 2.4 seconds on the Mac. The files it writes are byte for byte the same as before. The laptop's figures are the ones that count; they are still to be measured.
 
 ### Golden renders (step 0)
 
@@ -399,15 +399,34 @@ macOS (M1 Pro, 32 GB), 14 November:
 
 | File | Load (open to all levels) | Open to sharp in the app | Export, 16-bit TIFF | Peak memory (`open_bench`) | Photo buffers |
 |---|---|---|---|---|---|
-| `35mm-colour/Lots.tif` (2285×1517, 8-bit) | 0.05 s | 0.38 s | 0.7 s | 31 MB | 14 MB |
-| `120-colour/BAD.tif` (5373×6793, 8-bit LZW) | 0.71 s | 0.91 s | 7.6 s | 180 MB | 146 MB |
-| `35mm-colour/64_Bit_HDRi_RAW.tif` (4569×3018, 16-bit) | 0.03 s | | 3.1 s | 174 MB | 138 MB |
-| `souped-bw/22 - …_2.tif` (23651×3021, grey) | 0.03 s | | 9.5 s | 142 MB | 95 MB |
-| synthetic 120 HDRi RAW (5400×6800, 16-bit) | 0.07 s | 0.31 s | 7.4 s | 406 MB | 367 MB |
+| `35mm-colour/Lots.tif` (2285×1517, 8-bit) | 0.05 s | 0.38 s | 0.7 s → **0.25 s** | 31 → 67 MB | 14 MB |
+| `120-colour/BAD.tif` (5373×6793, 8-bit LZW) | 0.71 s | 0.91 s | 7.6 s → **2.4 s** | 180 → 287 MB | 146 MB |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` (4569×3018, 16-bit) | 0.03 s | | 3.1 s → **1.0 s** | 174 → 249 MB | 138 MB |
+| `souped-bw/22 - …_2.tif` (23651×3021, grey) | 0.03 s | | 9.5 s → **3.1 s** | 142 → 233 MB | 95 MB |
+| synthetic 120 HDRi RAW (5400×6800, 16-bit) | 0.07 s | 0.31 s | 7.4 s → **2.4 s** | 406 → 504 MB | 367 MB |
+
+Where a cell has two figures, the first is before the export was sped up (`c73d929`) and the second after (`575686d`).
 
 Against the targets (design section 13, all **on the laptop**): open a 35mm 8-bit scan to sharp, under 2 s; a 120 HDRi RAW, under 6 s; export a 120 frame as 16-bit TIFF, under 30 s; peak memory with a 120 HDRi RAW open, under 2.5 GB. The Mac is well inside every one. The laptop column is still to be measured.
 
-**The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. On the same kind of one-thread work the laptop has measured 2.8 to 3.1 times slower than the Mac (Task 6b: `BAD.tif` loads in 2.0 s against 0.71 s, `Edited.tif` in 0.72 s against 0.23 s), which puts this export at about 21 to 24 s there: inside the 30 s target, with less room than any other figure. If it misses, the remedy is to do the output conversion (and the compression of each strip) in the parallel band work rather than on the one thread. Nothing has been changed for this yet; the laptop's number decides.
+**The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. On the same kind of one-thread work the laptop has measured 2.8 to 3.1 times slower than the Mac (Task 6b: `BAD.tif` loads in 2.0 s against 0.71 s, `Edited.tif` in 0.72 s against 0.23 s), which put this export at about 21 to 24 s there: inside the 30 s target, with less room than any other figure.
+
+**Sped up, 14 November (`575686d`), at Ste's request.** The output conversion and the compression now run on every core:
+
+- resized rows are converted to the output profile 64 at a time, a row per task;
+- the TIFF sink hands the writer up to 8 whole strips at once (within 32 MB), quantised a row per task, with the 8-bit dither still using each row's own number;
+- the writer compresses the whole strips it is given in parallel and writes them in order. This adds `rayon` to `pe-io`; it was already in the workspace, so the licence list is unchanged.
+
+Every row is still worked on its own, so the file cannot depend on how the work is shared out. `BAD.tif`, the strip and the HDRi RAW sample were exported before and after the change: the files are identical byte for byte. Two new tests hold this:
+
+- `export_rows_match_one_row_at_a_time` compares a 701-row export (8- and 16-bit, colour and grey, grey written as colour) with rows rendered, converted and quantised one at a time. It was shown to fail when the dither's row number is wrong.
+- `tiff_is_the_same_however_the_rows_arrive` checks the writer gives the same file whether rows arrive one at a time, in odd bands or all at once.
+
+Peak memory is about 100 MB higher (the strips waiting and their compressed copies), far inside the 2.5 GB target.
+
+The laptop estimate no longer follows from the one-thread ratio: the work is now shared across its cores. It can only be faster than the old 21 to 24 s, and the laptop measures it.
+
+**One thing to watch:** the export now keeps every core busy for its few seconds, and the viewer's tile threads share them. Dragging while a big file exports is part of the laptop checks (PLAIN item 10, step 4).
 
 ### Side by side with Preview (step 6, Mac)
 
