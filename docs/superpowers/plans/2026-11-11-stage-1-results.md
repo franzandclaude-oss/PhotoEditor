@@ -347,7 +347,7 @@ Three small made-up pictures are now exported by the app and compared, sample by
 
 All 21 sample scans pass the fuller check: each opens, is recognised as the right kind of scan, shows the right notice (or none), draws on screen, exports a small 16-bit TIFF that reads back correctly, and is left byte for byte unchanged.
 
-On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame takes about 7.5 seconds. The target is under 30 seconds **on the laptop**, and the laptop is several times slower than the Mac, so this one may be close. The laptop's figures are the ones that count; they are still to be measured.
+On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame takes about 7.5 seconds. The target is under 30 seconds **on the laptop**, which has been about three times slower than the Mac at this kind of work, so the laptop should take about 21 to 24 seconds: inside the target, but closer than anything else. The laptop's figures are the ones that count; they are still to be measured.
 
 ### Golden renders (step 0)
 
@@ -385,7 +385,7 @@ macOS (M1 Pro, 32 GB), 14 November:
 
 Against the targets (design section 13, all **on the laptop**): open a 35mm 8-bit scan to sharp, under 2 s; a 120 HDRi RAW, under 6 s; export a 120 frame as 16-bit TIFF, under 30 s; peak memory with a 120 HDRi RAW open, under 2.5 GB. The Mac is well inside every one. The laptop column is still to be measured.
 
-**The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. A laptop three to four times slower would take 23 to 30 s. If it misses, the remedy is to do the output conversion (and the compression of each strip) in the parallel band work rather than on the one thread. Nothing has been changed for this yet; the laptop's number decides.
+**The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. On the same kind of one-thread work the laptop has measured 2.8 to 3.1 times slower than the Mac (Task 6b: `BAD.tif` loads in 2.0 s against 0.71 s, `Edited.tif` in 0.72 s against 0.23 s), which puts this export at about 21 to 24 s there: inside the 30 s target, with less room than any other figure. If it misses, the remedy is to do the output conversion (and the compression of each strip) in the parallel band work rather than on the one thread. Nothing has been changed for this yet; the laptop's number decides.
 
 ### Windows
 
