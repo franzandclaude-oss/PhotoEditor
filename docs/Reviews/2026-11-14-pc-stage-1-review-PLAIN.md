@@ -8,6 +8,8 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 **Correction (after comparing with the Mac's review): the Mac is right on the one point where the two differed.** After the round 5 review, we wrote back that some small findings would be fixed or decided *before* stage 1 is signed off. This review put six of them down as "later", which broke that promise. Billy re-checked two of them on the PC, and they are still open. So they come first: the fixes are being done on the Mac now, and two of them are decisions for you. Everything else here stands, and the two reviews agree on every figure and every check.
 
+**Done (14 November):** the Mac fixed five of the six, and you made the two decisions. Billy then ran every check on the PC once more: all 483 automatic tests pass, the PC still draws the test pictures exactly as the Mac does, and all 21 samples open and are left untouched. The promise is kept, and from the PC, stage 1 is ready for you to sign off.
+
 ## The four promises
 
 - **Every scan opens correctly.** All 21 of your samples open, show the right kind of scan and the right notice, draw on screen and export. Not one of them was changed by a single byte.
@@ -30,7 +32,7 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 ## Left for later (none of them part of stage 1's promises)
 
 1. A safety fix before you open edits files made by someone else.
-2. ~~Some small edge cases found in the reviews.~~ Corrected: these come before sign-off (see the correction above).
+2. ~~Some small edge cases found in the reviews.~~ Corrected: these come before sign-off (see the correction above). Now done.
 3. The OneDrive test, which you chose to skip for now.
 4. The thumbnail cache, which grows a little with every save.
 5. The top bar, which spreads onto two or three rows with long file names.
@@ -44,4 +46,4 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 ## Recommendation
 
-Accept stage 1 on the PC side once the six small findings are fixed or decided, as the Mac recommends. Merging into the main copy and planning stage 2 come after that, with your say-so.
+Accept stage 1 on the PC side once the six small findings are fixed or decided, as the Mac recommends. They now are, and the PC's checks pass, so stage 1 is ready for you to sign off. Merging into the main copy and planning stage 2 come after that, with your say-so.
