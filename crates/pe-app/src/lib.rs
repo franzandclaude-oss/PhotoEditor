@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod autosave;
+pub mod debug;
 pub mod dirs;
 pub mod disk_writer;
 pub mod display_profile;

@@ -1,17 +1,26 @@
 //! Opens one scan the way the app does and prints how long it took and how
-//! much memory the process used at its peak.
+//! much memory the process used at its peak; with `--export`, then exports
+//! it as the "TIFF 16-bit (print / archive)" preset does and times that too.
 //!
 //! ```text
-//! cargo run --release -p pe-engine --example open_bench -- <file> [--identity]
+//! cargo run --release -p pe-engine --example open_bench -- <file> [--identity] [--export <out.tif>]
 //! ```
 //!
 //! The reduced levels are averaged through the file's embedded profile when
 //! it has one (as the app will), unless `--identity` is given.
+//!
+//! The export holds level 0 alone, as the app's does, and writes 16-bit
+//! LZW at the original size in the scan's own profile.
 
 use pe_color::IccProfile;
-use pe_engine::{Linearizer, Progress, ScanMemory, SourceFile, load_scan, scan_bytes_needed};
-use std::path::Path;
+use pe_engine::{
+    EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice, Linearizer, OutputProfile,
+    Progress, Renderer, ScanMemory, SourceFile, TileCache, cache_budget, classify, export,
+    load_scan, scan_bytes_needed,
+};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -19,13 +28,33 @@ use std::time::Instant;
 const BUDGET: u64 = 2 << 30;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let identity = args.iter().any(|a| a == "--identity");
-    let Some(file) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("usage: open_bench <file> [--identity]");
+    let usage = "usage: open_bench <file> [--identity] [--export <out.tif>]";
+    let mut identity = false;
+    let mut export_to = None;
+    let mut file = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--identity" => identity = true,
+            "--export" => match args.next() {
+                Some(out) => export_to = Some(PathBuf::from(out)),
+                None => {
+                    eprintln!("{usage}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ if file.is_none() && !arg.starts_with("--") => file = Some(arg),
+            _ => {
+                eprintln!("{usage}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("{usage}");
         return ExitCode::FAILURE;
     };
-    match run(Path::new(file), identity) {
+    match run(Path::new(&file), identity, export_to.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{file}: {message}");
@@ -34,7 +63,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path, identity: bool) -> Result<(), String> {
+fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let mb = |bytes: u64| bytes as f64 / 1e6;
     let start = Instant::now();
@@ -75,6 +104,39 @@ fn run(path: &Path, identity: bool) -> Result<(), String> {
     let scan =
         load_scan(&mut src, opened, &lin, built_for, grant, &progress).map_err(|e| text(&e))?;
     let seconds = start.elapsed().as_secs_f64();
+    let ledger_after_load = memory.used();
+
+    // The export, from level 0 alone, with the document a first opening
+    // starts with.
+    let exported = match export_to {
+        Some(dest) => {
+            let doc = EditDoc {
+                film: classify(&header.meta, image.channels, None),
+                input_profile: InputProfileChoice::Auto,
+                ..EditDoc::default()
+            };
+            let spec = ExportSpec {
+                format: ExportFormat::Tiff {
+                    sixteen_bit: true,
+                    lzw: true,
+                },
+                size: ExportSize::Original,
+                profile: OutputProfile::Source,
+            };
+            let level0 = scan.level0_only();
+            // The tile cache the 8 GB laptop is given.
+            let cache = Arc::new(TileCache::new(cache_budget(8 << 30)));
+            let renderer = Renderer::new(level0.clone(), cache);
+            let begun = Instant::now();
+            export(
+                &renderer, &level0, &doc, &spec, None, dest, &memory, &progress,
+            )
+            .map_err(|e| format!("export: {e}"))?;
+            let size = std::fs::metadata(dest).map_err(|e| text(&e))?.len();
+            Some((dest, begun.elapsed().as_secs_f64(), size))
+        }
+        None => None,
+    };
 
     println!("file          {}", path.display());
     println!(
@@ -102,9 +164,16 @@ fn run(path: &Path, identity: bool) -> Result<(), String> {
     );
     println!("header        {header_seconds:.3} s (structure and fingerprint)");
     println!("load          {seconds:.3} s (open to all levels built)");
+    if let Some((dest, export_seconds, size)) = exported {
+        println!(
+            "export        {export_seconds:.3} s (16-bit LZW TIFF, original size) to {}, {:.1} MB",
+            dest.display(),
+            mb(size)
+        );
+    }
     println!(
         "ledger        {:.1} MB in whole-image buffers",
-        mb(memory.used())
+        mb(ledger_after_load)
     );
     match peak_resident_bytes() {
         Some(peak) => println!("peak memory   {:.1} MB resident", mb(peak)),

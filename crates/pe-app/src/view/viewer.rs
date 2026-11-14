@@ -199,6 +199,9 @@ pub struct Viewer {
     /// The colour profile of the screen the window is on; sRGB until it
     /// has been read.
     display: IccProfile,
+    /// On the last frame drawn, every visible tile was there at the level
+    /// the zoom asks for.
+    sharp: bool,
 }
 
 impl Viewer {
@@ -211,6 +214,7 @@ impl Viewer {
             made: None,
             generation: 0,
             display: IccProfile::srgb(),
+            sharp: false,
         }
     }
 
@@ -218,6 +222,12 @@ impl Viewer {
     /// has been shown.
     pub fn zoom(&self) -> Option<f32> {
         self.placement.transform.map(|t| t.zoom)
+    }
+
+    /// Whether every visible tile was drawn at the right level on the last
+    /// frame (for the `--debug` readout).
+    pub fn sharp(&self) -> bool {
+        self.sharp
     }
 
     /// The screen's colour profile. A different one starts a new
@@ -233,6 +243,7 @@ impl Viewer {
         self.placement = Placement::default();
         self.layout = None;
         self.made = None;
+        self.sharp = false;
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
@@ -379,6 +390,7 @@ impl Viewer {
             .copied()
             .filter(|id| !self.gpu.contains(generation, *id))
             .collect();
+        self.sharp = missing.is_empty();
         worker.want_tiles(
             &TileRequest {
                 generation,

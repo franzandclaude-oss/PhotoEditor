@@ -3,6 +3,7 @@
 //! pumps the session every frame, and draws what the session's view says,
 //! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
 
+use crate::debug::Readout;
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
@@ -55,6 +56,8 @@ pub struct PhotoEditorApp {
     /// queue was busy.
     was_focused: bool,
     was_saving: bool,
+    /// The `--debug` readout, when asked for.
+    debug: Option<Readout>,
 }
 
 /// A question about versions, with what has been typed so far.
@@ -140,16 +143,91 @@ impl PhotoEditorApp {
             export_window: None,
             was_focused: true,
             was_saving: false,
+            debug: None,
         }
+    }
+
+    /// Shows the `--debug` readout: frame rate, open-to-sharp time and the
+    /// worker's tile counts.
+    pub fn show_debug(&mut self) {
+        self.debug = Some(Readout::default());
     }
 
     /// Opens `path`, as if it had been chosen in the Open dialog.
     pub fn open(&mut self, path: PathBuf) {
-        let _ = self.session.act(Action::Open(path), Instant::now());
+        let mut effects = Vec::new();
+        self.act(Action::Open(path), &mut effects);
     }
 
     fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
-        effects.extend(self.session.act(action, Instant::now()));
+        let now = Instant::now();
+        if let (Some(debug), Action::Open(path)) = (&mut self.debug, &action) {
+            let shown = self.session.view().photo.as_ref().map(|p| p.generation);
+            debug.timer.opened(path.clone(), now, shown);
+        }
+        effects.extend(self.session.act(action, now));
+    }
+
+    /// The `--debug` readout, in the top right corner over the photo.
+    fn debug_readout(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(debug) = &mut self.debug else {
+            return;
+        };
+        let now = Instant::now();
+        debug.rate.tick(now);
+        {
+            let view = self.session.view();
+            let shown = view
+                .photo
+                .as_ref()
+                .map(|p| (p.state.scan_path.as_path(), p.generation));
+            debug.timer.frame(now, shown, self.viewer.sharp());
+        }
+        let stats = self.session.worker().stats();
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        let mut lines = vec![
+            format!(
+                "{} frames in the last second; longest gap {} ms",
+                debug.rate.per_second(now),
+                debug.rate.longest_gap(now).as_millis()
+            ),
+            match frame.info().cpu_usage {
+                Some(seconds) => format!("drawing this window: {:.1} ms a frame", seconds * 1e3),
+                None => "drawing this window: not known yet".to_string(),
+            },
+        ];
+        lines.push(if debug.timer.waiting() {
+            "open to sharp: waiting…".to_string()
+        } else {
+            match debug.timer.last() {
+                Some((path, took)) => format!(
+                    "open to sharp: {:.2} s ({})",
+                    took.as_secs_f64(),
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                None => "open to sharp: nothing opened yet".to_string(),
+            }
+        });
+        lines.push(format!(
+            "tiles drawn {}, skipped {}",
+            stats.tiles_rendered, stats.tiles_skipped
+        ));
+        lines.push(format!(
+            "photo buffers {:.0} MB",
+            mb(self.session.memory().used())
+        ));
+        egui::Area::new(egui::Id::unique("debug-readout"))
+            .anchor(Align2::RIGHT_TOP, [-8.0, 48.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for line in &lines {
+                        ui.label(RichText::new(line).monospace().small());
+                    }
+                });
+            });
+        // Kept up to date while nothing else is drawing.
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 
     /// The strip of the folder's scans along the bottom, and the arrow keys
@@ -884,6 +962,8 @@ impl eframe::App for PhotoEditorApp {
                     }
                 }
             });
+
+        self.debug_readout(&ctx, frame);
 
         // Something under way is looked at again soon.
         let view = self.session.view();
