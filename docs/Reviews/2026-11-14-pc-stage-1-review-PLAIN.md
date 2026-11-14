@@ -14,6 +14,8 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 **And after the round 6 fixes (14 November):** all 505 tests pass on the PC, including the reviewer's new ones and the one that can only run on Windows. Billy also redid the dragging check with the fixed readout: 60 frames a second, the same while exporting, and no freeze anywhere near a second.
 
+**And after the final check's fix (14 November):** the Windows part of the "never overwrite" fix built on the PC for the first time, and all 515 tests pass, including the reviewer's new one: an export now stops and leaves alone a file that turns up at its name at the last moment. The test pictures and all 21 samples still pass. (The optional USB stick check wasn't run: there's no stick on the PC.)
+
 ## The four promises
 
 - **Every scan opens correctly.** All 21 of your samples open, show the right kind of scan and the right notice, draw on screen and export. Not one of them was changed by a single byte.

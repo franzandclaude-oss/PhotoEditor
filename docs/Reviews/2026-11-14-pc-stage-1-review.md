@@ -12,6 +12,8 @@ The Windows PC's review of stage 1 against the design's "done when" (design sect
 
 > **Round 6 fixes (R6-B1, R6-M1, R6-M2), checked on the PC (14 November, at `d364d81`, decision 34):** fmt, clippy and licences pass; `cargo test --workspace`: **505 passed, 0 failed, 2 ignored**, as expected. The Windows-only `the_held_scan_cannot_be_renamed_onto_the_destination_during_export` passes on its first run. The review's `review_round6` tests: all 3 pass. In release: golden largest difference **0**; **21 of 21** samples pass. R6-M2, the drag checks with the corrected readout (synthetic 120 file at 100%): **60 to 61 frames a second, longest gap 18 to 42 ms**; while it exports, **61 to 62, longest gap 26 to 64 ms**; no stall near a second (results file, Task 17 → Windows). The smoothness figures in section 2 now also rule out a stall of a second or more.
 
+> **R6-B1 at the commit step, checked on the PC (14 November, at `ca8608d`; code as of `a2a770f`, decision 35):** fmt, clippy and licences pass; this is the first build of the Windows half of `install.rs` (`MoveFileExW` without replace). `cargo test --workspace`: **515 passed, 0 failed, 3 ignored**, as expected. `review_round6_signoff --locked`: passes; the commit after the original arrived returns `DestinationChanged` and the original is kept. `review_round6`: 3 pass; `install` unit tests: 4 pass. In release: golden largest difference **0**; **21 of 21** samples pass. The optional FAT/exFAT stick run was not made: no stick on the PC.
+
 ## 1. The design's four conditions
 
 | Condition (design section 15) | Seen on the PC | From the Mac's record |

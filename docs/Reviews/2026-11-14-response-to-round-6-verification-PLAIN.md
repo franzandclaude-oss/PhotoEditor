@@ -4,7 +4,7 @@ The plain-English companion to `2026-11-14-response-to-round-6-verification.md`.
 
 ## The short answer
 
-The reviewer found one last gap in protecting your original. An export checked that its name was safe, and then, a moment later, wrote over whatever was there. If your original was moved onto that exact name in between, it was lost. Billy has closed that gap. Every check passes on the Mac: 517 tests, the golden pictures, and all 21 of your scans. Next the PC runs the checks, then the reviewer takes a final look.
+The reviewer found one last gap in protecting your original. An export checked that its name was safe, and then, a moment later, wrote over whatever was there. If your original was moved onto that exact name in between, it was lost. Billy has closed that gap. Every check passes on the Mac: 517 tests, the golden pictures, and all 21 of your scans. ~~Next the PC runs the checks~~. **The PC has now run them (14 November): the Windows part of the fix built first time, all 515 tests pass, the reviewer's new test passes (the export stops and leaves the arrived file alone), and the golden pictures and all 21 scans pass. The optional USB stick check wasn't run, as there is no stick on the PC.** Next the reviewer takes a final look.
 
 ## What changed
 

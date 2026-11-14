@@ -91,7 +91,9 @@ The image used the system's own exFAT driver, as a USB stick does, but it was no
 | Mac, the four gates | `a2a770f` | fmt, clippy, licences pass; `cargo test --workspace` **517 passed, 0 failed, 3 ignored** (507 at the snapshot, plus 10; the third ignored test is the run-by-hand install test) |
 | Mac, release | `a2a770f` | golden largest difference 0; 21 of 21 samples pass |
 | Mac, exFAT image | `a2a770f` | as above |
-| Windows | | to run (Next); expected **515 passed, 3 ignored** |
+| Windows (the PC) | `ca8608d` | fmt, clippy, licences pass (the first build of the Windows `install.rs`); `cargo test --workspace` **515 passed, 0 failed, 3 ignored**, as expected. `review_round6_signoff --locked`: passes, the commit returning `Err(DestinationChanged { .., kept_at: None })`. `review_round6` (pe-app, pe-engine): 3 pass. `install` unit tests: 4 pass, the by-hand one ignored |
+| Windows, release | `ca8608d` | golden largest difference 0; 21 of 21 samples pass, byte for byte unchanged |
+| Windows, FAT/exFAT stick | | not run: no stick on the PC (optional) |
 
 ## Next
 
