@@ -1,7 +1,8 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
-use crate::source::identity_at;
+use crate::install::{Moved, move_no_replace};
+use crate::source::{SourceStamp, stamp_at};
 use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -300,7 +301,8 @@ pub fn export_hooked(
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
     let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
-    refuse_the_scan(dest, scan)?;
+    // What is at `dest` now, which the user has agreed to replace.
+    let approved = refuse_the_scan(dest, scan)?;
     // Windows: the scan is held open without delete sharing, so the system
     // itself refuses a rename over it while the export runs.
     let _held = hold_scan(&scan.path);
@@ -347,7 +349,7 @@ pub fn export_hooked(
     if let Some(hook) = hooks.after_second_check {
         hook();
     }
-    temp.commit(dest).map_err(|_| save_failed())
+    temp.commit(dest, approved.as_ref())
 }
 
 /// `WouldOverwriteScan` if `dest` is the scan's own file, by identity: the
@@ -355,14 +357,18 @@ pub fn export_hooked(
 ///
 /// Both the file that was opened, wherever it is now (R6-B1: renamed or
 /// moved since), and whatever now has the scan's name are refused. Where
-/// the identity of the file opened, or of the one at `dest`, is not known,
-/// an existing `dest` is refused: it could be the scan.
-fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<(), EngineError> {
+/// the identity or modified time of the file opened, or of the one at
+/// `dest`, is not known, an existing `dest` is refused: it could be the
+/// scan, and what replaces it could not be checked.
+///
+/// Otherwise what is at `dest` now, if anything.
+fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<Option<SourceStamp>, EngineError> {
     // Nothing there (not even a link): it can't be the scan.
     if std::fs::symlink_metadata(dest).is_err() {
-        return Ok(());
+        return Ok(None);
     }
-    let may_be_opened = match (scan.source.file_id, identity_at(dest)) {
+    let there = stamp_at(dest).filter(|s| s.modified_ms.is_some() && s.file_id.is_some());
+    let may_be_opened = match (scan.source.file_id, there.and_then(|s| s.file_id)) {
         (Some(opened), Some(there)) => opened == there,
         _ => true,
     };
@@ -370,8 +376,36 @@ fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<(), EngineError> {
     if may_be_opened || has_its_name {
         Err(EngineError::WouldOverwriteScan)
     } else {
-        Ok(())
+        Ok(there)
     }
+}
+
+/// The `n`th name for a file set aside: `<dest>.replaced`, `.replaced.2`, …
+fn replaced_name(dest: &Path, n: u32) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    match n {
+        1 => name.push(".replaced"),
+        n => name.push(format!(".replaced.{n}")),
+    }
+    PathBuf::from(name)
+}
+
+/// Moves what is at `dest` to the first free `.replaced` name, never
+/// replacing anything. `None` if nothing is at `dest` now.
+fn set_aside(dest: &Path) -> std::io::Result<Option<(PathBuf, Moved)>> {
+    use std::io::ErrorKind;
+    for n in 1..=1000 {
+        let aside = replaced_name(dest, n);
+        match move_no_replace(dest, &aside) {
+            Ok(moved) => return Ok(Some((aside, moved))),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::other(
+        "no free name to set the old file aside",
+    ))
 }
 
 #[cfg(windows)]
@@ -430,10 +464,54 @@ impl TempFile {
         Err(std::io::Error::other("no free temporary name"))
     }
 
-    fn commit(mut self, dest: &Path) -> std::io::Result<()> {
-        std::fs::rename(&self.path, dest)?;
-        self.committed = true;
-        Ok(())
+    /// Puts the export at `dest` without ever replacing a file it was not
+    /// agreed to replace (R6-B1). `approved` is what was at `dest` when the
+    /// export began, if anything: it is moved aside to a `.replaced` name
+    /// and checked first, and deleted only once the export is in place.
+    /// Anything else found at `dest` is left there (`DestinationChanged`).
+    fn commit(mut self, dest: &Path, approved: Option<&SourceStamp>) -> Result<(), EngineError> {
+        let failed = || EngineError::SaveFailed(dest.to_path_buf());
+        let changed = |kept_at| EngineError::DestinationChanged {
+            dest: dest.to_path_buf(),
+            kept_at,
+        };
+        let same = |a: Option<SourceStamp>, b: &SourceStamp| a.is_some_and(|a| a.is_same_file(b));
+        let aside = match approved {
+            None => None,
+            Some(approved) => match set_aside(dest).map_err(|_| failed())? {
+                Some((aside, moved)) if same(moved.was, approved) => Some((aside, moved.now)),
+                // Not the file agreed to: it goes back.
+                Some((other, _)) => {
+                    let kept_at = move_no_replace(&other, dest).err().map(|_| other);
+                    return Err(changed(kept_at));
+                }
+                // Gone: nothing to replace.
+                None => None,
+            },
+        };
+        match move_no_replace(&self.path, dest) {
+            Ok(_) => {
+                self.committed = true;
+                // Deleted only if it is still the file set aside.
+                if let Some((aside, Some(set_aside))) = &aside
+                    && same(stamp_at(aside), set_aside)
+                {
+                    let _ = std::fs::remove_file(aside);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                // What was set aside goes back if its name is free again.
+                let kept_at = aside
+                    .map(|(aside, _)| aside)
+                    .filter(|aside| move_no_replace(aside, dest).is_err());
+                if err.kind() == std::io::ErrorKind::AlreadyExists || kept_at.is_some() {
+                    Err(changed(kept_at))
+                } else {
+                    Err(failed())
+                }
+            }
+        }
     }
 }
 

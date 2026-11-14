@@ -22,6 +22,28 @@ pub enum EngineError {
     SaveFailed(std::path::PathBuf),
     #[error("That export size can't be used: {0}.")]
     BadExportSize(String),
+    /// A file arrived at the export's name while it was being made (R6-B1).
+    /// Nothing was overwritten; `kept_at` is where the file that was there
+    /// is, if it could not be put back.
+    #[error("{}", destination_changed(dest, kept_at.as_deref()))]
+    DestinationChanged {
+        dest: std::path::PathBuf,
+        kept_at: Option<std::path::PathBuf>,
+    },
+}
+
+fn destination_changed(dest: &std::path::Path, kept_at: Option<&std::path::Path>) -> String {
+    let first = format!(
+        "Another file arrived at {} while exporting, so nothing was replaced. Export again to choose what to do.",
+        dest.display()
+    );
+    match kept_at {
+        Some(kept) => format!(
+            "{first} The file that was there is kept as {}.",
+            kept.display()
+        ),
+        None => first,
+    }
 }
 
 impl From<std::io::Error> for EngineError {

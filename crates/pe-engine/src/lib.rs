@@ -19,6 +19,7 @@ mod fingerprint;
 mod geometry;
 mod history;
 mod input_profile;
+mod install;
 mod linearize;
 mod memory;
 mod pyramid;

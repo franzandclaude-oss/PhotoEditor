@@ -289,12 +289,12 @@ fn read_tiff(path: &Path) -> (TiffSource<BufReader<fs::File>>, Samples) {
     (tiff, samples)
 }
 
-fn parts(dir: &Path) -> Vec<String> {
+fn leftovers(dir: &Path) -> Vec<String> {
     fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".part"))
+        .filter(|n| n.ends_with(".part") || n.contains(".replaced"))
         .collect()
 }
 
@@ -493,7 +493,7 @@ fn refuses_to_overwrite_scan() {
         );
     }
     assert_eq!(fs::read(&f.scan.path).unwrap(), before);
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn failed_export_leaves_no_partial_file() {
     );
     assert!(matches!(got, Err(EngineError::Cancelled)), "{got:?}");
     assert!(!dest.exists());
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[test]
@@ -542,19 +542,34 @@ fn concurrent_exports_to_one_destination() {
         geometry: Geometry { quarter_turns },
         ..EditDoc::default()
     });
-    std::thread::scope(|s| {
+    // Both start with the name free. Whichever finishes first is put in
+    // place; the other then finds a file it did not agree to replace and
+    // leaves it (R6-B1). Before, the second replaced the first.
+    let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = docs
             .iter()
             .map(|doc| s.spawn(|| f.export(doc, &tiff, &dest)))
             .collect();
-        for run in runs {
-            run.join().unwrap().unwrap();
-        }
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
     });
+    let done = results.iter().filter(|r| r.is_ok()).count();
+    let kept = results
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Err(EngineError::DestinationChanged { kept_at: None, .. })
+            )
+        })
+        .count();
+    assert!(
+        (done, kept) == (1, 1) || (done, kept) == (2, 0),
+        "{results:?}"
+    );
     let (tiff_file, _) = read_tiff(&dest);
     let page = tiff_file.image_page();
     assert!(matches!((page.width, page.height), (120, 80) | (80, 120)));
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 /// Exports with `hooks`, cancelling once the export is under way.
@@ -600,7 +615,7 @@ fn cancel_removes_only_its_own_temp() {
     for (i, path) in theirs.iter().enumerate() {
         assert_eq!(fs::read(path).unwrap(), [i as u8; 33]);
     }
-    assert_eq!(parts(f.dir.path()).len(), 2);
+    assert_eq!(leftovers(f.dir.path()).len(), 2);
 }
 
 #[test]
@@ -680,7 +695,7 @@ fn scan_swapped_in_before_rename_is_refused() {
         "{got:?}"
     );
     assert_eq!(fs::read(&f.scan.path).unwrap(), before);
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 // R6-B1: the scan opened is guarded wherever it now is, not the file that
@@ -698,7 +713,7 @@ fn a_renamed_scan_is_still_refused_as_the_destination() {
         "{got:?}"
     );
     assert_eq!(fs::read(&moved).unwrap(), before);
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 // On Windows the export holds the scan without delete sharing, so the
@@ -720,7 +735,7 @@ fn a_scan_renamed_onto_the_destination_during_export_is_refused() {
         "{got:?}"
     );
     assert_eq!(fs::read(&dest).unwrap(), before);
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[cfg(windows)]
@@ -739,7 +754,7 @@ fn the_held_scan_cannot_be_renamed_onto_the_destination_during_export() {
     assert_eq!(renamed.get(), Some(false), "the rename was not refused");
     assert_eq!(fs::read(&f.scan.path).unwrap(), before);
     assert_eq!(read_tiff(&dest).1.len(), 40 * 30 * 3);
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[test]
@@ -772,7 +787,7 @@ fn without_the_scans_identity_an_existing_file_is_never_replaced() {
     assert_eq!(fs::read(&existing).unwrap(), b"keep me");
     // A new file is still written.
     run(&f.out("new.tif")).unwrap();
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[test]
@@ -785,6 +800,110 @@ fn a_renamed_scan_still_exports_elsewhere() {
     hooked(&f, &dest, &ExportHooks::default()).unwrap();
     assert_eq!(read_tiff(&dest).1.len(), 40 * 30 * 3);
     assert_eq!(fs::read(&moved).unwrap(), before);
+}
+
+// R6-B1, the sign-off check: the export is put in place in one step that
+// never replaces a file the export did not agree to replace.
+
+fn is_tiff_export(path: &Path) -> bool {
+    read_tiff(path).1.len() == 40 * 30 * 3
+}
+
+#[test]
+fn a_file_arriving_at_a_new_destination_after_the_last_check_is_kept() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    let arrives = || fs::write(&dest, b"theirs").unwrap();
+    let hooks = ExportHooks {
+        after_second_check: Some(&arrives),
+        ..ExportHooks::default()
+    };
+    let got = hooked(&f, &dest, &hooks);
+    assert!(
+        matches!(
+            got,
+            Err(EngineError::DestinationChanged { kept_at: None, .. })
+        ),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn replace_puts_the_export_where_the_approved_file_was() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    hooked(&f, &dest, &ExportHooks::default()).unwrap();
+    assert!(is_tiff_export(&dest));
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn a_different_file_swapped_in_for_the_approved_one_is_kept() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let swap = || {
+        fs::remove_file(&dest).unwrap();
+        fs::write(&dest, b"someone else's").unwrap();
+    };
+    let hooks = ExportHooks {
+        after_second_check: Some(&swap),
+        ..ExportHooks::default()
+    };
+    let got = hooked(&f, &dest, &hooks);
+    assert!(
+        matches!(
+            got,
+            Err(EngineError::DestinationChanged { kept_at: None, .. })
+        ),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"someone else's");
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn the_moved_scan_swapped_in_for_the_approved_file_is_kept() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    // Moved before the export, so nothing holds it (Windows) either.
+    let moved = f.out("moved.tif");
+    fs::rename(&f.scan.path, &moved).unwrap();
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let swap = || {
+        fs::remove_file(&dest).unwrap();
+        fs::rename(&moved, &dest).unwrap();
+    };
+    let hooks = ExportHooks {
+        after_second_check: Some(&swap),
+        ..ExportHooks::default()
+    };
+    let got = hooked(&f, &dest, &hooks);
+    assert!(
+        matches!(got, Err(EngineError::DestinationChanged { .. })),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), before);
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn an_approved_file_gone_before_the_end_is_simply_not_there_to_replace() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let gone = || fs::remove_file(&dest).unwrap();
+    let hooks = ExportHooks {
+        after_second_check: Some(&gone),
+        ..ExportHooks::default()
+    };
+    hooked(&f, &dest, &hooks).unwrap();
+    assert!(is_tiff_export(&dest));
+    assert!(leftovers(f.dir.path()).is_empty());
 }
 
 #[test]
@@ -803,7 +922,7 @@ fn bad_sizes_are_refused_by_export_too() {
         let got = f.export(&EditDoc::default(), &bad_spec, &dest);
         assert!(matches!(got, Err(EngineError::BadExportSize(_))), "{got:?}");
         assert_eq!(fs::read(&dest).unwrap(), b"keep me");
-        assert!(parts(f.dir.path()).is_empty());
+        assert!(leftovers(f.dir.path()).is_empty());
     }
 }
 
@@ -831,7 +950,7 @@ fn oversized_jpeg_is_refused_before_allocation() {
     assert!(matches!(got, Err(EngineError::TooLarge { .. })), "{got:?}");
     assert_eq!(small.used(), 0);
     assert!(!dest.exists());
-    assert!(parts(f.dir.path()).is_empty());
+    assert!(leftovers(f.dir.path()).is_empty());
     // A TIFF streams: no whole-image buffer, so it is not refused.
     let tiff = spec(TIFF16, ExportSize::LongEdgePx(4000), OutputProfile::Source);
     let tiff_dest = f.out("big.tif");
