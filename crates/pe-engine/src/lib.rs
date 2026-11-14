@@ -14,6 +14,7 @@ mod cache;
 mod classify;
 mod doc;
 mod error;
+mod export;
 mod fingerprint;
 mod geometry;
 mod history;
@@ -31,6 +32,10 @@ pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
+pub use export::{
+    ExportFormat, ExportSize, ExportSpec, OutputProfile, ResolvedExport, output_pixels,
+    resolve_export, resolve_output_profile, validate_spec,
+};
 pub use fingerprint::Fingerprint;
 pub use geometry::Geometry;
 pub use history::History;

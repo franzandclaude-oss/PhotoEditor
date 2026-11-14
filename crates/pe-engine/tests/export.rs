@@ -82,3 +82,121 @@ fn resizer_refuses_a_zero_side() {
         ));
     }
 }
+
+// ------------------------------------------------------ sizes and profiles
+
+use pe_engine::{
+    ExportFormat, ExportSize, ExportSpec, OutputProfile, output_pixels, resolve_export,
+    validate_spec,
+};
+use pe_io::limits::{MAX_PIXELS, MAX_SIDE};
+
+fn tiff(size: ExportSize) -> ExportSpec {
+    ExportSpec {
+        format: ExportFormat::Tiff {
+            sixteen_bit: true,
+            lzw: true,
+        },
+        size,
+        profile: OutputProfile::Source,
+    }
+}
+
+fn jpeg(size: ExportSize, quality: u8) -> ExportSpec {
+    ExportSpec {
+        format: ExportFormat::Jpeg { quality },
+        size,
+        profile: OutputProfile::Srgb,
+    }
+}
+
+#[test]
+fn output_pixels_values() {
+    let print = ExportSize::Print {
+        long_edge_mm: 200.0,
+        ppi: 360.0,
+    };
+    assert_eq!(output_pixels(&print, 6000, 4000).unwrap(), (2835, 1890));
+    assert_eq!(output_pixels(&print, 4000, 6000).unwrap(), (1890, 2835));
+    assert_eq!(
+        output_pixels(&ExportSize::LongEdgePx(2048), 4500, 3000).unwrap(),
+        (2048, 1365)
+    );
+    assert_eq!(
+        output_pixels(&ExportSize::Original, 4500, 3000).unwrap(),
+        (4500, 3000)
+    );
+}
+
+fn bad(result: Result<impl std::fmt::Debug, EngineError>) -> bool {
+    matches!(result, Err(EngineError::BadExportSize(_)))
+}
+
+#[test]
+fn export_size_validation() {
+    let print = |long_edge_mm: f32, ppi: f32| ExportSize::Print { long_edge_mm, ppi };
+    let refused_alone = [
+        tiff(ExportSize::LongEdgePx(0)),
+        tiff(ExportSize::LongEdgePx(MAX_SIDE + 1)),
+        tiff(print(0.0, 300.0)),
+        tiff(print(-10.0, 300.0)),
+        tiff(print(f32::NAN, 300.0)),
+        tiff(print(f32::INFINITY, 300.0)),
+        tiff(print(5001.0, 300.0)),
+        tiff(print(200.0, 0.0)),
+        tiff(print(200.0, -10.0)),
+        tiff(print(200.0, f32::NAN)),
+        tiff(print(200.0, f32::INFINITY)),
+        tiff(print(200.0, 10_001.0)),
+        jpeg(ExportSize::Original, 0),
+        jpeg(ExportSize::Original, 101),
+    ];
+    for spec in &refused_alone {
+        assert!(bad(validate_spec(spec)), "{spec:?}");
+        assert!(bad(resolve_export(spec, 4000, 3000, 3)), "{spec:?}");
+    }
+    // Fine alone, refused for the picture.
+    assert!(validate_spec(&tiff(ExportSize::LongEdgePx(100))).is_ok());
+    assert!(bad(resolve_export(
+        &tiff(ExportSize::LongEdgePx(100)),
+        23_651,
+        3,
+        3
+    )));
+    let huge = tiff(ExportSize::LongEdgePx(100_000));
+    assert!(validate_spec(&huge).is_ok());
+    const { assert!(100_000u64 * 100_000 > MAX_PIXELS) };
+    assert!(bad(resolve_export(&huge, 5000, 5000, 3)));
+    assert!(bad(resolve_export(
+        &jpeg(ExportSize::LongEdgePx(70_000), 90),
+        7000,
+        100,
+        3
+    )));
+    // And what is fine is fine.
+    let ok = resolve_export(&jpeg(ExportSize::LongEdgePx(2048), 90), 4500, 3000, 1).unwrap();
+    assert_eq!((ok.width, ok.height, ok.out_channels), (2048, 1365, 3));
+    assert_eq!(ok.whole_image_bytes, Some(2048 * 1365 * 3));
+    let grey = resolve_export(&tiff(ExportSize::Original), 4500, 3000, 1).unwrap();
+    assert_eq!((grey.out_channels, grey.whole_image_bytes), (1, None));
+}
+
+#[test]
+fn grey_scan_and_colour_profile_rules() {
+    let with = |profile| ExportSpec {
+        profile,
+        ..tiff(ExportSize::Original)
+    };
+    // A grey scan in a colour profile exports as neutral colour.
+    let rgb = resolve_export(&with(OutputProfile::AdobeRgb), 100, 80, 1).unwrap();
+    assert_eq!(rgb.out_channels, 3);
+    // A colour scan can't be written in a grey profile yet.
+    assert!(bad(resolve_export(
+        &with(OutputProfile::GrayGamma22),
+        100,
+        80,
+        3
+    )));
+    let grey = resolve_export(&with(OutputProfile::GrayGamma22), 100, 80, 1).unwrap();
+    assert_eq!(grey.out_channels, 1);
+}
