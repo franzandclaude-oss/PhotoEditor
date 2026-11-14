@@ -19,7 +19,7 @@
 
 use crate::dirs::AppDirs;
 use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
-use crate::export::folder_memory::load_folder_memory;
+use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -30,7 +30,7 @@ use pe_engine::{
     TileId, build_reduced, hash_source, load_scan_hooked, reduced_bytes_needed,
     resolve_effective_input_profile, scan_bytes_needed,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,8 @@ pub struct LoadedPhoto {
     /// How the stored edits were found.
     pub outcome: OpenOutcome,
     pub notice: Option<Notice>,
+    /// What the app remembers about the scan's folder.
+    pub remembered: FolderMemory,
 }
 
 /// Work for the background.
@@ -102,6 +104,14 @@ pub enum Job {
         photo: PhotoId,
         request: u64,
         path: PathBuf,
+    },
+    /// Remember `memory` for the folder of scans `folder`. `seq` orders the
+    /// writes: one that has been overtaken by a newer one for the same
+    /// folder writes nothing.
+    RememberFolder {
+        folder: PathBuf,
+        memory: FolderMemory,
+        seq: u64,
     },
     /// Read and parse the colour profile of the screen the window is on,
     /// so that no file is read on the UI thread.
@@ -307,6 +317,9 @@ struct Shared {
     tiles: Mutex<Tiles>,
     tiles_rendered: AtomicU64,
     tiles_skipped: AtomicU64,
+    /// The newest folder-memory write made for each folder. Held while
+    /// writing, so the writes to one folder happen in order.
+    folder_writes: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl Shared {
@@ -397,6 +410,7 @@ impl Worker {
             tiles: Mutex::new(Tiles::default()),
             tiles_rendered: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
+            folder_writes: Mutex::new(HashMap::new()),
         });
         let for_loads = Arc::clone(&shared);
         // If the thread cannot be started, loads are never answered; the
@@ -477,6 +491,25 @@ impl Worker {
                         path,
                         result,
                     });
+                });
+            }
+            Job::RememberFolder {
+                folder,
+                memory,
+                seq,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let mut written = lock(&shared.folder_writes);
+                    let newest = written.get(&folder).copied();
+                    if newest.is_some_and(|newest| newest >= seq) {
+                        return;
+                    }
+                    // Not being remembered is no reason to bother the
+                    // user: the folder simply starts from the defaults.
+                    if save_folder_memory(&shared.dirs.config, &folder, &memory).is_ok() {
+                        written.insert(folder, seq);
+                    }
                 });
             }
             Job::DisplayProfile { monitor, source } => {
@@ -720,6 +753,7 @@ fn run_load(
         state,
         outcome,
         notice,
+        remembered,
     })
 }
 

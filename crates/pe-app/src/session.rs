@@ -25,6 +25,7 @@
 use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
 use crate::display_profile::MonitorId;
+use crate::export::folder_memory::FolderMemory;
 use crate::photo_state::{
     Doubt, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution, ScanMatch,
     Unsaved, may_leave,
@@ -33,7 +34,7 @@ use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQu
 use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, TileCache,
+    EditDoc, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, TileCache,
     resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
@@ -290,6 +291,8 @@ struct OpenPhoto {
     state: PhotoState,
     outcome: OpenOutcome,
     notice: Option<Notice>,
+    /// What the app remembers about the scan's folder.
+    remembered: FolderMemory,
     rebuild: RebuildState,
     rebuild_error: Option<String>,
     debounce: Debounce,
@@ -402,6 +405,8 @@ pub struct Session {
     next_profile_request: u64,
     /// How many profile reads have come back, used or not.
     profile_results: u64,
+    /// Orders the folder-memory writes.
+    next_folder_write: u64,
     /// Display profiles read by the worker, for the window.
     display_reads: Vec<(MonitorId, IccProfile)>,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
@@ -445,6 +450,7 @@ impl Session {
             next_generation: 1,
             next_profile_request: 1,
             profile_results: 0,
+            next_folder_write: 0,
             display_reads: Vec::new(),
             preview_override: None,
         }
@@ -508,7 +514,11 @@ impl Session {
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
-            Action::Edit(edit) => self.change(now, |state| state.edit(edit)),
+            Action::Edit(edit) => {
+                let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
+                self.change(now, |state| state.edit(edit));
+                self.remember_film(before);
+            }
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
                 let mut refused = false;
@@ -766,6 +776,28 @@ impl Session {
     // ------------------------------------------------------------ changes
 
     /// A change to the open photo's edits, unless it is frozen.
+    /// After an edit: when the film or "souped" has changed, the scan's
+    /// folder remembers it, as the starting point for its other scans.
+    /// Written by the worker, so nothing is written on the UI thread.
+    fn remember_film(&mut self, before: Option<FilmSetup>) {
+        let (Some(photo), Some(before)) = (&mut self.open, before) else {
+            return;
+        };
+        let film = &photo.state.doc().film;
+        let changed = before.film != film.film || before.souped != film.souped;
+        let folder = photo.state.scan_path.parent();
+        let (Some(folder), true) = (folder, changed) else {
+            return;
+        };
+        photo.remembered.film = Some(film.clone());
+        self.next_folder_write += 1;
+        self.worker.submit(Job::RememberFolder {
+            folder: folder.to_path_buf(),
+            memory: photo.remembered.clone(),
+            seq: self.next_folder_write,
+        });
+    }
+
     fn change(&mut self, now: Instant, change: impl FnOnce(&mut PhotoState)) {
         match &mut self.open {
             Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
@@ -1225,6 +1257,7 @@ impl Session {
             state,
             outcome,
             notice,
+            remembered,
             ..
         } = loaded;
         self.open = Some(OpenPhoto {
@@ -1245,6 +1278,7 @@ impl Session {
             state,
             outcome,
             notice,
+            remembered,
         });
         let _ = loading;
         // A snapshot held for this scan after a failure is taken over by
