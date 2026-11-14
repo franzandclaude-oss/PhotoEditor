@@ -1,12 +1,22 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
-use crate::{EditDoc, EngineError, Scan};
+use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
+use pe_color::{Ch, FromWorking, quantize_u8, quantize_u16};
 use pe_io::limits::{MAX_PIXELS, MAX_SIDE};
+use pe_io::{
+    Channels, ExportMeta, JpegWriteOpts, SampleDepth, Samples, TiffWriteOpts, TiffWriter,
+    write_jpeg,
+};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// The longest a JPEG's side can be.
 const JPEG_MAX_SIDE: u32 = 65_535;
@@ -220,4 +230,480 @@ pub fn resolve_output_profile(
         ));
     }
     Ok(profile)
+}
+
+// ------------------------------------------------------------- exporting
+
+/// Test hooks around the last identity check, before the rename.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ExportHooks<'a> {
+    pub before_second_check: Option<&'a dyn Fn()>,
+    pub after_second_check: Option<&'a dyn Fn()>,
+}
+
+/// Rows rendered together, in parallel.
+const BAND: u32 = 64;
+/// Bands rendered at once.
+const BANDS_AT_ONCE: usize = 4;
+
+/// Writes `doc` applied to `scan` to `dest` as `spec` asks.
+///
+/// `renderer` is built on `scan.level0_only()`: an export holds level 0 and
+/// nothing else (R2-B4). The pixels go only into a new temporary file of
+/// its own beside `dest`, renamed over `dest` when complete; on any error
+/// or cancel that file, and only that file, is deleted (B3). `dest` is
+/// refused if it is the scan itself, checked by file identity before
+/// anything is written and again just before the rename.
+#[allow(clippy::too_many_arguments)]
+pub fn export(
+    renderer: &Renderer,
+    scan: &Scan,
+    doc: &EditDoc,
+    spec: &ExportSpec,
+    meta: Option<&ExportMeta>,
+    dest: &Path,
+    mem: &Arc<ScanMemory>,
+    p: &Progress,
+) -> Result<(), EngineError> {
+    export_hooked(
+        renderer,
+        scan,
+        doc,
+        spec,
+        meta,
+        dest,
+        mem,
+        p,
+        &ExportHooks::default(),
+    )
+}
+
+/// [`export`], with test hooks.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn export_hooked(
+    renderer: &Renderer,
+    scan: &Scan,
+    doc: &EditDoc,
+    spec: &ExportSpec,
+    meta: Option<&ExportMeta>,
+    dest: &Path,
+    mem: &Arc<ScanMemory>,
+    p: &Progress,
+    hooks: &ExportHooks,
+) -> Result<(), EngineError> {
+    // Everything that can be known first is checked first: nothing is
+    // created or touched before this.
+    let level = &*scan.level0;
+    let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
+    let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
+    let profile = resolve_output_profile(spec, scan, doc)?;
+    refuse_the_scan(dest, &scan.path)?;
+    // Windows: the scan is held open without delete sharing, so the system
+    // itself refuses a rename over it while the export runs.
+    let _held = hold_scan(&scan.path);
+
+    // A JPEG's one buffer is granted before it is made (R2-M3).
+    let _grant = match resolved.whole_image_bytes {
+        Some(bytes) => Some(
+            mem.reserve(bytes)
+                .ok_or_else(|| EngineError::too_large(bytes))?,
+        ),
+        None => None,
+    };
+
+    let save_failed = || EngineError::SaveFailed(dest.to_path_buf());
+    let (temp, file) = TempFile::create(dest).map_err(|_| save_failed())?;
+    let ppi = match spec.size {
+        ExportSize::Print { ppi, .. } => Some(ppi),
+        _ => scan.meta.dpi,
+    };
+
+    let written = write_pixels(
+        renderer,
+        doc,
+        spec,
+        &resolved,
+        &profile,
+        meta,
+        ppi,
+        file,
+        (src_w, src_h, level.channels),
+        p,
+    );
+    match written {
+        Ok(()) => {}
+        Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
+        Err(err @ (EngineError::TooLarge { .. } | EngineError::Color(_))) => return Err(err),
+        Err(_) => return Err(save_failed()),
+    }
+
+    if let Some(hook) = hooks.before_second_check {
+        hook();
+    }
+    refuse_the_scan(dest, &scan.path)?;
+    if let Some(hook) = hooks.after_second_check {
+        hook();
+    }
+    temp.commit(dest).map_err(|_| save_failed())
+}
+
+/// `WouldOverwriteScan` if `dest` is the scan's own file, by identity: the
+/// same file reached by another spelling, link or drive mapping counts.
+fn refuse_the_scan(dest: &Path, scan: &Path) -> Result<(), EngineError> {
+    match same_file::is_same_file(dest, scan) {
+        Ok(true) => Err(EngineError::WouldOverwriteScan),
+        // Not the scan, or `dest` does not exist (so it can't be the scan).
+        _ => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn hold_scan(scan: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ only: no write and no delete (rename) sharing.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x0000_0001)
+        .open(scan)
+        .ok()
+}
+
+#[cfg(not(windows))]
+fn hold_scan(_scan: &Path) -> Option<std::fs::File> {
+    None
+}
+
+/// The export's own temporary file: `.<dest name>.<16 hex digits>.part`
+/// beside `dest`, new by construction, deleted on drop unless committed.
+struct TempFile {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl TempFile {
+    fn create(dest: &Path) -> std::io::Result<(Self, std::fs::File)> {
+        let folder = match dest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for attempt in 0u64..32 {
+            let path = folder.join(format!(".{name}.{:016x}.part", random(attempt)));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    return Ok((
+                        TempFile {
+                            path,
+                            committed: false,
+                        },
+                        file,
+                    ));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::other("no free temporary name"))
+    }
+
+    fn commit(mut self, dest: &Path) -> std::io::Result<()> {
+        std::fs::rename(&self.path, dest)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// 64 bits that differ from call to call: the time, the process and a
+/// count, mixed.
+fn random(attempt: u64) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    h.write_u128(now);
+    h.write_u32(std::process::id());
+    h.write_u64(attempt);
+    h.finish()
+}
+
+/// Renders, resizes, converts and writes every row into `file`, then
+/// flushes and syncs it.
+#[allow(clippy::too_many_arguments)]
+fn write_pixels(
+    renderer: &Renderer,
+    doc: &EditDoc,
+    spec: &ExportSpec,
+    resolved: &ResolvedExport,
+    profile: &IccProfile,
+    meta: Option<&ExportMeta>,
+    ppi: Option<f32>,
+    file: std::fs::File,
+    (src_w, src_h, src_ch): (u32, u32, u8),
+    p: &Progress,
+) -> Result<(), EngineError> {
+    let out_ch = resolved.out_channels;
+    let (out_w, out_h) = (resolved.width, resolved.height);
+    let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
+    let to_out = FromWorking::new(profile, ch(src_ch), ch(out_ch))?;
+    let mut resizer = Resizer::new(src_w, src_h, out_w, out_h, src_ch)?;
+    let mut sink = Sink::new(spec, resolved, profile, meta, ppi, &file)?;
+
+    let row_len = src_w as usize * usize::from(src_ch);
+    let mut converted = vec![0.0f32; out_w as usize * usize::from(out_ch)];
+    // The first failure while taking rows; the rest are skipped.
+    let failed: std::cell::RefCell<Option<EngineError>> = std::cell::RefCell::new(None);
+    let mut take = |done: &[f32]| {
+        if failed.borrow().is_none() {
+            to_out.apply(done, &mut converted);
+            if let Err(err) = sink.take_row(&converted) {
+                *failed.borrow_mut() = Some(err);
+            }
+        }
+    };
+    let mut y0 = 0u32;
+    while y0 < src_h {
+        if p.cancel.load(Ordering::SeqCst) {
+            return Err(EngineError::Cancelled);
+        }
+        // A few bands at once, rendered in parallel, used in order.
+        let starts: Vec<u32> = (0..BANDS_AT_ONCE as u32)
+            .map(|i| y0 + i * BAND)
+            .filter(|y| *y < src_h)
+            .collect();
+        let bands: Vec<Result<Vec<f32>, EngineError>> = starts
+            .par_iter()
+            .map(|&y| {
+                let rows = BAND.min(src_h - y);
+                let len = rows as usize * row_len;
+                let mut band = Vec::new();
+                band.try_reserve_exact(len)
+                    .map_err(|_| EngineError::too_large(len as u64 * 4))?;
+                band.resize(len, 0.0);
+                renderer.working_rows(doc, y, rows, &mut band)?;
+                Ok(band)
+            })
+            .collect();
+        for band in bands {
+            for row in band?.chunks_exact(row_len) {
+                resizer.push_row(row, &mut take);
+            }
+        }
+        if let Some(err) = failed.borrow_mut().take() {
+            return Err(err);
+        }
+        y0 = y0.saturating_add(BAND * BANDS_AT_ONCE as u32);
+        (p.report)(y0.min(src_h) as f32 / src_h as f32);
+    }
+    resizer.finish(&mut take);
+    drop(take);
+    if let Some(err) = failed.into_inner() {
+        return Err(err);
+    }
+    if p.cancel.load(Ordering::SeqCst) {
+        return Err(EngineError::Cancelled);
+    }
+    sink.finish(file)
+}
+
+/// Rows handed to the TIFF writer at a time.
+const WRITE_ROWS: usize = 64;
+
+/// Where converted rows (encoded values, 0 to 1) go, in order.
+struct Sink {
+    /// Values per output pixel: 1 or 3.
+    channels: usize,
+    width: usize,
+    /// The next row's number, for the 8-bit dither.
+    y: u32,
+    kind: SinkKind,
+}
+
+enum SinkKind {
+    Tiff {
+        writer: TiffWriter,
+        sixteen_bit: bool,
+        /// Rows not yet handed to the writer, and the first one's number.
+        rows: Vec<f32>,
+        first: u32,
+    },
+    Jpeg {
+        rgb: Vec<u8>,
+        opts: JpegWriteOpts,
+    },
+}
+
+impl Sink {
+    fn new(
+        spec: &ExportSpec,
+        resolved: &ResolvedExport,
+        profile: &IccProfile,
+        meta: Option<&ExportMeta>,
+        ppi: Option<f32>,
+        file: &std::fs::File,
+    ) -> Result<Self, EngineError> {
+        let (width, height) = (resolved.width, resolved.height);
+        let channels = usize::from(resolved.out_channels);
+        let kind = match spec.format {
+            ExportFormat::Tiff { sixteen_bit, lzw } => {
+                let opts = TiffWriteOpts {
+                    width,
+                    height,
+                    channels: if channels == 1 {
+                        Channels::Gray
+                    } else {
+                        Channels::Rgb
+                    },
+                    depth: if sixteen_bit {
+                        SampleDepth::U16
+                    } else {
+                        SampleDepth::U8
+                    },
+                    lzw,
+                    icc: Some(profile.bytes().to_vec()),
+                    ppi,
+                    meta: meta.cloned(),
+                };
+                SinkKind::Tiff {
+                    writer: TiffWriter::create(file.try_clone()?, opts)?,
+                    sixteen_bit,
+                    rows: Vec::new(),
+                    first: 0,
+                }
+            }
+            ExportFormat::Jpeg { quality } => {
+                let bytes = resolved.whole_image_bytes.unwrap_or(0);
+                let mut rgb = Vec::new();
+                rgb.try_reserve_exact(bytes as usize)
+                    .map_err(|_| EngineError::too_large(bytes))?;
+                SinkKind::Jpeg {
+                    rgb,
+                    opts: JpegWriteOpts {
+                        width,
+                        height,
+                        quality,
+                        icc: profile.bytes().to_vec(),
+                        ppi,
+                        meta: meta.cloned(),
+                    },
+                }
+            }
+        };
+        Ok(Sink {
+            channels,
+            width: width as usize,
+            y: 0,
+            kind,
+        })
+    }
+
+    fn take_row(&mut self, row: &[f32]) -> Result<(), EngineError> {
+        let y = self.y;
+        self.y += 1;
+        match &mut self.kind {
+            SinkKind::Tiff {
+                writer,
+                sixteen_bit,
+                rows,
+                first,
+            } => {
+                rows.extend_from_slice(row);
+                if rows.len() >= row.len() * WRITE_ROWS {
+                    flush_rows(
+                        writer,
+                        *sixteen_bit,
+                        rows,
+                        self.channels,
+                        self.width,
+                        *first,
+                    )?;
+                    *first = y + 1;
+                }
+            }
+            SinkKind::Jpeg { rgb, .. } => {
+                let mut out = vec![0u8; row.len()];
+                quantize_u8(row, &mut out, 0, y, self.channels as u32);
+                rgb.extend_from_slice(&out);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, file: std::fs::File) -> Result<(), EngineError> {
+        match self.kind {
+            SinkKind::Tiff {
+                mut writer,
+                sixteen_bit,
+                mut rows,
+                first,
+            } => {
+                if !rows.is_empty() {
+                    flush_rows(
+                        &mut writer,
+                        sixteen_bit,
+                        &mut rows,
+                        self.channels,
+                        self.width,
+                        first,
+                    )?;
+                }
+                writer.finish()?;
+            }
+            SinkKind::Jpeg { rgb, opts } => {
+                let mut out = std::io::BufWriter::new(file.try_clone()?);
+                write_jpeg(&mut out, opts, &rgb)?;
+                out.flush()?;
+            }
+        }
+        file.sync_all()?;
+        Ok(())
+    }
+}
+
+/// Quantises the rows waiting and hands them to the writer. `first` is the
+/// first one's row number (for the 8-bit dither).
+fn flush_rows(
+    writer: &mut TiffWriter,
+    sixteen_bit: bool,
+    rows: &mut Vec<f32>,
+    channels: usize,
+    width: usize,
+    first: u32,
+) -> Result<(), EngineError> {
+    let samples = if sixteen_bit {
+        let mut out = vec![0u16; rows.len()];
+        quantize_u16(rows, &mut out);
+        Samples::U16(out)
+    } else {
+        let row_len = width * channels;
+        let mut out = vec![0u8; rows.len()];
+        for (i, (src, dst)) in rows
+            .chunks_exact(row_len)
+            .zip(out.chunks_exact_mut(row_len))
+            .enumerate()
+        {
+            quantize_u8(src, dst, 0, first + i as u32, channels as u32);
+        }
+        Samples::U8(out)
+    };
+    writer.write_rows(&samples)?;
+    rows.clear();
+    Ok(())
 }

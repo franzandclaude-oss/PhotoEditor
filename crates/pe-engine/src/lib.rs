@@ -33,8 +33,8 @@ pub use classify::classify;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
 pub use export::{
-    ExportFormat, ExportSize, ExportSpec, OutputProfile, ResolvedExport, output_pixels,
-    resolve_export, resolve_output_profile, validate_spec,
+    ExportFormat, ExportHooks, ExportSize, ExportSpec, OutputProfile, ResolvedExport, export,
+    export_hooked, output_pixels, resolve_export, resolve_output_profile, validate_spec,
 };
 pub use fingerprint::Fingerprint;
 pub use geometry::Geometry;

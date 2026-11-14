@@ -2541,12 +2541,14 @@ dependencies = [
  "pe-io",
  "pe-testkit",
  "rayon",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "winapi-util",
  "windows-sys 0.61.2",
+ "zune-jpeg",
 ]
 
 [[package]]
