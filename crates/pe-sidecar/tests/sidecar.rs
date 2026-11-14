@@ -1518,6 +1518,26 @@ fn a_damaged_profile_table_is_refused() {
             "a table entry that is not a profile",
             Box::new(|v| v["profiles"][0] = "bm90IGEgcHJvZmlsZQ==".into()),
         ),
+        (
+            // IH-14: every version still finds its profile, but the table
+            // holds one profile twice.
+            "the same profile twice in the table",
+            Box::new(|v| {
+                let again = v["profiles"][0].clone();
+                let table = v["profiles"].as_array_mut().unwrap();
+                table.push(again);
+                let place = table.len() - 1;
+                v["versions"][1]["profile"] = place.into();
+            }),
+        ),
+        (
+            "more replaced lineages than the format allows",
+            Box::new(|v| {
+                v["supersedes"] = (0..=pe_sidecar::MAX_SUPERSEDES)
+                    .map(|i| serde_json::Value::from(format!("l{i}")))
+                    .collect();
+            }),
+        ),
     ];
     for (what, damage) in cases {
         assert_eq!(plant_damaged(&s, damage), Outcome::Corrupt, "{what}");
@@ -1647,4 +1667,55 @@ fn a_container_with_trailing_bytes_or_none_is_refused() {
     assert!(!pe_sidecar::container_is_acceptable(
         &good[..good.len() - 1]
     ));
+}
+
+// ---------------------------------------------------- a fixed format 1 file (IH-14)
+
+#[test]
+fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_2() {
+    // `tests/data/format1_custom_profile.pedit` was written by the code at
+    // `6342870`, the commit before format 2, not by today's serialiser:
+    // three versions (Adobe RGB from a file turned once; the same, turned
+    // twice; a copy of that with Auto), the second current, save count 7, a
+    // fixed lineage. In
+    // format 1 each version holds its own copy of the profile.
+    let (_dir, path) = place();
+    fs::copy("tests/data/format1_custom_profile.pedit", &path).unwrap();
+    let s = load_main_only(&path).unwrap();
+    assert_eq!(s.format_version, pe_sidecar::FORMAT_VERSION);
+    assert_eq!(s.save_count, 7);
+    assert_eq!(s.lineage, "0123456789abcdef0123456789abcdef");
+    assert_eq!(s.fingerprint.sample_hash, "f0rmat1f1xture");
+    assert_eq!(s.current, 1);
+    let names: Vec<&str> = s.versions.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["Version 1", "Second", "No profile"]);
+    let turns: Vec<u8> = s
+        .versions
+        .iter()
+        .map(|v| v.doc.geometry.quarter_turns)
+        .collect();
+    assert_eq!(turns, [1, 2, 2]);
+    let adobe =
+        base64::engine::general_purpose::STANDARD.encode(pe_color::IccProfile::adobe_rgb().bytes());
+    for v in &s.versions[..2] {
+        match &v.doc.input_profile {
+            InputProfileChoice::Custom { name, icc_base64 } => {
+                assert_eq!(name, "Adobe RGB (file)");
+                assert_eq!(&**icc_base64, adobe);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(s.versions[2].doc.input_profile, InputProfileChoice::Auto);
+
+    // Saved again, it is format 2, with the profile once in the table.
+    save(&path, &s, None).unwrap();
+    let saved = fs::read(&path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("edit.json").unwrap(), &mut json).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["format_version"], 2);
+    assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(load_main_only(&path).unwrap(), s);
 }

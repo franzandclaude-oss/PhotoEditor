@@ -820,7 +820,7 @@ impl PhotoState {
                         let old = &self.last_saved;
                         shell.supersedes = old.supersedes.clone();
                         if !old.lineage.is_empty() {
-                            shell.supersedes.push(old.lineage.clone());
+                            shell.note_superseded(old.lineage.clone());
                         }
                     }
                     self.histories = histories_of(&shell);
@@ -1741,6 +1741,26 @@ mod tests {
         // The check has already hashed the file as it is now.
         assert_eq!(request.sidecar.scan_full_hash.as_deref(), Some("actual"));
         assert_eq!(request.sidecar.lineage, stored.lineage);
+    }
+
+    #[test]
+    fn start_again_with_the_list_of_replaced_edits_full_lets_the_oldest_go() {
+        // IH-14: a file may remember at most MAX_SUPERSEDES replaced
+        // lineages, so Start again must not make one that can't be saved.
+        let s = scanned();
+        let mut stored = s.stored();
+        stored.scan_full_hash = None;
+        stored.supersedes = (0..pe_sidecar::MAX_SUPERSEDES)
+            .map(|i| format!("l{i}"))
+            .collect();
+        let (mut state, _) = s.open_stored(&stored);
+        state.resolve(Resolution::StartAgain);
+        let request = state.snapshot(None, Path::new("f"));
+        let kept = &request.sidecar.supersedes;
+        assert_eq!(kept.len(), pe_sidecar::MAX_SUPERSEDES);
+        assert_eq!(kept.first().map(String::as_str), Some("l1"));
+        assert_eq!(kept.last(), Some(&stored.lineage));
+        assert!(request.sidecar.validate().is_ok());
     }
 
     #[test]

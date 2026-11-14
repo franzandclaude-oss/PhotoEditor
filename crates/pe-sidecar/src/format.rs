@@ -14,7 +14,10 @@ use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{EditDoc, Fingerprint, InputProfileChoice};
 use pe_io::ExportMeta;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,6 +42,9 @@ pub const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 16 << 20;
 pub const MAX_ENTRY_NAME_BYTES: usize = 512;
 
 const MAX_VERSIONS: usize = 1000;
+/// The most earlier lineages a set of edits remembers replacing. *Start
+/// again* lets the oldest go once there are this many.
+pub const MAX_SUPERSEDES: usize = 1000;
 const MAX_NAME_CHARS: usize = 200;
 /// The most a stored custom profile may be once decoded.
 const MAX_PROFILE_BYTES: usize = 16 << 20;
@@ -81,6 +87,7 @@ pub struct Sidecar {
 /// A sidecar as it is written in the file: the same fields, with the
 /// versions in their stored form `V` and, from format 2, the profile table.
 #[derive(Serialize, Deserialize)]
+#[serde(bound(deserialize = "V: Deserialize<'de>"))]
 pub(crate) struct Stored<V> {
     pub format_version: u32,
     pub fingerprint: Fingerprint,
@@ -92,13 +99,65 @@ pub(crate) struct Stored<V> {
     pub save_count: u64,
     #[serde(default)]
     pub lineage: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "up_to_supersedes")]
     pub supersedes: Vec<String>,
+    #[serde(deserialize_with = "up_to_versions")]
     pub versions: Vec<V>,
     pub current: usize,
     pub export_meta: ExportMeta,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Every entry is used by a version, so there are no more than there
+    /// are versions.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "up_to_versions"
+    )]
     pub profiles: Vec<Arc<str>>,
+}
+
+/// A list of at most `max` items, refused as soon as there is one more, so
+/// that it is never built past its limit from a file that is only a long
+/// list (IH-14). The size the file hints at is not used.
+fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+    max: usize,
+) -> Result<Vec<T>, D::Error> {
+    struct Bounded<T> {
+        max: usize,
+        item: PhantomData<T>,
+    }
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Bounded<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "a list of at most {} items", self.max)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                if items.len() == self.max {
+                    return Err(A::Error::custom(
+                        "the list is longer than the format allows",
+                    ));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+    deserializer.deserialize_seq(Bounded {
+        max,
+        item: PhantomData,
+    })
+}
+
+fn up_to_versions<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    bounded(deserializer, MAX_VERSIONS)
+}
+
+fn up_to_supersedes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    bounded(deserializer, MAX_SUPERSEDES)
 }
 
 impl<V> Stored<V> {
@@ -184,6 +243,13 @@ impl<'de> Deserialize<'de> for Sidecar {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut stored = Stored::<StoredVersion>::deserialize(deserializer)?;
         let bad = || serde::de::Error::custom("the profile table does not match the versions");
+        // Each profile is stored once (IH-14). Hashed, so a table of long
+        // entries that differ only at the end costs one pass, not a
+        // comparison of every pair.
+        let mut distinct = std::collections::HashSet::with_capacity(stored.profiles.len());
+        if !stored.profiles.iter().all(|p| distinct.insert(&**p)) {
+            return Err(bad());
+        }
         let mut used = vec![false; stored.profiles.len()];
         let mut versions = Vec::with_capacity(stored.versions.len());
         for StoredVersion {
@@ -267,12 +333,14 @@ impl Sidecar {
     /// - Every custom input profile is valid base64 of at most 16 MiB that
     ///   is a usable ICC profile.
     /// - `save_count` is at most [`MAX_SAVE_COUNT`].
+    /// - At most [`MAX_SUPERSEDES`] replaced lineages are remembered.
     pub fn validate(&self) -> Result<(), SidecarError> {
         if self.format_version > FORMAT_VERSION {
             return Err(SidecarError::TooNew);
         }
         let shape_ok = self.format_version == FORMAT_VERSION
             && self.save_count <= MAX_SAVE_COUNT
+            && self.supersedes.len() <= MAX_SUPERSEDES
             && (1..=MAX_VERSIONS).contains(&self.versions.len())
             && self.current < self.versions.len();
         if !shape_ok {
@@ -296,6 +364,16 @@ impl Sidecar {
             }
         }
         Ok(())
+    }
+
+    /// Records that these edits replace the lineage `replaced`, letting the
+    /// oldest remembered one go if there are already [`MAX_SUPERSEDES`].
+    pub fn note_superseded(&mut self, replaced: String) {
+        if self.supersedes.len() >= MAX_SUPERSEDES {
+            let surplus = self.supersedes.len() + 1 - MAX_SUPERSEDES;
+            self.supersedes.drain(..surplus);
+        }
+        self.supersedes.push(replaced);
     }
 
     /// Makes every version that holds the same custom profile hold one
