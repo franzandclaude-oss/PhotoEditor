@@ -30,6 +30,8 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 
 **A small bug found (14 November):** the app remembers a folder's film setting under the exact spelling of the folder's name, so the same folder written two ways (forward or backward slashes) is treated as two folders. It doesn't happen when you open scans with the Open button or by dragging. Billy fixes it on the Mac.
 
+**Another small bug (14 November):** switching from one photo to another can show the new one too small and stuck to the top of the window; pressing *Fit* puts it right. Billy fixes it on the Mac.
+
 ## Where things stand
 
 The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, and the first editing controls are in. Next is the thumbnail strip (Task 15), then export (Tasks 11 and 16).
