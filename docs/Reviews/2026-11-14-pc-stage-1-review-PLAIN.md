@@ -1,0 +1,45 @@
+# Stage 1 review from the PC, in plain English
+
+The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's view of whether stage 1 is finished, written so it can be set beside the Mac's own review.
+
+## The answer
+
+**On the PC, stage 1 does everything it promised.** Nothing seen on the PC stands in the way of accepting it.
+
+## The four promises
+
+- **Every scan opens correctly.** All 21 of your samples open, show the right kind of scan and the right notice, draw on screen and export. Not one of them was changed by a single byte.
+- **The long film strip and the HDRi RAW work.** The strip pans and zooms end to end without gaps. The HDRi opens as the raw negative it is, with its notice.
+- **Speed and memory on the laptop are all inside their targets:**
+  - an ordinary scan is sharp in a third of a second (target 2 seconds);
+  - the big made-up 120 file is sharp in about a second (target 6);
+  - a full-size 120 export takes about 5 seconds (target 30);
+  - dragging runs at 60 frames a second, even during an export;
+  - memory is about 1.2 GB at worst (target 2.5 GB).
+- **A cyanoneg export went through cyanoneg** without Photoshop, with no colour error and at exactly the right size.
+
+## Also checked on the PC
+
+- **Colours:** the PC shows colours exactly as sent, and a scan matches Photoshop to within one step in 255.
+- **Drawing:** the PC draws the test pictures exactly as the Mac does.
+- **Every hand check:** the viewer, the editing controls, the thumbnail strip and export all pass.
+- **The automatic tests:** all 479 pass.
+
+## Left for later (none of them part of stage 1's promises)
+
+1. A safety fix before you open edits files made by someone else.
+2. Some small edge cases found in the reviews.
+3. The OneDrive test, which you chose to skip for now.
+4. The thumbnail cache, which grows a little with every save.
+5. The top bar, which spreads onto two or three rows with long file names.
+6. You haven't yet judged by eye how smooth it feels on the PC; the smoothness figures come from the app's own readout.
+
+## Where the two computers' reviews might differ
+
+- The PC's review takes the Mac's half (its sample run and the check against Preview) from the written record; it didn't see them itself.
+- Some timings were taken with the file already in the PC's memory, which makes them a little quicker than a first read from the disk.
+- Many of the PC's hand checks were done by Billy driving the app, not by you at the screen.
+
+## Recommendation
+
+Accept stage 1 on the PC side. Merging into the main copy and planning stage 2 come after you've compared this with the Mac's review and settled the difference the Mac found.

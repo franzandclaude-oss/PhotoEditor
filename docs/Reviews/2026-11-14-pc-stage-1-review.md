@@ -1,0 +1,68 @@
+# Stage 1 review from the PC (14 November 2026)
+
+The Windows PC's review of stage 1 against the design's "done when" (design section 15, stage 1; plan Task 17 step 8). It was written for comparison with the Mac's own stage 1 review, so it keeps apart **what was seen on the PC** and **what comes from the Mac's record**. Branch `stage-1-foundation`, reviewed at `d3ae042`; the measurements were made at `592c807`, and repeated at `269fd9e` for everything the export speed-up touches. Every figure here is in the results file (`docs/superpowers/plans/2026-11-11-stage-1-results.md`), in the section named.
+
+**Verdict from the PC: stage 1 meets its "done when" on Windows.** Nothing seen on the PC stands in the way of accepting it. The carried-forward items below are known and scheduled, and none of them is part of stage 1's conditions.
+
+## 1. The design's four conditions
+
+| Condition (design section 15) | Seen on the PC | From the Mac's record |
+|---|---|---|
+| Every sample opens correctly on both machines | `samples.rs` in release: **21 of 21 pass**, before and after the export speed-up. Each opens with the expected structure, scan type and notice, draws a display tile and exports a 512 px 16-bit TIFF that reads back. Every file is hashed before and after: "byte for byte as they were" (Task 17 → Windows) | 21 of 21 pass (Task 17, "Every sample") |
+| ...including the 23,651 px strip and the HDRi RAW, shown as the raw negative it is | Strip: 23651×3021 grey, 7 levels, AssumedGrayGamma22, export 512×65. Opened, fitted, zoomed and panned end to end by hand with no blank or stale tiles (Task 13b). HDRi RAW: RawNegative with the "not converted" notice (`samples.rs`), and the raw-negative badge in the window (Task 13c) | The same scan types and notices (Task 17) |
+| Memory and speed targets met **on the laptop** | All met: see section 2 | (Mac figures are not the measure) |
+| A cyanoneg-ready export goes through cyanoneg without Photoshop | `Lots.tif` exported in the app with *For cyanoneg*: 2835×1882, 16-bit, uncompressed, sRGB, 360 ppi. Then `python -m cyanoneg.pipeline <export> --profile linear`: "1 of 1 negatives written", no colour-space error, negative 2835×1882 16-bit. **Pass** (Task 17 → Windows, step 5) | (no record on the Mac) |
+
+## 2. Speed and memory on the laptop
+
+Laptop: AMD Ryzen 5 5500U, 8 GB, AMD Radeon integrated graphics (Vulkan), 1920×1080 at 150%, Windows 11 Home. Release builds.
+
+| Target (design section 13) | Result |
+|---|---|
+| Open a 35mm 8-bit scan to sharp, under 2 s | `Lots.tif` **0.33 s** (in-app `--debug` readout) |
+| Open a 120 HDRi RAW to sharp, under 6 s | synthetic 5400×6800 file (318 MB) **1.02 s** on the first opening after start-up |
+| Export a 120 frame as 16-bit TIFF, under 30 s | `BAD.tif` **4.8 s** after the speed-up (`575686d`), 10.5 s before it. All five benchmark exports are **byte-identical** before and after |
+| Peak memory with a 120 HDRi RAW open, under 2.5 GB | worst seen **about 1.2 GB** (948 MB working set + 288 MB GPU), while switching photos quickly during an export. 1.1 GB with the synthetic file at 100% after panning across it |
+| Smooth pan and zoom | **60 to 63 frames a second** at 100% on the synthetic file, longest gap 18 to 29 ms, and **61** while it exports |
+| Rapid switching (B6): memory settles | 5 s after letting go: 389 to 395 MB, against 388 to 395 MB for the same photo opened on its own |
+| First save and close straight after an edit, report if over 3 s | first save 0.66 s (`Lots.tif`) and 0.83 s (synthetic); close 0.22 s and 0.31 s, the edit saved both times |
+| Closing mid-save (B1) | ten turn-and-close tries within one second each, **10 of 10** with the right turn count. **Done in an ordinary folder:** the OneDrive version is skipped for now at Ste's choice, because OneDrive is not running on the PC |
+
+## 3. The rest of stage 1, as checked on the PC
+
+| Area | What the PC checked | Result |
+|---|---|---|
+| Display pass-through (Task 1b) | screen readback of 17 greys, R/G/B patches and a 512-step ramp | 62,080 pixels, **0 differ**, with no configuration |
+| Colour round trip (Task 5) | near-black table | identical to the Mac row for row |
+| Golden renders (Task 17 step 0) | three committed 16-bit TIFFs | largest difference **0**: Windows and macOS render alike |
+| Viewer (Task 13b) | sharpness, seams, the strip, opening, zoom and pan controls | all pass (Ste at the screen) |
+| Screen profile and notices (Task 13c) | badges; `EDITED.tif` against Photoshop at 100% | every pixel within 1 step, 45.5% identical |
+| Editing controls (Task 14) | six steps | all pass; the three items found (fit margin, folder-memory spelling, fit after switching) were fixed on the Mac. The two fit fixes were re-checked here (Task 15 step 5); the folder-memory fix rests on its tests |
+| Thumbnail strip (Task 15) | five steps | all pass |
+| Export (Task 16) | six steps, all three presets | all pass |
+| Tests and gates | `cargo test --workspace` at `269fd9e`; fmt, clippy, licences | **479 passed, 0 failed, 2 ignored**; all gates pass |
+
+## 4. Carried forward (known, scheduled, not stage 1 conditions)
+
+1. **R5-M3 with IH-14:** an edits file from elsewhere can cost memory before its limits are checked. To fix before edits files from other people are opened (round 5 response). Not fixed yet.
+2. **Low review items IH-7, IH-8, IH-10 to IH-15:** to fix where cheap, or with a written decision.
+3. **The OneDrive turn-and-close check:** skipped for now at Ste's choice.
+4. **The thumbnail cache is never trimmed** (about 20 KB per save).
+5. **The top bar wraps onto two or three rows** with a long file name or a notice showing, which moves *Export…* (seen in Tasks 16 and 17).
+6. **Smoothness has not been judged by eye** by Ste on the PC. The figures above are from the readout.
+7. **CI:** the Windows half of "green on both" is the tests run on the PC; GitHub refused the manual CI runs for the spending limit.
+
+Answered since the checks: `tiles_skipped` staying at 0 during switching is what this design gives (the Mac's reading of the code, `d3ae042`). The plan's expectation was changed, not the app.
+
+## 5. Where the PC and the Mac might differ
+
+For the comparison with the Mac's review, these are the places where the PC's view rests on something other than its own run:
+
+- **The Mac's half** (21 samples on the Mac, its golden match, its side-by-side check against Preview) is taken from the results file, not seen here.
+- **"Checking this scan…"** took under 0.6 s, but the file was in the system's memory cache. A cold read would add the disk's time.
+- **Loads in the speed tool** were from the memory cache (Task 6b has cold figures: `BAD.tif` 2.0 s).
+- **Several stage 1 hand checks were made by Billy driving the app**, not by Ste: Tasks 14 (steps 4 to 6), 15, 16 and 17.
+
+## 6. Recommendation from the PC
+
+Accept stage 1 on the Windows side. Merging `stage-1-foundation` into `main` and writing the stage 2 plan follow, once Ste has compared this with the Mac's review and settled the difference the Mac has raised.
