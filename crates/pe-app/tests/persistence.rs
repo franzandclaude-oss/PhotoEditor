@@ -684,6 +684,34 @@ fn carried_changes_meet_a_locked_edits_file() {
     assert_eq!(bytes(&sidecar_path(&a)), before);
 }
 
+/// IH-7: discarding changes held apart while a *Try again* that carries a
+/// copy of them is loading would have no effect: the load lands with its
+/// copy and they come back. It is refused instead, as any action on a
+/// photo being reloaded is.
+#[test]
+fn discard_while_a_try_again_carries_the_held_changes_is_refused() {
+    let (mut w, a, _) = world_ab();
+    changed_since_open(&mut w, &a);
+    let lock = lock_file(&sidecar_path(&a));
+    w.act(Action::Reload);
+    w.settle("the reload", |w| w.is_open(&a));
+    assert!(w.state().read_only);
+    assert!(w.session.carried_held());
+
+    drop(lock);
+    w.jobs.hold(JobKind::Load);
+    w.act(Action::Reload);
+    assert!(loading(&w));
+    w.act(Action::DiscardUnsaved);
+    assert_eq!(w.refusal(), Some(Refusal::Frozen));
+    assert!(w.session.carried_held(), "the held changes were let go");
+
+    w.jobs.release(JobKind::Load);
+    w.settle("the reload", |w| w.is_open(&a) && !w.state().read_only);
+    assert_eq!(*outcome(&w), OpenOutcome::Carried);
+    assert_eq!(w.turns(), 3);
+}
+
 /// IH-1: a *Try again* over a read-only photo that does not land (cancelled,
 /// or failed) must not drop the changes held beside it: they are the only
 /// copy.

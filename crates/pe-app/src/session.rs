@@ -1077,6 +1077,15 @@ impl Session {
     }
 
     fn discard(&mut self, now: Instant) {
+        // A reload carrying a copy of the held changes is loading: letting
+        // them go here would not stop that copy landing (IH-7). Refused, as
+        // any action on a photo being reloaded is.
+        let carried_reload =
+            self.carried.is_some() && self.loading.as_ref().is_some_and(|loading| loading.reload);
+        if carried_reload {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
         // "Discard them", where carried changes are being held and are not
         // part of the photo on screen.
         let held_apart =
