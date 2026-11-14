@@ -35,15 +35,18 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 1. **Before/after:** "before" means all the tone tools switched off; your film setup and turns are kept. Hold the `\` key to see it, or use a split-screen view with a divider you can drag.
 2. **Toning** is only offered on black-and-white photos (a greyscale scan, or after you turn on black-and-white).
 3. **A toned greyscale photo** is exported in colour (Adobe RGB). A colour photo turned black-and-white can be exported as a true greyscale file if you choose.
-4. **Black-and-white filter presets:** Neutral, Red, Orange, Yellow and Green, set up so that a grey stays the same grey.
+4. **Black-and-white filter presets:** Neutral, Red, Orange, Yellow and Green, set up so that a grey stays the same grey, and so the filters behave like real ones (a red filter darkens a blue sky by about a stop and a half).
 5. **Vibrance** goes easier on skin tones, as the design says.
 6. **Levels and Curves** apply each colour's own setting first, then the overall one, as Photoshop does. You'll check this against Photoshop by eye at the checkpoint.
-7. **Temperature and tint:** the ends of the sliders shift the colour by about half a stop, keeping the brightness. Easy to retune once you've tried it.
+7. **Temperature and tint:** at the ends of the temperature slider, red and blue each move half a stop, in opposite directions; tint moves green half a stop. Brightness is kept. Easy to retune once you've tried it.
 8. **Toning presets:** Sepia, Selenium and Cyanotype blue, with starting strengths Billy will tune with you.
-9. **Clipping warning:** clipped highlights in red, clipped shadows in blue, as Lightroom does.
+9. **Clipping warning:** clipped highlights in red, clipped shadows in blue, as Lightroom does. Alt-dragging a Levels slider shows it too, as in Photoshop.
 10. **The histogram** uses the same scale as Levels, so the sliders line up with it.
 11. **Curve presets** are saved settings that hold just a curve, in the same Presets folder (in your Documents).
-12. **"Unlimited" curve points** means up to 64 per curve. Photoshop allows 14. The limit stops a damaged file from holding millions.
+12. **"Unlimited" curve points** means up to 64 per curve. Photoshop allows 14. The limit stops a damaged file from holding millions. **This changes something you confirmed in the design, so it needs your OK.**
+13. **Saved settings:** a name that's already used is refused, never replaced, and the app never deletes saved settings.
+14. **Curve points:** `+` and `−` jump between them, as in Photoshop.
+15. **A toned photo** can't be saved as a greyscale file, because the toning would be lost. The app says so.
 
 ## Leftovers from stage 1
 
@@ -53,4 +56,4 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 
 ## What happens next
 
-As with stage 1, the plan should be reviewed before building starts: first an in-house review, then an independent one if you'd like. Nothing gets built until you say so.
+The in-house review is done (`docs/Reviews/2026-11-14-in-house-review-stage-2-plan-PLAIN.md`): 44 findings, all folded into the plan. Next is the independent review, if you'd like one, as for stage 1. Nothing gets built until you say so.
