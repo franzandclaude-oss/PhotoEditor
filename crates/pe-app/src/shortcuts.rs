@@ -1,6 +1,6 @@
 //! Keyboard shortcuts (plan, Task 13b). Ctrl on Windows, Cmd on macOS.
 
-use eframe::egui::{InputState, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{Event, InputState, Key, KeyboardShortcut, Modifiers};
 
 /// Something the user asked for from the keyboard or the toolbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,11 +12,19 @@ pub enum Command {
     ActualPixels,
     ZoomIn,
     ZoomOut,
+    /// A quarter turn clockwise.
+    RotateCw,
+    /// A quarter turn anticlockwise.
+    RotateCcw,
+    Undo,
+    Redo,
 }
 
 /// Every shortcut and what it does. `+` is also accepted as `=`, the same
-/// key without Shift on most layouts.
-pub const SHORTCUTS: [(KeyboardShortcut, Command); 6] = [
+/// key without Shift on most layouts. A press is given the first shortcut
+/// here that it matches, and Shift is ignored unless a shortcut asks for
+/// it, so Redo (Shift+Z) must come before Undo (Z).
+pub const SHORTCUTS: [(KeyboardShortcut, Command); 10] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
         Command::Open,
@@ -41,24 +49,62 @@ pub const SHORTCUTS: [(KeyboardShortcut, Command); 6] = [
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus),
         Command::ZoomOut,
     ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket),
+        Command::RotateCw,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::OpenBracket),
+        Command::RotateCcw,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z),
+        Command::Redo,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Z),
+        Command::Undo,
+    ),
 ];
 
-/// The commands pressed this frame, in order. Each key press is consumed,
-/// so nothing else sees it.
+/// What a key press asks for, if anything.
+fn command_for(event: &Event) -> Option<Command> {
+    let Event::Key {
+        key,
+        modifiers,
+        pressed: true,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    SHORTCUTS
+        .iter()
+        .find(|(shortcut, _)| {
+            shortcut.logical_key == *key && modifiers.matches_logically(shortcut.modifiers)
+        })
+        .map(|(_, command)| *command)
+}
+
+/// The commands pressed this frame, in the order they were pressed. Each
+/// press that is a shortcut is consumed, so nothing else sees it; every
+/// repeat counts.
 pub fn take_commands(input: &mut InputState) -> Vec<Command> {
     let mut commands = Vec::new();
-    for (shortcut, command) in &SHORTCUTS {
-        // Counts every press of the key this frame, and consumes them all.
-        let presses = input.count_and_consume_key(shortcut.modifiers, shortcut.logical_key);
-        commands.extend(std::iter::repeat_n(*command, presses));
-    }
+    input.events.retain(|event| match command_for(event) {
+        Some(command) => {
+            commands.push(command);
+            false
+        }
+        None => true,
+    });
     commands
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Context, Event, RawInput};
+    use eframe::egui::{Context, RawInput};
 
     fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -94,6 +140,43 @@ mod tests {
         assert_eq!(commands_for(vec![press(Key::Plus, c)]), [Command::ZoomIn]);
         assert_eq!(commands_for(vec![press(Key::Equals, c)]), [Command::ZoomIn]);
         assert_eq!(commands_for(vec![press(Key::Minus, c)]), [Command::ZoomOut]);
+    }
+
+    #[test]
+    fn rotation_and_undo_have_shortcuts() {
+        let c = Modifiers::COMMAND;
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(
+            commands_for(vec![press(Key::CloseBracket, c)]),
+            [Command::RotateCw]
+        );
+        assert_eq!(
+            commands_for(vec![press(Key::OpenBracket, c)]),
+            [Command::RotateCcw]
+        );
+        assert_eq!(commands_for(vec![press(Key::Z, c)]), [Command::Undo]);
+        // Shift+Z is redo, and only redo.
+        assert_eq!(commands_for(vec![press(Key::Z, cs)]), [Command::Redo]);
+    }
+
+    #[test]
+    fn presses_keep_their_order() {
+        let c = Modifiers::COMMAND;
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(
+            commands_for(vec![
+                press(Key::Z, c),
+                press(Key::Z, cs),
+                press(Key::Z, c),
+                press(Key::CloseBracket, c),
+            ]),
+            [
+                Command::Undo,
+                Command::Redo,
+                Command::Undo,
+                Command::RotateCw
+            ]
+        );
     }
 
     #[test]

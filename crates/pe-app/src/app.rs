@@ -18,7 +18,7 @@ use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, RichText, ViewportCommand};
 use pe_color::IccProfile;
-use pe_engine::{ScanMemory, TileCache, cache_budget, scan_budget};
+use pe_engine::{EditDoc, ScanMemory, TileCache, cache_budget, scan_budget};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +66,26 @@ fn refusal_text(refusal: Refusal) -> &'static str {
         Refusal::CarriedHeld => "Unsaved changes are being held. Try again or discard them first.",
         Refusal::NotNow => "That can't be done right now.",
         Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
+    }
+}
+
+/// What a command asks of the session, if anything. The view's own
+/// commands (zoom, fit, open) return `None`.
+fn action_for(command: Command) -> Option<Action> {
+    match command {
+        Command::RotateCw => Some(Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.geometry = doc.geometry.rotate_cw();
+        }))),
+        Command::RotateCcw => Some(Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.geometry = doc.geometry.rotate_ccw();
+        }))),
+        Command::Undo => Some(Action::Undo),
+        Command::Redo => Some(Action::Redo),
+        Command::Open
+        | Command::Fit
+        | Command::ActualPixels
+        | Command::ZoomIn
+        | Command::ZoomOut => None,
     }
 }
 
@@ -156,6 +176,9 @@ impl PhotoEditorApp {
                 .unwrap_or_default()
         });
         let saving = view.queue.busy;
+        let editable = view.photo.as_ref().is_some_and(|p| !p.frozen);
+        let can_undo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_undo());
+        let can_redo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_redo());
         let badges: Vec<&'static str> = view
             .photo
             .as_ref()
@@ -196,6 +219,35 @@ impl PhotoEditorApp {
                 if ui.add_enabled(has_photo, egui::Button::new("+")).clicked() {
                     pressed.push(Command::ZoomIn);
                 }
+                ui.separator();
+                let button = |ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str| {
+                    ui.add_enabled(enabled, egui::Button::new(text))
+                        .on_hover_text(tip)
+                        .clicked()
+                };
+                if button(
+                    ui,
+                    editable,
+                    "Turn left",
+                    "A quarter turn anticlockwise (Ctrl/Cmd+[)",
+                ) {
+                    pressed.push(Command::RotateCcw);
+                }
+                if button(
+                    ui,
+                    editable,
+                    "Turn right",
+                    "A quarter turn clockwise (Ctrl/Cmd+])",
+                ) {
+                    pressed.push(Command::RotateCw);
+                }
+                if button(ui, can_undo, "Undo", "Ctrl/Cmd+Z") {
+                    pressed.push(Command::Undo);
+                }
+                if button(ui, can_redo, "Redo", "Ctrl/Cmd+Shift+Z") {
+                    pressed.push(Command::Redo);
+                }
+                ui.separator();
                 if let (Some(zoom), true) = (self.viewer.zoom(), has_photo) {
                     // Physical pixels per photo pixel: 100% is one to one.
                     ui.label(format!("{:.0}%", zoom * 100.0))
@@ -339,6 +391,11 @@ impl eframe::App for PhotoEditorApp {
         if commands.contains(&Command::Open) {
             self.open_dialog(&mut effects);
         }
+        // Before the photo is drawn, so a turn is shown (and re-fitted) at
+        // once.
+        for action in commands.iter().copied().filter_map(action_for) {
+            self.act(action, &mut effects);
+        }
         effects.extend(self.session.pump(Instant::now()));
         self.banners(ui);
         self.close_dialog(&ctx, &mut effects);
@@ -410,6 +467,37 @@ mod tests {
             Refusal::TooLarge,
         ] {
             assert!(refusal_text(refusal).ends_with('.'));
+        }
+    }
+
+    fn applied(command: Command) -> EditDoc {
+        let mut doc = EditDoc::default();
+        match action_for(command) {
+            Some(Action::Edit(edit)) => edit(&mut doc),
+            other => panic!("{command:?} gave {other:?}"),
+        }
+        doc
+    }
+
+    #[test]
+    fn turns_are_edits_of_the_geometry() {
+        let start = EditDoc::default().geometry;
+        assert_eq!(applied(Command::RotateCw).geometry, start.rotate_cw());
+        assert_eq!(applied(Command::RotateCcw).geometry, start.rotate_ccw());
+    }
+
+    #[test]
+    fn undo_and_redo_go_to_the_session() {
+        assert!(matches!(action_for(Command::Undo), Some(Action::Undo)));
+        assert!(matches!(action_for(Command::Redo), Some(Action::Redo)));
+        for view_only in [
+            Command::Open,
+            Command::Fit,
+            Command::ActualPixels,
+            Command::ZoomIn,
+            Command::ZoomOut,
+        ] {
+            assert!(action_for(view_only).is_none(), "{view_only:?}");
         }
     }
 

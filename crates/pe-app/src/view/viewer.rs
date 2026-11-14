@@ -248,7 +248,12 @@ impl Viewer {
                 Command::ZoomOut => {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
                 }
-                Command::Open => {}
+                // The window acts on these; a turn re-fits through the layout.
+                Command::Open
+                | Command::RotateCw
+                | Command::RotateCcw
+                | Command::Undo
+                | Command::Redo => {}
             }
         }
 
