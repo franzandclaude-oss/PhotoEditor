@@ -10,6 +10,8 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 **Done (14 November):** the Mac fixed five of the six, and you made the two decisions. Billy then ran every check on the PC once more: all 483 automatic tests pass, the PC still draws the test pictures exactly as the Mac does, and all 21 samples open and are left untouched. The promise is kept, and from the PC, stage 1 is ready for you to sign off.
 
+**Also done (14 November):** the safety fix for edits files from other people (item 1 below) is in. Billy checked it on the PC: all 494 automatic tests pass. A deliberately oversized edits file is now turned away after using only a few kilobytes to a few megabytes of memory, where before it could use hundreds. The test pictures and all 21 samples still pass.
+
 ## The four promises
 
 - **Every scan opens correctly.** All 21 of your samples open, show the right kind of scan and the right notice, draw on screen and export. Not one of them was changed by a single byte.
@@ -31,7 +33,7 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 ## Left for later (none of them part of stage 1's promises)
 
-1. A safety fix before you open edits files made by someone else.
+1. ~~A safety fix before you open edits files made by someone else.~~ Now done.
 2. ~~Some small edge cases found in the reviews.~~ Corrected: these come before sign-off (see the correction above). Now done.
 3. The OneDrive test, which you chose to skip for now.
 4. The thumbnail cache, which grows a little with every save.

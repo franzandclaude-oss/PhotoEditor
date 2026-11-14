@@ -8,6 +8,8 @@ The Windows PC's review of stage 1 against the design's "done when" (design sect
 
 > **Checked on the PC after the fixes (14 November, at `d368b13`; code as of `2306d00`):** IH-7, IH-8, IH-11, IH-12 and IH-15 fixed with tests on the Mac (`2e1066c` to `221bc96`); IH-10 decided by Ste (the notice now says the other edits files will be set aside) and IH-13 recorded as a known limit (`2306d00`). On the PC: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo deny check licenses` pass; `cargo test --workspace`: **483 passed, 0 failed, 2 ignored**, as expected (the Mac's 485 less its two Mac-only tests). In release, `golden`: all three match with a largest difference of **0**; `samples`: **21 of 21 pass**, "all are byte for byte as they were". The round 5 promise is kept. **From the PC, stage 1 is ready for Ste's sign-off.**
 
+> **R5-M3 and IH-14, checked on the PC (14 November, at `127dba0`; code as of `dbe5dc0`, decision 33):** fmt, clippy and licences pass; `cargo test --workspace`: **494 passed, 0 failed, 2 ignored**, as expected (the Mac's 496 less its two Mac-only tests). `cargo test -p pe-sidecar --test review_round5 --test list_limits -- --nocapture`: both pass. The review's own test: a 30,377,980-byte container with too many entries is refused with a largest allocation of **65,557 bytes** before the refusal. The list limits: `profiles` (7,500,033-byte `edit.json`) and `supersedes` (7,500,035 bytes) are refused with a largest allocation of **8 MiB**, and `versions` (8,400,033 bytes) with **16 MiB**. In release, `golden`: largest difference **0**; `samples`: **21 of 21 pass**, byte for byte unchanged. Item 1 of the carried-forward list (section 4) is closed.
+
 ## 1. The design's four conditions
 
 | Condition (design section 15) | Seen on the PC | From the Mac's record |
@@ -48,7 +50,7 @@ Laptop: AMD Ryzen 5 5500U, 8 GB, AMD Radeon integrated graphics (Vulkan), 1920×
 
 ## 4. Carried forward (known, scheduled, not stage 1 conditions)
 
-1. **R5-M3 with IH-14:** an edits file from elsewhere can cost memory before its limits are checked. To fix before edits files from other people are opened (round 5 response). Not fixed yet.
+1. **R5-M3 with IH-14:** an edits file from elsewhere can cost memory before its limits are checked. To fix before edits files from other people are opened (round 5 response). ~~Not fixed yet.~~ **Fixed on the Mac (decision 33) and checked on the PC** (see the top).
 2. **Low review items IH-7, IH-8, IH-10 to IH-13 and IH-15:** ~~to fix where cheap, or with a written decision~~. **Corrected:** these come before sign-off, as the round 5 response promised (see the correction at the top). **Now all fixed or decided and checked on the PC** (see the top). IH-14 goes with R5-M3.
 3. **The OneDrive turn-and-close check:** skipped for now at Ste's choice.
 4. **The thumbnail cache is never trimmed** (about 20 KB per save).
