@@ -15,12 +15,25 @@ use std::time::UNIX_EPOCH;
 
 /// Size, modified time and file identity (volume and file index on Windows,
 /// device and inode elsewhere) of an open file.
+///
+/// `==` compares the values as they are, for tests and records; whether two
+/// stamps describe the same, unchanged file is [`SourceStamp::is_same_file`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceStamp {
     pub len: u64,
     /// Milliseconds since 1970; `None` where the system does not say.
     pub modified_ms: Option<i64>,
     pub file_id: Option<(u64, u64)>,
+}
+
+impl SourceStamp {
+    /// Whether both describe the same file, unchanged. A modified time or
+    /// identity the system did not report never counts as the same (IH-11):
+    /// otherwise length alone would decide.
+    pub fn is_same_file(&self, other: &SourceStamp) -> bool {
+        let known = |s: &SourceStamp| s.modified_ms.is_some() && s.file_id.is_some();
+        known(self) && known(other) && self == other
+    }
 }
 
 /// What the header says, before any pixels are read.
@@ -154,7 +167,7 @@ pub fn hash_source_hooked(
 ) -> Result<Option<String>, EngineError> {
     const BLOCK: usize = 1 << 20;
     let mut file = File::open(path)?;
-    if stamp_of(&file)? != expected {
+    if !stamp_of(&file)?.is_same_file(&expected) {
         return Err(EngineError::SourceChanged);
     }
     let mut hasher = blake3::Hasher::new();
@@ -182,8 +195,39 @@ pub fn hash_source_hooked(
         done += filled as u64;
         after_block(done);
     }
-    if stamp_of(&file)? != expected {
+    if !stamp_of(&file)?.is_same_file(&expected) {
         return Err(EngineError::SourceChanged);
     }
     Ok(Some(hasher.finalize().to_hex().to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: Option<(u64, u64)> = Some((1, 42));
+
+    fn stamp(modified_ms: Option<i64>, file_id: Option<(u64, u64)>) -> SourceStamp {
+        SourceStamp {
+            len: 100,
+            modified_ms,
+            file_id,
+        }
+    }
+
+    #[test]
+    fn a_detail_the_system_does_not_report_never_counts_as_the_same() {
+        // IH-11: with no time or no identity, length alone would decide.
+        let full = stamp(Some(5), ID);
+        assert!(full.is_same_file(&full));
+        for partial in [stamp(None, ID), stamp(Some(5), None), stamp(None, None)] {
+            assert!(!partial.is_same_file(&partial), "{partial:?}");
+            assert!(!partial.is_same_file(&full), "{partial:?}");
+            assert!(!full.is_same_file(&partial), "{partial:?}");
+        }
+        // Any reported difference still counts.
+        assert!(!full.is_same_file(&stamp(Some(6), ID)));
+        assert!(!full.is_same_file(&stamp(Some(5), Some((1, 43)))));
+        assert!(!full.is_same_file(&SourceStamp { len: 101, ..full }));
+    }
 }

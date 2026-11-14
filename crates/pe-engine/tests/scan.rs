@@ -1038,3 +1038,39 @@ fn quick_preview_is_small_rgba() {
     // A profile of the wrong kind is not an error for a preview.
     assert!(quick_preview(&path, &IccProfile::srgb(), 300).is_ok());
 }
+
+#[test]
+fn a_scan_rewritten_larger_says_it_changed_not_that_memory_ran_out() {
+    // IH-12: granted for the file as it was opened, then rewritten larger in
+    // place before the load. The grant is now too small, but the true
+    // reason is that the file changed.
+    let dir = tempfile::tempdir().unwrap();
+    let mem = ScanMemory::new(64 * MIB);
+    let path = write_file(dir.path(), "scan.tif", &hdri_raw(100, 80));
+    let mut src = SourceFile::open(&path).unwrap();
+    let opened = src.stamp().unwrap();
+    let needed = scan_bytes_needed(&src.header().unwrap()).unwrap();
+    let grant = mem.reserve(needed).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&hdri_raw(300, 240))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let got = load_scan(
+        &mut src,
+        opened,
+        &Linearizer::identity(),
+        0,
+        grant,
+        &progress(&cancel),
+    );
+    assert!(
+        matches!(got, Err(EngineError::SourceChanged)),
+        "{:?}",
+        got.map(|s| s.id)
+    );
+    assert_eq!(mem.used(), 0);
+}

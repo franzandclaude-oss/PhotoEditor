@@ -177,6 +177,11 @@ pub fn load_scan_hooked(
     // buffer exists and before any pixel is read.
     let needed = scan_bytes_needed(&header).ok_or_else(EngineError::beyond_counting)?;
     if grant.bytes() < needed {
+        // A file rewritten since it was opened can need more than was
+        // granted for it: then that is what to say (IH-12).
+        if !src.stamp()?.is_same_file(&opened) {
+            return Err(EngineError::SourceChanged);
+        }
         return Err(EngineError::too_large(needed));
     }
     let image = &header.image;
@@ -223,7 +228,7 @@ pub fn load_scan_hooked(
 
     let fingerprint = src.fingerprint(image.width, image.height)?;
     // Everything has been read. Was it one file, unchanged, all the way?
-    if src.stamp()? != opened {
+    if !src.stamp()?.is_same_file(&opened) {
         return Err(EngineError::SourceChanged);
     }
 
