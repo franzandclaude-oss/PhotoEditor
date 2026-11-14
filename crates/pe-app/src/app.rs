@@ -9,9 +9,10 @@ use crate::display_profile::{
     DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
 use crate::notices::{SOUPED_TEXT, notice_text};
+use crate::panels::banners::{Answer, answers};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
-use crate::session::{Action, Banner, CloseStep, Effect, Refusal, Session};
+use crate::session::{Action, CloseStep, Effect, Refusal, Session};
 use crate::shortcuts::{Command, take_commands};
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
@@ -286,35 +287,72 @@ impl PhotoEditorApp {
         pressed
     }
 
-    /// Banners above the picture. Each can be closed.
-    fn banners(&mut self, ui: &mut egui::Ui) {
-        let texts: Vec<String> = {
-            let view = self.session.view();
-            let mut texts: Vec<String> = view.banners.iter().map(Banner::text).collect();
-            texts.extend(view.refusal.map(|r| refusal_text(r).to_string()));
-            texts
-        };
+    /// Every banner to show: its sentence and its answers. A banner with
+    /// answers can't be closed; a refusal is news, and can.
+    fn banner_list(&self) -> (Vec<(String, Vec<Answer>)>, bool) {
+        let view = self.session.view();
+        let dirty = view.photo.as_ref().is_some_and(|p| p.state.dirty());
+        let frozen = view.photo.as_ref().is_some_and(|p| p.frozen);
+        let mut list: Vec<(String, Vec<Answer>)> = view
+            .banners
+            .iter()
+            .map(|banner| (banner.text(), answers(banner, dirty)))
+            .collect();
+        list.extend(
+            view.refusal
+                .map(|r| (refusal_text(r).to_string(), Vec::new())),
+        );
+        (list, frozen)
+    }
+
+    /// One banner's answers as buttons. Returns what was pressed.
+    fn answer_buttons(ui: &mut egui::Ui, answers: &[Answer], enabled: bool) -> Option<Answer> {
+        let mut pressed = None;
+        for answer in answers {
+            if ui
+                .add_enabled(enabled, egui::Button::new(answer.label()).small())
+                .clicked()
+            {
+                pressed = Some(*answer);
+            }
+        }
+        pressed
+    }
+
+    /// Banners above the picture. News can be closed; a banner that needs
+    /// a decision shows its answers instead, and stays until answered.
+    fn banners(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let (list, frozen) = self.banner_list();
         // A closed banner comes back if it goes away and returns.
-        self.dismissed.retain(|d| texts.contains(d));
-        let showing: Vec<String> = texts
+        self.dismissed
+            .retain(|d| list.iter().any(|(text, _)| text == d));
+        let showing: Vec<(String, Vec<Answer>)> = list
             .into_iter()
-            .filter(|t| !self.dismissed.contains(t))
+            .filter(|(text, answers)| !answers.is_empty() || !self.dismissed.contains(text))
             .collect();
         if showing.is_empty() {
             return;
         }
+        let mut pressed = None;
         egui::Panel::top("banners").show(ui, |ui| {
             // The theme's own warning colour, readable in light and dark.
             let colour = ui.visuals().warn_fg_color;
-            for text in showing {
-                ui.horizontal(|ui| {
+            for (text, answers) in showing {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&text).color(colour));
-                    if ui.small_button("Close").clicked() {
-                        self.dismissed.push(text.clone());
+                    if answers.is_empty() {
+                        if ui.small_button("Close").clicked() {
+                            self.dismissed.push(text.clone());
+                        }
+                    } else if let Some(answer) = Self::answer_buttons(ui, &answers, !frozen) {
+                        pressed = Some(answer);
                     }
                 });
             }
         });
+        if let Some(answer) = pressed {
+            self.act(answer.action(), effects);
+        }
     }
 
     /// The question asked when closing would lose something.
@@ -328,6 +366,14 @@ impl PhotoEditorApp {
             CloseStep::AskExports => "An export is still running. Close and stop it?",
             CloseStep::CloseNow => return,
         };
+        // What is holding the edits back, with the same answers as its
+        // banner, so it can be settled here instead of thrown away.
+        let (list, frozen) = self.banner_list();
+        let reasons: Vec<(String, Vec<Answer>)> = if step == CloseStep::AskUnsaved {
+            list.into_iter().filter(|(_, a)| !a.is_empty()).collect()
+        } else {
+            Vec::new()
+        };
         let mut answer = None;
         egui::Window::new("Close PhotoEditor")
             .collapsible(false)
@@ -335,6 +381,14 @@ impl PhotoEditorApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(text);
+                for (reason, answers) in &reasons {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(reason).weak());
+                        if let Some(a) = Self::answer_buttons(ui, answers, !frozen) {
+                            answer = Some(a.action());
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Close without saving").clicked() {
                         answer = Some(Action::CloseAnyway);
@@ -397,7 +451,7 @@ impl eframe::App for PhotoEditorApp {
             self.act(action, &mut effects);
         }
         effects.extend(self.session.pump(Instant::now()));
-        self.banners(ui);
+        self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
 
         egui::CentralPanel::no_frame()

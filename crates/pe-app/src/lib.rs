@@ -15,6 +15,7 @@ pub mod export {
     pub mod folder_memory;
 }
 pub mod notices;
+pub mod panels;
 pub mod photo_state;
 pub mod save_queue;
 pub mod session;
