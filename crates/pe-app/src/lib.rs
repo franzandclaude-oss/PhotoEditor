@@ -11,6 +11,7 @@ pub mod dirs;
 pub mod disk_writer;
 pub mod display_profile;
 pub mod export;
+pub mod exports;
 pub mod notices;
 pub mod panels;
 pub mod photo_state;

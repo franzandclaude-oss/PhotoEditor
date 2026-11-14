@@ -26,11 +26,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    DisplayTile, EditDoc, EngineError, InputProfileChoice, Linearizer, LoadHooks, Notice, Progress,
-    Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp, TileCache,
-    TileId, build_reduced, hash_source, load_scan_hooked, reduced_bytes_needed,
+    DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice, Linearizer, LoadHooks,
+    Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp,
+    TileCache, TileId, build_reduced, export, hash_source, load_scan_hooked, reduced_bytes_needed,
     resolve_effective_input_profile, scan_bytes_needed,
 };
+use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
@@ -105,6 +106,17 @@ pub enum Job {
         photo: PhotoId,
         request: u64,
         path: PathBuf,
+    },
+    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`. The
+    /// session runs one at a time.
+    Export {
+        id: u64,
+        renderer: Arc<Renderer>,
+        scan: Scan,
+        doc: Arc<EditDoc>,
+        spec: ExportSpec,
+        meta: Option<ExportMeta>,
+        dest: PathBuf,
     },
     /// Remember `memory` for the folder of scans `folder`. `seq` orders the
     /// writes: one that has been overtaken by a newer one for the same
@@ -183,6 +195,15 @@ pub enum Done {
         path: PathBuf,
         result: Result<InputProfileChoice, String>,
     },
+    ExportProgress {
+        id: u64,
+        fraction: f32,
+    },
+    /// Where the export went, or why it didn't.
+    Exported {
+        id: u64,
+        result: Result<PathBuf, String>,
+    },
     /// The colour profile of `monitor`'s screen (sRGB when it has none).
     DisplayProfile {
         monitor: MonitorId,
@@ -198,6 +219,7 @@ pub enum JobKind {
     VerifyScan,
     Rebuild,
     ReadProfile,
+    Export,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -334,6 +356,8 @@ struct Shared {
     verify: Mutex<Option<Arc<AtomicBool>>>,
     /// How to stop the rebuild that is running.
     rebuild: Mutex<Option<Arc<AtomicBool>>>,
+    /// How to stop the export that is running.
+    export: Mutex<Option<Arc<AtomicBool>>>,
     pool: rayon::ThreadPool,
     done: Mutex<Vec<Done>>,
     load: Mutex<LoadSlot>,
@@ -428,6 +452,7 @@ impl Worker {
             dirs,
             verify: Mutex::new(None),
             rebuild: Mutex::new(None),
+            export: Mutex::new(None),
             pool,
             done: Mutex::new(Vec::new()),
             load: Mutex::new(LoadSlot::default()),
@@ -519,6 +544,48 @@ impl Worker {
                     });
                 });
             }
+            Job::Export {
+                id,
+                renderer,
+                scan,
+                doc,
+                spec,
+                meta,
+                dest,
+            } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                *lock(&self.shared.export) = Some(Arc::clone(&cancel));
+                let shared = Arc::clone(&self.shared);
+                // Its own thread: an export takes minutes, and must not
+                // hold a pool thread that tiles need. It renders its bands
+                // on the pool itself.
+                let spawned = thread::Builder::new().name("export".into()).spawn(move || {
+                    let result = shared.before_job(JobKind::Export, id).and_then(|()| {
+                        let report = |fraction: f32| {
+                            shared.send(Done::ExportProgress { id, fraction });
+                        };
+                        let p = Progress {
+                            report: &report,
+                            cancel: &cancel,
+                        };
+                        let meta = meta.as_ref();
+                        export(&renderer, &scan, &doc, &spec, meta, &dest, &shared.mem, &p)
+                            .map(|()| dest.clone())
+                            .map_err(|err| err.to_string())
+                    });
+                    // Level 0 is let go before the result is reported.
+                    drop((renderer, scan, doc));
+                    *lock(&shared.export) = None;
+                    shared.send(Done::Exported { id, result });
+                });
+                if spawned.is_err() {
+                    *lock(&self.shared.export) = None;
+                    self.shared.send(Done::Exported {
+                        id,
+                        result: Err("Couldn't start the export.".into()),
+                    });
+                }
+            }
             Job::RememberFolder {
                 folder,
                 memory,
@@ -556,6 +623,14 @@ impl Worker {
     }
 
     /// Stops the rebuild that is running. Nothing is reported for it.
+    /// Stops the export that is running: it reports `Cancelled`, and its
+    /// temporary file is deleted.
+    pub fn cancel_export(&self) {
+        if let Some(cancel) = lock(&self.shared.export).as_ref() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
     pub fn cancel_rebuild(&self) {
         if let Some(cancel) = lock(&self.shared.rebuild).take() {
             cancel.store(true, Ordering::SeqCst);

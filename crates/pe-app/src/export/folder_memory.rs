@@ -17,6 +17,8 @@ const MAX_BYTES: u64 = 1 << 20;
 pub struct FolderMemory {
     pub film: Option<FilmSetup>,
     pub meta: ExportMeta,
+    /// Where this folder's scans were last exported to.
+    pub last_export_folder: Option<PathBuf>,
 }
 
 /// One small file per folder of scans, named from the folder's path. The
@@ -116,6 +118,7 @@ mod tests {
                 copyright: Some("© someone".into()),
                 ..ExportMeta::default()
             },
+            last_export_folder: Some(PathBuf::from("/exports/goa")),
         };
 
         assert_eq!(

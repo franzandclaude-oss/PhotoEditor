@@ -26,6 +26,7 @@ use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
 use crate::display_profile::MonitorId;
 use crate::export::folder_memory::FolderMemory;
+use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
     Doubt, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution, ScanMatch,
     Unsaved, may_leave,
@@ -34,11 +35,12 @@ use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQu
 use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType,
-    TileCache, resolve_effective_input_profile, resolve_input_profile,
+    EditDoc, ExportSpec, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
+    ScanType, TileCache, resolve_effective_input_profile, resolve_export, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +77,34 @@ pub enum Action {
     CloseAnyway,
     /// The user thought better of closing.
     CancelClose,
+    /// Export the open photo (Task 16).
+    Export(ExportRequest),
+    /// Stop the running export and drop those waiting.
+    CancelExports,
+    /// The last export's result has been seen.
+    DismissExportResult,
+}
+
+/// An export the user asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportRequest {
+    pub spec: ExportSpec,
+    /// The details as filled in, stored with the photo and its folder.
+    pub details: ExportMeta,
+    /// Whether to write the details into the file.
+    pub include_details: bool,
+    pub dest: PathBuf,
+}
+
+/// Where exporting stands, for the window.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ExportStatus {
+    /// An export is running, and how far along it is.
+    pub running: Option<f32>,
+    /// How many wait behind it.
+    pub queued: usize,
+    /// The last one's result, until dismissed: where it went, or why not.
+    pub last: Option<Result<PathBuf, String>>,
 }
 
 impl fmt::Debug for Action {
@@ -99,6 +129,9 @@ impl fmt::Debug for Action {
             Action::RequestClose => "RequestClose",
             Action::CloseAnyway => "CloseAnyway",
             Action::CancelClose => "CancelClose",
+            Action::Export(_) => "Export",
+            Action::CancelExports => "CancelExports",
+            Action::DismissExportResult => "DismissExportResult",
         };
         f.write_str(name)
     }
@@ -286,6 +319,29 @@ pub struct SessionView<'a> {
     pub queue: QueueStatus,
     /// "Checking this scan…": a request is waiting for the check.
     pub waiting_for_check: bool,
+    pub exports: ExportStatus,
+}
+
+/// Exports: the one running and those waiting behind it, all from the
+/// same opening (Task 16).
+#[derive(Default)]
+struct Exports {
+    running: Option<RunningExport>,
+    waiting: VecDeque<(PhotoId, Job)>,
+    last: Option<Result<PathBuf, String>>,
+    next_id: u64,
+}
+
+impl Exports {
+    fn active(&self) -> bool {
+        self.running.is_some() || !self.waiting.is_empty()
+    }
+}
+
+struct RunningExport {
+    id: u64,
+    photo: PhotoId,
+    progress: f32,
 }
 
 struct OpenPhoto {
@@ -442,6 +498,7 @@ pub struct Session {
     profile_results: u64,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
+    exports: Exports,
     /// Display profiles read by the worker, for the window.
     display_reads: Vec<(MonitorId, IccProfile)>,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
@@ -486,6 +543,7 @@ impl Session {
             next_profile_request: 1,
             profile_results: 0,
             next_folder_write: 0,
+            exports: Exports::default(),
             display_reads: Vec::new(),
             preview_override: None,
         }
@@ -648,6 +706,12 @@ impl Session {
                     }
                 }
             }
+            Action::Export(request) => self.export(request, now),
+            Action::CancelExports => {
+                self.exports.waiting.clear();
+                self.worker.cancel_export();
+            }
+            Action::DismissExportResult => self.exports.last = None,
             Action::CancelClose => {
                 self.closing = None;
                 self.close_step = None;
@@ -769,7 +833,90 @@ impl Session {
             queue,
             waiting_for_check: self.pending_open.is_some()
                 || self.close_step == Some(CloseStep::Wait) && self.leave() == Leave::WaitForCheck,
+            exports: ExportStatus {
+                running: self.exports.running.as_ref().map(|r| r.progress),
+                queued: self.exports.waiting.len(),
+                last: self.exports.last.clone(),
+            },
         }
+    }
+
+    /// Queues an export of the open photo, or says why not (Task 16).
+    fn export(&mut self, request: ExportRequest, now: Instant) {
+        if let Err(why) = self.may_export() {
+            self.exports.last = Some(Err(why));
+            return;
+        }
+        let Some(photo) = self.open.as_mut() else {
+            return;
+        };
+        if photo.frozen {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
+        let id = photo.state.photo;
+        let running = self.exports.running.as_ref().map(|r| r.photo);
+        match queue_answer(running, self.exports.waiting.len(), id) {
+            QueueAnswer::Refuse(why) => {
+                self.exports.last = Some(Err(why.text().into()));
+                return;
+            }
+            QueueAnswer::Start | QueueAnswer::Queue => {}
+        }
+        // Checked now as well as when it runs (R2-M3).
+        let doc = Arc::clone(photo.state.doc());
+        let level = &photo.scan.level0;
+        let (w, h) = doc.geometry.output_size(level.width, level.height);
+        if let Err(err) = resolve_export(&request.spec, w, h, level.channels) {
+            self.exports.last = Some(Err(err.to_string()));
+            return;
+        }
+        // The details are kept with the photo and its folder, with the
+        // folder exported to.
+        photo.state.set_export_meta(request.details.clone());
+        photo.remembered.meta = request.details.clone();
+        photo.remembered.last_export_folder = request.dest.parent().map(Path::to_path_buf);
+        if let Some(folder) = photo.state.scan_path.parent() {
+            self.next_folder_write += 1;
+            self.worker.submit(Job::RememberFolder {
+                folder: folder.to_path_buf(),
+                memory: photo.remembered.clone(),
+                seq: self.next_folder_write,
+            });
+        }
+        // Level 0 only, shared, never copied (R2-B4).
+        let scan = photo.scan.level0_only();
+        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&self.cache)));
+        self.exports.next_id += 1;
+        let job = Job::Export {
+            id: self.exports.next_id,
+            renderer,
+            scan,
+            doc,
+            spec: request.spec,
+            meta: request.include_details.then_some(request.details),
+            dest: request.dest,
+        };
+        self.exports.waiting.push_back((id, job));
+        if self.exports.running.is_none() {
+            self.start_next_export();
+        }
+        self.after_change(now);
+    }
+
+    fn start_next_export(&mut self) {
+        let Some((photo, job)) = self.exports.waiting.pop_front() else {
+            return;
+        };
+        let Job::Export { id, .. } = &job else {
+            return;
+        };
+        self.exports.running = Some(RunningExport {
+            id: *id,
+            photo,
+            progress: 0.0,
+        });
+        self.worker.submit(job);
     }
 
     /// Whether the open photo may be exported, and if not, why.
@@ -1118,6 +1265,18 @@ impl Session {
 
     fn worker_done(&mut self, done: Done, now: Instant) {
         match done {
+            Done::ExportProgress { id, fraction } => {
+                if let Some(running) = self.exports.running.as_mut().filter(|r| r.id == id) {
+                    running.progress = fraction;
+                }
+            }
+            Done::Exported { id, result } => {
+                if self.exports.running.as_ref().is_some_and(|r| r.id == id) {
+                    self.exports.running = None;
+                    self.exports.last = Some(result);
+                    self.start_next_export();
+                }
+            }
             Done::DisplayProfile { monitor, profile } => {
                 self.display_reads.push((monitor, profile));
             }
@@ -1426,7 +1585,7 @@ impl Session {
             self.leave(),
             self.carried.is_some(),
             &self.queue.status(),
-            false,
+            self.exports.active(),
             anyway,
         );
         self.close_step = Some(step);
