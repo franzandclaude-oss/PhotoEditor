@@ -430,3 +430,33 @@ fn tiff_writer_refuses_wrong_rows() {
         Err(IoError::Write(_))
     ));
 }
+
+/// The file's bytes, written in bands of `band` rows.
+fn tiff_bytes(opts: TiffWriteOpts, all: &[u16], band: usize) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.tif");
+    let per_row = all.len() / H as usize;
+    let mut writer = TiffWriter::create(std::fs::File::create(&path).unwrap(), opts).unwrap();
+    for rows in all.chunks(band * per_row) {
+        writer.write_rows(&Samples::U16(rows.to_vec())).unwrap();
+    }
+    writer.finish().unwrap();
+    std::fs::read(&path).unwrap()
+}
+
+#[test]
+fn tiff_is_the_same_however_the_rows_arrive() {
+    // One row at a time, a strip's worth at a time, odd bands, and all at
+    // once (every strip in one call) must give the same file.
+    for lzw in [false, true] {
+        let source = samples16(3);
+        let opts = || tiff_opts(Channels::Rgb, SampleDepth::U16, lzw);
+        let one = tiff_bytes(opts(), &source, 1);
+        for band in [64, 37, 200, H as usize] {
+            assert!(
+                tiff_bytes(opts(), &source, band) == one,
+                "lzw {lzw}, bands of {band}"
+            );
+        }
+    }
+}

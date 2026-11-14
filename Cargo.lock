@@ -2557,6 +2557,7 @@ version = "0.1.0"
 dependencies = [
  "jpeg-encoder",
  "pe-testkit",
+ "rayon",
  "serde",
  "tempfile",
  "thiserror 2.0.21",

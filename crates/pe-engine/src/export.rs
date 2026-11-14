@@ -467,15 +467,25 @@ fn write_pixels(
     let mut sink = Sink::new(spec, resolved, profile, meta, ppi, &file)?;
 
     let row_len = src_w as usize * usize::from(src_ch);
-    let mut converted = vec![0.0f32; out_w as usize * usize::from(out_ch)];
+    // Resized rows wait here until there are enough to convert in parallel.
+    let rows = Rows {
+        resized: out_w as usize * usize::from(src_ch),
+        converted: out_w as usize * usize::from(out_ch),
+    };
+    let mut waiting = buffer(rows.resized * CONVERT_ROWS)?;
+    let mut converted = buffer(rows.converted * CONVERT_ROWS)?;
     // The first failure while taking rows; the rest are skipped.
     let failed: std::cell::RefCell<Option<EngineError>> = std::cell::RefCell::new(None);
     let mut take = |done: &[f32]| {
-        if failed.borrow().is_none() {
-            to_out.apply(done, &mut converted);
-            if let Err(err) = sink.take_row(&converted) {
-                *failed.borrow_mut() = Some(err);
-            }
+        if failed.borrow().is_some() {
+            return;
+        }
+        waiting.extend_from_slice(done);
+        if waiting.len() >= rows.resized * CONVERT_ROWS
+            && let Err(err) =
+                convert_and_send(&to_out, rows, &mut waiting, &mut converted, &mut sink)
+        {
+            *failed.borrow_mut() = Some(err);
         }
     };
     let mut y0 = 0u32;
@@ -517,14 +527,71 @@ fn write_pixels(
     if let Some(err) = failed.into_inner() {
         return Err(err);
     }
+    convert_and_send(&to_out, rows, &mut waiting, &mut converted, &mut sink)?;
     if p.cancel.load(Ordering::SeqCst) {
         return Err(EngineError::Cancelled);
     }
     sink.finish(file)
 }
 
-/// Rows handed to the TIFF writer at a time.
-const WRITE_ROWS: usize = 64;
+/// Resized rows converted to the output profile together, in parallel.
+const CONVERT_ROWS: usize = 64;
+
+/// Values in one row, before and after the output conversion (they differ
+/// when a grey scan is written in colour).
+#[derive(Clone, Copy)]
+struct Rows {
+    resized: usize,
+    converted: usize,
+}
+
+/// An empty buffer with room for `len` values, or `TooLarge`.
+fn buffer(len: usize) -> Result<Vec<f32>, EngineError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| EngineError::too_large(len as u64 * 4))?;
+    Ok(v)
+}
+
+/// Converts the rows waiting to the output profile, a row per task, and
+/// hands them to the sink in order. Each row is converted on its own, so
+/// the result is the same however the rows are shared out.
+fn convert_and_send(
+    to_out: &FromWorking,
+    rows: Rows,
+    waiting: &mut Vec<f32>,
+    converted: &mut Vec<f32>,
+    sink: &mut Sink,
+) -> Result<(), EngineError> {
+    let count = waiting.len() / rows.resized;
+    converted.clear();
+    converted.resize(count * rows.converted, 0.0);
+    waiting
+        .par_chunks_exact(rows.resized)
+        .zip(converted.par_chunks_exact_mut(rows.converted))
+        .for_each(|(src, dst)| to_out.apply(src, dst));
+    waiting.clear();
+    for row in converted.chunks_exact(rows.converted) {
+        sink.take_row(row)?;
+    }
+    Ok(())
+}
+
+/// Rows in one strip of the TIFF writer.
+const STRIP_ROWS: usize = 64;
+/// Strips handed to the TIFF writer at a time, which it compresses in
+/// parallel...
+const STRIPS_AT_ONCE: usize = 8;
+/// ...unless the rows waiting would take more than this.
+const WRITE_BYTES: usize = 32 << 20;
+
+/// Rows handed to the TIFF writer at a time: whole strips, as many as fit
+/// [`WRITE_BYTES`] up to [`STRIPS_AT_ONCE`], and at least one.
+fn write_rows(row_values: usize) -> usize {
+    let row_bytes = row_values.max(1) * size_of::<f32>();
+    let strips = (WRITE_BYTES / (row_bytes * STRIP_ROWS)).clamp(1, STRIPS_AT_ONCE);
+    strips * STRIP_ROWS
+}
 
 /// Where converted rows (encoded values, 0 to 1) go, in order.
 struct Sink {
@@ -543,6 +610,8 @@ enum SinkKind {
         /// Rows not yet handed to the writer, and the first one's number.
         rows: Vec<f32>,
         first: u32,
+        /// Rows held before they are handed over.
+        batch: usize,
     },
     Jpeg {
         rgb: Vec<u8>,
@@ -586,6 +655,7 @@ impl Sink {
                     sixteen_bit,
                     rows: Vec::new(),
                     first: 0,
+                    batch: write_rows(width as usize * channels),
                 }
             }
             ExportFormat::Jpeg { quality } => {
@@ -623,9 +693,10 @@ impl Sink {
                 sixteen_bit,
                 rows,
                 first,
+                batch,
             } => {
                 rows.extend_from_slice(row);
-                if rows.len() >= row.len() * WRITE_ROWS {
+                if rows.len() >= row.len() * *batch {
                     flush_rows(
                         writer,
                         *sixteen_bit,
@@ -653,6 +724,7 @@ impl Sink {
                 sixteen_bit,
                 mut rows,
                 first,
+                ..
             } => {
                 if !rows.is_empty() {
                     flush_rows(
@@ -677,8 +749,8 @@ impl Sink {
     }
 }
 
-/// Quantises the rows waiting and hands them to the writer. `first` is the
-/// first one's row number (for the 8-bit dither).
+/// Quantises the rows waiting, a row per task, and hands them to the
+/// writer. `first` is the first one's row number (for the 8-bit dither).
 fn flush_rows(
     writer: &mut TiffWriter,
     sixteen_bit: bool,
@@ -687,20 +759,21 @@ fn flush_rows(
     width: usize,
     first: u32,
 ) -> Result<(), EngineError> {
+    let row_len = width * channels;
     let samples = if sixteen_bit {
         let mut out = vec![0u16; rows.len()];
-        quantize_u16(rows, &mut out);
+        rows.par_chunks(row_len)
+            .zip(out.par_chunks_mut(row_len))
+            .for_each(|(src, dst)| quantize_u16(src, dst));
         Samples::U16(out)
     } else {
-        let row_len = width * channels;
         let mut out = vec![0u8; rows.len()];
-        for (i, (src, dst)) in rows
-            .chunks_exact(row_len)
-            .zip(out.chunks_exact_mut(row_len))
+        rows.par_chunks(row_len)
+            .zip(out.par_chunks_mut(row_len))
             .enumerate()
-        {
-            quantize_u8(src, dst, 0, first + i as u32, channels as u32);
-        }
+            .for_each(|(i, (src, dst))| {
+                quantize_u8(src, dst, 0, first + i as u32, channels as u32);
+            });
         Samples::U8(out)
     };
     writer.write_rows(&samples)?;

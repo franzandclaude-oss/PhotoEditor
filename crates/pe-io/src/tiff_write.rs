@@ -3,12 +3,15 @@
 //! the photo's details. Little-endian, chunky (pixel-interleaved) samples.
 //!
 //! The strips are written as they arrive; the directory is written last and
-//! the header is pointed at it, so no whole image is ever held.
+//! the header is pointed at it, so no whole image is ever held. Whole strips
+//! that arrive together are compressed in parallel and written in order.
 
 use crate::IoError;
 use crate::limits::{MAX_PIXELS, MAX_SIDE};
 use crate::meta::{ExportMeta, build_xmp, set};
 use crate::tiff_read::{Channels, SampleDepth, Samples};
+use rayon::prelude::*;
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use weezl::BitOrder;
@@ -127,25 +130,24 @@ impl TiffWriter {
         }
         self.rows += count as u32;
         let strip = self.row_bytes() * ROWS_PER_STRIP as usize;
-        while self.pending.len() >= strip {
-            let rest = self.pending.split_off(strip);
-            let whole = std::mem::replace(&mut self.pending, rest);
-            self.strip(&whole)?;
+        let whole = self.pending.len() / strip * strip;
+        if whole > 0 {
+            let rest = self.pending.split_off(whole);
+            let ready = std::mem::replace(&mut self.pending, rest);
+            let lzw = self.opts.lzw;
+            let encoded: Vec<Result<Cow<[u8]>, IoError>> = ready
+                .par_chunks(strip)
+                .map(|bytes| encode(lzw, bytes))
+                .collect();
+            for data in encoded {
+                self.put_strip(&data?)?;
+            }
         }
         Ok(())
     }
 
-    /// Writes one strip.
-    fn strip(&mut self, bytes: &[u8]) -> Result<(), IoError> {
-        let encoded;
-        let data = if self.opts.lzw {
-            encoded = Encoder::with_tiff_size_switch(BitOrder::Msb, 8)
-                .encode(bytes)
-                .map_err(|err| write_error(&err.to_string()))?;
-            &encoded[..]
-        } else {
-            bytes
-        };
+    /// Writes one strip as it is.
+    fn put_strip(&mut self, data: &[u8]) -> Result<(), IoError> {
         let offset = u32::try_from(self.at).map_err(|_| too_large())?;
         let count = u32::try_from(data.len()).map_err(|_| too_large())?;
         self.out.write_all(data)?;
@@ -163,7 +165,8 @@ impl TiffWriter {
         }
         if !self.pending.is_empty() {
             let last = std::mem::take(&mut self.pending);
-            self.strip(&last)?;
+            let data = encode(self.opts.lzw, &last)?;
+            self.put_strip(&data)?;
         }
         // The directory starts on a word boundary.
         if self.at % 2 == 1 {
@@ -221,6 +224,17 @@ impl TiffWriter {
         }
         fields
     }
+}
+
+/// One strip as stored: LZW-compressed, or as it is.
+fn encode(lzw: bool, bytes: &[u8]) -> Result<Cow<'_, [u8]>, IoError> {
+    if !lzw {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    Encoder::with_tiff_size_switch(BitOrder::Msb, 8)
+        .encode(bytes)
+        .map(Cow::Owned)
+        .map_err(|err| write_error(&err.to_string()))
 }
 
 const BYTE: u16 = 1;

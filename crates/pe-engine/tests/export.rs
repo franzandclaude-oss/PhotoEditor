@@ -820,3 +820,66 @@ fn grey_scan_exports_as_neutral_colour_jpeg() {
         assert!(hi - lo <= 3, "{px:?}");
     }
 }
+
+/// What an export of `f` at original size, unturned, must hold: every row
+/// rendered, converted to `profile` and quantised on its own, in order, the
+/// 8-bit dither using the row's own number. However the export splits the
+/// work, the file must hold exactly this.
+fn one_row_at_a_time(f: &Fixture, profile: &IccProfile, out_ch: u8, sixteen_bit: bool) -> Samples {
+    use pe_color::{Ch, FromWorking, quantize_u8, quantize_u16};
+    let level = &*f.scan.level0;
+    let (w, h, src_ch) = (level.width, level.height, level.channels);
+    let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
+    let to_out = FromWorking::new(profile, ch(src_ch), ch(out_ch)).unwrap();
+    let mut working = vec![0.0f32; w as usize * usize::from(src_ch)];
+    let mut converted = vec![0.0f32; w as usize * usize::from(out_ch)];
+    let (mut u8s, mut u16s) = (Vec::new(), Vec::new());
+    for y in 0..h {
+        f.renderer
+            .working_rows(&EditDoc::default(), y, 1, &mut working)
+            .unwrap();
+        to_out.apply(&working, &mut converted);
+        if sixteen_bit {
+            let mut row = vec![0u16; converted.len()];
+            quantize_u16(&converted, &mut row);
+            u16s.extend(row);
+        } else {
+            let mut row = vec![0u8; converted.len()];
+            quantize_u8(&converted, &mut row, 0, y, u32::from(out_ch));
+            u8s.extend(row);
+        }
+    }
+    if sixteen_bit {
+        Samples::U16(u16s)
+    } else {
+        Samples::U8(u8s)
+    }
+}
+
+#[test]
+fn export_rows_match_one_row_at_a_time() {
+    // Tall enough for many strips and a short last one, and for the work to
+    // be split however the export likes.
+    let cases = [
+        (Depth::U8, Chan::Rgb, false, OutputProfile::AdobeRgb, 3),
+        (Depth::U16, Chan::Rgb, true, OutputProfile::ProPhoto, 3),
+        (Depth::U8, Chan::Gray, false, OutputProfile::Srgb, 3),
+        (Depth::U16, Chan::Gray, true, OutputProfile::GrayGamma22, 1),
+    ];
+    let srgb = IccProfile::srgb();
+    for (depth, chan, sixteen_bit, out, out_ch) in cases {
+        let icc = (chan == Chan::Rgb).then_some(&srgb);
+        let f = Fixture::new(150, 701, depth, chan, icc);
+        let dest = f.out("out.tif");
+        let format = ExportFormat::Tiff {
+            sixteen_bit,
+            lzw: true,
+        };
+        let s = spec(format, ExportSize::Original, out);
+        f.export(&EditDoc::default(), &s, &dest).unwrap();
+        let profile = pe_engine::resolve_output_profile(&s, &f.scan, &EditDoc::default()).unwrap();
+        let want = one_row_at_a_time(&f, &profile, out_ch, sixteen_bit);
+        let (_, have) = read_tiff(&dest);
+        assert!(have == want, "{depth:?} {chan:?} → {:?}", s.profile);
+    }
+}
