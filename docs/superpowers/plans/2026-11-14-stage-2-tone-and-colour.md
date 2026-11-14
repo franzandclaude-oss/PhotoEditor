@@ -14,6 +14,8 @@
 
 **Independent review** 2026-11-14 (`docs/Reviews/PhotoEditor-stage-2-plan-review.md`): 7/10, revise before building. Two blockers (**S2-B1** the tone table's accuracy, **S2-B2** the thumbnail cache trim's fence) and five corrections (**S2-M1–M5**). All seven are accepted and marked below; what was done with each is in `docs/Reviews/2026-11-14-response-to-stage-2-plan-review.md`. The cache trim is taken out of this stage, as Ste chose on 14 November.
 
+**Re-check** 2026-11-14 (`docs/Reviews/PhotoEditor-stage-2-plan-recheck.md`): 8/10, **accept with conditions**; building may start with Tasks 1–3. Its three amendments are folded in and marked: **S2-B1-R1** (forward accuracy near a black point, Tasks 4 and 7), **S2-M2-R1** (a failed tile must not hold up pacing, Task 9), **S2-M3-R1** (an eyedropper click outlives the release; a curve-point press does not, Tasks 12 and 14). Response: `docs/Reviews/2026-11-14-response-to-stage-2-plan-recheck.md`.
+
 **Spec:** `docs/superpowers/specs/2026-11-11-photo-editor-design.md`, sections 4.2, 4.3, 4.4, 4.5, 5.4, 8, 11, 12.1, 13 and 15 (row 2). The stage 1 sign-off conditions: `docs/Reviews/PhotoEditor-stage-1-final-signoff-verification.md`, Moderate Improvements.
 
 ## Global Constraints
@@ -49,7 +51,7 @@ New for stage 2:
 - **The stage 1 golden files are never rewritten** *(R-C1)*. `golden.rs` writes only the files named in `PE_REGEN_GOLDEN`, and refuses to overwrite an existing file unless it is named. Every task that touches rendering ends with `git diff --exit-code crates/pe-engine/tests/golden/` on the three stage 1 files.
 - **One pipeline.** The screen, export, the stored preview, the histogram and samples all use the same `ToneStage`.
 - **Edits files are format 3.** An older build refuses a format 3 file as too new (seen in Task 3, not assumed). Every format 1 and 2 file opens and saves as format 3.
-- **Late replies never land on the wrong photo** *(B4, B5)*. Every worker reply that leads to an edit (samples, preset loads, destination checks) carries the photo, the version and the document it was asked for. If any no longer matches, the reply is dropped. Every drag carries a drag token in the same way. Image samples also carry the tool use they belong to and a sequence number, so a reply that arrives after Esc, a channel change or a release is dropped too *(S2-M3)*.
+- **Late replies never land on the wrong photo** *(B4, B5)*. Every worker reply that leads to an edit (samples, preset loads, destination checks) carries the photo, the version and the document it was asked for. If any no longer matches, the reply is dropped. Every drag carries a drag token in the same way. Image samples also carry the tool use they belong to and a sequence number, so a reply that arrives after Esc, another tool or a channel change is dropped too, and so is one that arrives after the release of a curve-point drag *(S2-M3)*. An ordinary eyedropper click still completes when its reply comes after the release *(S2-M3-R1)*.
 - Performance targets (design 13), on the Windows laptop: everything stage 1 met stays met, and **a tone slider drag at fit view shows at least 15 updates a second (30 on the Mac), measured on the real drag path in the app** *(B1)*. A missed target is reported with the measured number, not relaxed.
 
 ## Review Focus
@@ -67,10 +69,11 @@ Inputs the design implies but its own examples do not exercise, most likely firs
 9. **Arrow keys in the curve editor** never step to the next photo *(B3)*. → Task 13 `arrow_in_curve_editor_does_not_change_photo`.
 10. **Eyedroppers on pure black, pure white, out-of-range or clashing values**: they always give a valid document *(R-C5)*. → Task 12 `eyedroppers_at_the_extremes_stay_valid`.
 11. **A preset file that is not one** (empty, 10 MB, wrong JSON, unknown group, a newer format, a link, a folder): listed as unusable, never applied, never a crash. → Task 18 `bad_preset_files_are_refused`.
-12. **Levels at its steepest**: gamma 9.99 with the input black point anywhere, pixels a hair above it, and two curve points 1/255 apart with a full-height jump. The result is exact, and the stage's memory and build time stay within their caps *(S2-B1)*. → Task 7 `levels_and_curves_are_exact_at_their_steepest`, `the_stage_is_small_and_quick_to_build`.
+12. **Levels at its steepest**: gamma 9.99 with the input black point anywhere, pixels a hair above it, and two curve points 1/255 apart with a full-height jump. The result is exact, and the stage's memory and build time stay within their caps *(S2-B1)*. Pixels whose exact encoding sits a hair either side of a black point come out right, not rounded onto it *(S2-B1-R1)*. → Task 7 `levels_and_curves_are_exact_at_their_steepest`, `levels_near_a_black_point_is_accurate_forward`, `the_stage_is_small_and_quick_to_build`.
 13. **Saturation where the old rule divided by nothing**: black, a pixel whose brightness crosses zero, negative and above-white values. Always finite, and no jump for a small slider move *(S2-M1)*. → Task 6 `saturation_is_finite_and_continuous_everywhere`.
 14. **A redraw slower than the pacing timeout**: the picture still moves during the drag *(S2-M2)*. → Task 9 `a_tile_slower_than_the_timeout_still_reaches_the_screen`.
-15. **A sample that arrives after Esc, a channel change or a release**: no edit *(S2-M3)*. → Task 12 `a_sample_after_esc_makes_no_edit`; Task 14 `a_curve_press_released_before_its_sample_adds_nothing`, `a_curve_sample_after_a_channel_change_makes_no_edit`.
+15. **A sample that arrives after Esc, a channel change or a curve-point release**: no edit *(S2-M3)*. **An eyedropper click whose sample arrives after the release**: exactly one edit *(S2-M3-R1)*. → Task 12 `a_sample_after_esc_makes_no_edit`, `a_levels_eyedropper_click_completes_after_release`; Task 14 `a_curve_press_released_before_its_sample_adds_nothing`, `a_curve_sample_after_a_channel_change_makes_no_edit`, `a_curves_eyedropper_click_completes_after_release`.
+16. **A tile that can't be drawn during a drag**: later edits still reach the screen *(S2-M2-R1)*. → Task 9 `a_failed_tile_does_not_hold_up_the_next_edit`.
 
 ## First milestone: Levels from end to end
 
@@ -336,6 +339,11 @@ pub fn decode(perceptual: f32) -> f32;
 /// perceptual 0..=1, linearly interpolated; outside 0..=1, the exact functions.
 pub struct Encoding { .. }
 impl Encoding { pub fn get() -> &'static Encoding; pub fn encode(&self, x: f32) -> f32; pub fn decode(&self, v: f32) -> f32; }
+/// The exact functions in f64, for the tone stage's Levels and Curves path
+/// (S2-B1-R1): there, rounding the encoding even to f32 can move a pixel
+/// across a black point.
+pub fn encode_f64(linear: f64) -> f64;
+pub fn decode_f64(perceptual: f64) -> f64;
 ```
 The tables' sizes are whatever passes the tests below (start at 65,537 for `encode` and 4,097 for `decode`); the sizes used are recorded in the handover.
 
@@ -343,6 +351,7 @@ The tables' sizes are whatever passes the tests below (start at 65,537 for `enco
   - `encode_matches_srgb_at_known_points`: 0, 0.0031308, 0.18, 0.5 and 1 against their published values.
   - `decode_inverts_encode`: a sweep of 100,000 points over −0.5..=2, round trip within 1e-6 absolute below 1e-3 and 1e-6 relative above *(A14)*.
   - `tables_match_the_functions`: 1,000,000 points over 0..=1, plus 10,000 over linear 0..=1e-3; the tables within half a 16-bit step (7.6e-6) of the exact functions.
+  - `f64_functions_match_the_f32_ones` (within 1e-7 over the same points) and `decode_f64_inverts_encode_f64` (within 1e-12).
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat(engine): perceptual encoding for tone tools`.
 
 ---
@@ -491,7 +500,7 @@ impl ToneStage {
 
 **Order** (design 4.2 [C]; call C6 for Levels and Curves). A group that doesn't count is left out:
 1. balance gains (linear);
-2. `Encoding::encode`, unbounded;
+2. encode, unbounded: when Levels or Curves count, **exactly, in f64** (`encode_f64`), carried in f64 through step 3 *(S2-B1-R1)*; otherwise `Encoding::encode` (the table);
 3. if Levels or Curves count: each channel's own Levels, then master Levels, then its own Curve, then the master Curve, **worked out exactly for the pixel** (below), with the input clamped to 0..=1 (both tools clip there);
 4. if saturation or vibrance count: `saturate` (perceptual in, linear out; Task 6, S2-M1);
 5. otherwise, decode;
@@ -507,10 +516,11 @@ impl ToneStage {
   - Groups and channels that don't count are left out, as now. Grey scans use master only.
   - With no Levels and no Curves, step 3 is skipped and balance runs unclipped *(A5)*.
 - **Build.** The stage is built once per tone change, under the renderer's lock *(A11)*. Solving four splines of at most 16 points takes microseconds. The build time is also measured in Task 9's bench.
-- **Speed.** The extra per-pixel work is at most two powers and two cubics per channel. Task 9's bench reports the stage's own share of a redraw, so its cost is seen before any panel is built.
+- **Speed.** The extra per-pixel work is at most three powers (the exact encode, the channel's Levels and master's) and two cubics per channel. Task 9's bench reports the stage's own share of a redraw, so its cost is seen before any panel is built.
 - **Accuracy, stated as the review asked.** Two rules, both tested:
   - **Levels and Curves on the same perceptual input:** the stage is within **1e-6** of `reference_levels_curves`, everywhere, including gamma 9.99 a hair above any black point. The reference is written separately, straight from Task 5's definitions (its own clamp, power and spline solve), so the test never compares the stage with its own code.
-  - **End to end:** the only approximations left are Task 4's encode and decode tables, each within δ = half a 16-bit step (7.6e-6). So each output channel lies within the range `reference_tone` gives over inputs within δ of the pixel's own perceptual value, widened by the decode table's own allowance (half a 16-bit step, in linear light) plus 1e-6 (f32 arithmetic after the per-channel part). Where the tone curve's slope is at most 1, that means within about half a 16-bit step outright. Near a black point at high gamma, it means "the exact answer for a value within half a 16-bit step of the pixel's", which is the most any calculation in floating point can promise there.
+  - **End to end, on the output** *(S2-B1-R1)*. The encode before Levels and Curves is exact, in f64, so no rounding can move a pixel across a black point. The only table left on this path is the decode after it, which is well-conditioned: within half a 16-bit step in linear light. The rule is against `reference_tone` (exact encode, the independent f64 reference): every output channel within **half a 16-bit step, plus 1e-6** for the f32 arithmetic after the per-channel part, at every tested pixel. One 8-bit step is the absolute ceiling near a black point, and the measured worst case is recorded in the handover.
+  - **Why forward, not backward.** The first revision accepted any result the reference gives for an input within half a 16-bit step, and called that the most floating point can promise. The re-check showed it is not. Its case: gamma 9.99, white 1, black `f32(17/255)`, linear pixel 0.005605392158031464. The exact encoding sits 1.35e-9 above the black point and gives 0.13037. Rounded to f32, it lands on the black point and gives 0, about 33 8-bit steps out, and the backward rule still passed it. Billy reproduced the figures. Keeping the encode in f64 removes the error; the backward view stays only as an explanation.
 
 - [ ] **Step 1:** Write tests:
   - `identity_has_no_stage`: the default `Tone`; every group switched off with values set; a grey scan with only R/G/B channel edits; a colour scan with toning on and B&W off.
@@ -521,6 +531,13 @@ impl ToneStage {
     - gamma at 0.10 and at 9.99, for a channel and for master together, so that two powers compose, including inputs whose channel output lands from 1e-9 to 1/4096 above master's black point;
     - close, steep curves: points 1/255 apart with a full-height jump, on a channel and on master together, swept at 100,000 points.
   - `stage_matches_the_reference`. For ten fixed `Tone`s covering every group alone and all together: a 64³ grid over 0..=1.2, plus dense points at linear 0..=1e-3, at negative values, at each Levels `in_black ± k·step` (k = 0..4) and `in_white`, and at gamma 9.99. Expected: the end-to-end rule above.
+  - `levels_near_a_black_point_is_accurate_forward` *(S2-B1-R1)*. Against exact encode plus `reference_levels_curves`, forward error on the output:
+    - the re-check's case gives 0.13036924 within half a 16-bit step;
+    - black points on the 0–255 grid (17/255, 128/255) and off it (17.3/255, 200.7/255), each as stored (f32): every f32 linear input whose exact encoding lies within 1e-6 either side;
+    - for a channel alone, master alone, and channel and master composed (inputs whose channel output lands either side of master's black point);
+    - gamma 9.99 and 2.
+    
+    Every output is within half a 16-bit step. The worst case is printed, and recorded in the handover.
   - `the_stage_is_small_and_quick_to_build` *(S2-B1)*. The largest tone the rules allow (16 points on all four curves, every group on): `memory_bytes()` ≤ 4,096, and building it 1,000 times takes under 1 s even in a debug build.
   - `grey_scan_ignores_colour_groups`.
   - `toning_a_grey_scan_gives_three_channels`.
@@ -590,15 +607,17 @@ This task fixes the structure, measures, and builds the fast path if needed.
 
 **Generation pacing** *(B1, S2-M2)*. During a tone drag, **a generation that has started is never abandoned**.
 - **Presented** means every visible tile of the generation is uploaded to the GPU cache and drawn in a frame. Arriving from the worker is not enough.
-- A new generation starts only when the current one has been presented.
+- **Resolved** *(S2-M2-R1)*: every visible tile of the generation is either presented or has **failed** in that generation. A failed tile isn't retried until a new generation (Task 2), and the top-bar message shows. Its place shows whatever older tile the GPU cache holds, or the background.
+- A new generation starts only when the current one is **resolved**. So a tile that can't be drawn never holds up the next edit, and the next generation tries it again.
 - A newer document that comes in meanwhile replaces the one waiting. At most one document waits; it is always the latest.
 - So the worker's rule of dropping an older generation's tiles never fires during a drag, and every generation started is finished.
 - **Slow redraws.** If the current generation has taken more than 150 ms to present, the waiting document is asked for at the next coarser pyramid level, so the picture keeps moving. Full sharpness comes back when the drag pauses for 150 ms or ends. (The first plan instead started a new generation after 150 ms. With a tile taking 200 ms, every generation was dropped before it finished, and the picture never moved; the review modelled exactly that.)
 - **These still start a new generation at once**, as in stage 1: a different photo, version or opening, a display profile change, and a window, zoom or pan change.
 - Tiles from the generation before are still shown until replaced (the GPU cache's existing fallback).
 - When the drag ends, the latest document is always drawn, at full sharpness.
+- **Release, Undo and the at-once changes with a failed tile.** A generation with a failed tile is already resolved once its other tiles are presented, so the latest document starts straight away and retries the tile *(S2-M2-R1)*.
 
-**Edits drawn per second.** A new `--debug` line: the number of generations **presented** in the last second, during a drag.
+**Edits drawn per second.** A new `--debug` line: the number of generations **presented** (every visible tile drawn, none failed) in the last second, during a drag. Generations resolved with a failed tile are counted on a separate line and never as drawn *(S2-M2-R1)*.
 
 **`redraw_bench <scan>`.** Drives the worker and viewer logic headlessly:
 - a 1920 × 1080 window at fit;
@@ -628,6 +647,9 @@ The exact screen-against-export promise (Task 8) belongs to the Little CMS path 
   - `an_upload_backlog_does_not_count_as_presented`: tiles have arrived but are not yet uploaded; no new generation starts, and the readout doesn't count it.
   - `release_during_rendering_draws_the_latest_document`: the drag ends while a generation renders; that generation finishes, then the latest document is drawn at full sharpness.
   - `a_photo_switch_during_a_drag_starts_at_once`: switching photo still starts a new generation straight away.
+  - `a_failed_tile_does_not_hold_up_the_next_edit` *(S2-M2-R1)*: one visible tile fails every time in generation N, with a newer tone document waiting. Generation N+1 starts once N's other tiles are presented. When the hook stops failing, N+1 is presented, with no photo switch. The tile is tried once per generation, and the failure message shows.
+  - `release_and_undo_with_a_failed_tile_start_the_latest_document` (S2-M2-R1).
+  - `a_failed_redraw_is_not_counted_as_drawn`: the readout counts it on its own line (S2-M2-R1).
   Run → FAIL. Implement → PASS.
 - [ ] **Step 2:** Add the readout and the bench. Run on the Mac with `35mm-colour/Lots.tif`, `120-colour/BAD.tif` and the strip; record in the results file. Also time a toned export of `BAD.tif` *(A10)*.
 - [ ] **Step 3:** On the PC: the same, plus the toned export of the made-up 120 HDRi file (stage 1's tightest: about 21–24 s against 30). Record.
@@ -768,9 +790,15 @@ pub enum ImageTool { None, Eyedropper { panel: ToolKind, which: Eyedropper }, Cu
 pub enum CurveChannel { Master, Red, Green, Blue }   // the curve editor's picked channel; defined here, used by Task 13
 // What the sample is for, with what was picked when it was asked (S2-M3):
 pub enum SamplePurpose { Eyedropper(ToolKind, Eyedropper), CurveMarker(CurveChannel), CurvePoint { channel: CurveChannel, drag: DragToken } }
-/// One use of an image tool: from choosing it (or pressing, for a curve point)
-/// until Esc, another tool, a channel change, the release, Undo/Redo, or a photo,
-/// version or document switch. The session holds at most one live (S2-M3).
+/// One use of an image tool (S2-M3). Its lifetime depends on what it is for (S2-M3-R1):
+/// - an eyedropper: from choosing the tool until Esc, another tool, Undo/Redo, or a
+///   photo, version or document switch. A click is complete at the press: its reply
+///   may come after the release and still applies.
+/// - a curve point: from the press until the release (a provisional drag). A reply
+///   after the release is dropped.
+/// - the curve marker: while the pointer is over the image, the Curves panel is open
+///   and the picked channel is unchanged. A mouse release doesn't affect it.
+/// The session holds at most one live per purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ToolUse(pub u64);
 // Every sample carries what it was asked for (B5, S2-M3):
 pub enum Job { .., Sample { photo: PhotoId, version: usize, doc: Arc<EditDoc>, tool_use: ToolUse, seq: u64, renderer: Weak<Renderer>, level: u8, at: [u32; 2], purpose: SamplePurpose } }
@@ -780,7 +808,7 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
 - **Sampling.** Radius 2 at the level on screen (a 5 × 5 average). The UI thread never reads pixels: the viewer turns the pointer into image coordinates and the worker samples.
 - **Late replies** *(B5, S2-M3)*. The session drops a reply when any of these holds:
   - its photo, version or document is no longer current;
-  - its `ToolUse` is no longer the live one: Esc, another tool, a channel change, the release, Undo/Redo or a switch has ended it, even though the document hasn't changed;
+  - its `ToolUse` is no longer live, by the lifetime rules above, even though the document hasn't changed. Esc, another tool, Undo/Redo or a switch end any of them. The release ends only a curve point's, and a channel change or leaving the image only the marker's *(S2-M3-R1)*;
   - its `seq` is lower than the newest reply already taken for the same `ToolUse` (replies can arrive out of order);
   - for a curve point, its drag token is no longer the open drag.
   
@@ -797,7 +825,7 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
   - Sampling: `sample_averages_the_square` (known colours); `sample_at_the_edge_uses_what_exists`; `sample_follows_turns`.
   - Eyedroppers: `black_eyedropper_sets_input_blacks`; `white_eyedropper_sets_input_whites`; `grey_eyedropper_neutralises_the_sample` (the traced output has R = G = B within 1e-3); `eyedroppers_at_the_extremes_stay_valid` (samples of 0, 1, above 1, below 0, and black picked above white: the document always validates; R-C5).
   - `stale_sample_is_ignored_after_switch` (B5).
-  - On the same, unchanged document *(S2-M3)*, with the worker's sample held back until the test lets it go: `a_sample_after_esc_makes_no_edit`; `a_sample_after_another_tool_makes_no_edit`; `replies_out_of_order_keep_the_newest` (two replies for one `ToolUse`, delivered newest first: the older one is dropped).
+  - On the same, unchanged document *(S2-M3)*, with the worker's sample held back until the test lets it go: `a_sample_after_esc_makes_no_edit` (a complete click, then Esc, then the reply); `a_sample_after_another_tool_makes_no_edit`; `a_levels_eyedropper_click_completes_after_release` (press, release, then the reply: exactly one edit, one undo step; S2-M3-R1); `replies_out_of_order_keep_the_newest` (two replies for one `ToolUse`, delivered newest first: the older one is dropped).
   - `clipping_overlay_marks_only_clipped_pixels` (nothing clipped: the tile is the same as without the overlay; all clipped: every pixel marked).
   - `image_at_inverts_the_transform`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat: eyedroppers, image samples and the clipping overlay`.
@@ -873,7 +901,7 @@ Samples here go through Task 12's job, with the photo, version, document, `ToolU
   - On the image: `on_image_press_adds_a_point_at_the_sampled_input`; `pressing_near_an_existing_point_takes_it`; `vertical_drag_moves_the_output`.
   - Eyedroppers: `curve_black_and_white_eyedroppers_move_the_end_points`; `curve_grey_eyedropper_neutralises_the_sample` (traced output R = G = B within 1e-3); `curve_eyedroppers_never_double_a_point_or_pass_16`.
   - `marker_follows_the_latest_sample_only` (two marker replies on the same document, delivered out of order: the marker shows the newer; S2-M3).
-  - Late replies on the same, unchanged document, the sample held back until the test lets it go *(S2-M3)*: `a_curve_press_released_before_its_sample_adds_nothing`; `a_curve_sample_after_a_channel_change_makes_no_edit`; `a_curve_eyedropper_sample_after_esc_makes_no_edit`.
+  - Late replies on the same, unchanged document, the sample held back until the test lets it go *(S2-M3)*: `a_curve_press_released_before_its_sample_adds_nothing`; `a_curve_sample_after_a_channel_change_makes_no_edit`; `a_curve_eyedropper_sample_after_esc_makes_no_edit`; `a_curves_eyedropper_click_completes_after_release` (exactly one edit; S2-M3-R1). The curve-point press and the eyedropper click are released before their replies on purpose and have different outcomes.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS; hand check. Commit: `feat(app): curves on the image, live marker and eyedroppers`.
 
 ---

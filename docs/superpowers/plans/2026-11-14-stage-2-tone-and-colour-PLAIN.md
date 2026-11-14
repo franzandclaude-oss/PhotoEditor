@@ -62,4 +62,6 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 
 The in-house review is done (`docs/Reviews/2026-11-14-in-house-review-stage-2-plan-PLAIN.md`): 44 findings, all folded into the plan.
 
-The independent review is done too (`docs/Reviews/PhotoEditor-stage-2-plan-review-PLAIN.md`): 7/10, with seven points, all now in the plan. What was done with each is in `docs/Reviews/2026-11-14-response-to-stage-2-plan-review-PLAIN.md`. Next, the reviewer checks the changes. Nothing gets built until you say so.
+The independent review is done too (`docs/Reviews/PhotoEditor-stage-2-plan-review-PLAIN.md`): 7/10, with seven points, all now in the plan. What was done with each is in `docs/Reviews/2026-11-14-response-to-stage-2-plan-review-PLAIN.md`. The reviewer then re-checked the changes (`docs/Reviews/PhotoEditor-stage-2-plan-recheck-PLAIN.md`): 8/10, **accepted with conditions**. Three small fixes are now in the plan: shadow accuracy right at a black point, a tile that can't be drawn no longer holding up a drag, and an eyedropper click still counting if its answer comes after you let go.
+
+**You said to start building on 14 November.** Billy builds task by task, each checked before the next, and stops at the Levels checkpoint (end of Task 12) for you to try on both computers. The reviewer's next look is at that checkpoint.
