@@ -161,8 +161,9 @@ fn downsample_is_linear_light() {
 
 #[test]
 fn table_path_keeps_flat_areas() {
-    // Averaging four equal values through the tables gives the value back
-    // (to within one 8-bit step; a few 16-bit steps).
+    // Averaging four equal values through the tables gives the value back.
+    // Exact on the Mac in 8 and 16 bits; one step is allowed for float
+    // differences between systems (IH-15: this allowed 48 16-bit steps).
     let mem = ScanMemory::new(64 * MIB);
     let cancel = AtomicBool::new(false);
     for profile in [
@@ -203,7 +204,7 @@ fn table_path_keeps_flat_areas() {
         for (x, &v) in got.iter().enumerate() {
             let want = (x * 128) as i32;
             assert!(
-                (i32::from(v) - want).abs() <= 48,
+                (i32::from(v) - want).abs() <= 1,
                 "{}: {v} for {want}",
                 profile.description()
             );
@@ -1025,12 +1026,13 @@ fn quick_preview_is_small_rgba() {
     );
     let (w, h, rgba) = quick_preview(&path, &IccProfile::gray_gamma22(), 300).unwrap();
     assert_eq!((w, h), (100, 300));
-    // (Each channel is dithered by itself, so they may differ by one step.)
+    // Exactly grey: the conversion makes the three channels equal and they
+    // share one dither value (IH-15: this allowed them a step apart).
     assert!(
         rgba.as_chunks::<4>()
             .0
             .iter()
-            .all(|px| { px[0].abs_diff(px[1]) <= 1 && px[1].abs_diff(px[2]) <= 1 && px[3] == 255 })
+            .all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255)
     );
     // Not a blank: the pattern's range of greys is there.
     let reds = rgba.as_chunks::<4>().0.iter().map(|px| px[0]);
