@@ -10,6 +10,7 @@ use crate::display_profile::{
 };
 use crate::notices::{SOUPED_TEXT, notice_text};
 use crate::panels::banners::{Answer, answers};
+use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
 use crate::session::{Action, CloseStep, Effect, Refusal, Session};
@@ -40,6 +41,15 @@ pub struct PhotoEditorApp {
     may_close: bool,
     /// The colour profile of the screen the window is on (Task 13c).
     display: DisplayProfileState,
+    /// A question about versions being asked.
+    version_dialog: Option<VersionDialog>,
+}
+
+/// A question about versions, with what has been typed so far.
+enum VersionDialog {
+    New(String),
+    Rename(usize, String),
+    Delete(usize),
 }
 
 /// The computer's memory, in bytes.
@@ -112,6 +122,7 @@ impl PhotoEditorApp {
             dismissed: Vec::new(),
             may_close: false,
             display: DisplayProfileState::new(),
+            version_dialog: None,
         }
     }
 
@@ -180,6 +191,14 @@ impl PhotoEditorApp {
         let editable = view.photo.as_ref().is_some_and(|p| !p.frozen);
         let can_undo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_undo());
         let can_redo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_redo());
+        let (versions, current): (Vec<String>, usize) = view
+            .photo
+            .as_ref()
+            .map(|p| {
+                let names = p.state.version_names().into_iter().map(String::from);
+                (names.collect(), p.state.current_version())
+            })
+            .unwrap_or_default();
         let badges: Vec<&'static str> = view
             .photo
             .as_ref()
@@ -272,6 +291,10 @@ impl PhotoEditorApp {
                 } else if let Some(name) = &photo_name {
                     ui.label(name);
                 }
+                if !versions.is_empty() {
+                    ui.separator();
+                    self.versions_bar(ui, &versions, current, editable, effects);
+                }
                 for text in &badges {
                     badge(ui, text);
                 }
@@ -317,6 +340,127 @@ impl PhotoEditorApp {
             }
         }
         pressed
+    }
+
+    /// The versions of the photo: which one is shown, and New, Rename and
+    /// Delete. Each version keeps its own undo history.
+    fn versions_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        names: &[String],
+        current: usize,
+        editable: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        let mut switch = None;
+        ui.add_enabled_ui(editable, |ui| {
+            let shown = names.get(current).map(String::as_str).unwrap_or_default();
+            egui::ComboBox::from_id_salt("versions")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if ui.selectable_label(i == current, name).clicked() && i != current {
+                            switch = Some(i);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Versions of this photo");
+            if ui.button("New version…").clicked() {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                self.version_dialog = Some(VersionDialog::New(default_version_name(&names)));
+            }
+            if ui.button("Rename…").clicked() {
+                self.version_dialog = Some(VersionDialog::Rename(current, shown.to_string()));
+            }
+            if ui
+                .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
+                .clicked()
+            {
+                self.version_dialog = Some(VersionDialog::Delete(current));
+            }
+        });
+        if let Some(i) = switch {
+            self.act(Action::SwitchVersion(i), effects);
+        }
+    }
+
+    /// The question being asked about versions, if any.
+    fn version_question(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(dialog) = &mut self.version_dialog else {
+            return;
+        };
+        let names: Vec<String> = self
+            .session
+            .view()
+            .photo
+            .as_ref()
+            .map(|p| {
+                p.state
+                    .version_names()
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_new = matches!(dialog, VersionDialog::New(_));
+        let (title, ok) = match dialog {
+            VersionDialog::New(_) => ("New version", "Make it"),
+            VersionDialog::Rename(..) => ("Rename version", "Rename"),
+            VersionDialog::Delete(_) => ("Delete version", "Delete"),
+        };
+        let mut done: Option<bool> = None;
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let can = match dialog {
+                    VersionDialog::New(text) | VersionDialog::Rename(_, text) => {
+                        ui.label(if is_new {
+                            "A copy of the version shown now, under a new name:"
+                        } else {
+                            "New name:"
+                        });
+                        let edit = ui.text_edit_singleline(text);
+                        edit.request_focus();
+                        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            done = Some(usable(text));
+                        }
+                        usable(text)
+                    }
+                    VersionDialog::Delete(i) => {
+                        let name = names.get(*i).map(String::as_str).unwrap_or_default();
+                        ui.label(format!(
+                            "Delete the version \u{201c}{name}\u{201d}? Its edits and its undo \
+                             history go with it."
+                        ));
+                        true
+                    }
+                };
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(can, egui::Button::new(ok)).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+        let Some(confirmed) = done else {
+            return;
+        };
+        let dialog = self.version_dialog.take();
+        if !confirmed {
+            return;
+        }
+        let action = match dialog {
+            Some(VersionDialog::New(name)) => Action::AddVersion(name),
+            Some(VersionDialog::Rename(i, name)) => Action::RenameVersion(i, name),
+            Some(VersionDialog::Delete(i)) => Action::DeleteVersion(i),
+            None => return,
+        };
+        self.act(action, effects);
     }
 
     /// Banners above the picture. News can be closed; a banner that needs
@@ -440,7 +584,12 @@ impl eframe::App for PhotoEditorApp {
             self.act(Action::Open(path), &mut effects);
         }
 
-        let mut commands = ctx.input_mut(take_commands);
+        // While a name is being typed, the keys belong to the text box.
+        let mut commands = if self.version_dialog.is_some() {
+            Vec::new()
+        } else {
+            ctx.input_mut(take_commands)
+        };
         commands.extend(self.toolbar(ui, &mut effects));
         if commands.contains(&Command::Open) {
             self.open_dialog(&mut effects);
@@ -453,6 +602,7 @@ impl eframe::App for PhotoEditorApp {
         effects.extend(self.session.pump(Instant::now()));
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
+        self.version_question(&ctx, &mut effects);
 
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
