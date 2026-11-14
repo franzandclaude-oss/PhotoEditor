@@ -23,7 +23,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    2. Ctrl+[ and Ctrl+] turn it; Ctrl+Z undoes, Ctrl+Shift+Z redoes. *Undo* and *Redo* are greyed when there is nothing to undo or redo.
    3. *New version…*: call it "B&W", turn it a different way. Switch between the two with the drop-down: each keeps its own turn. Try *Rename…*. *Delete…* asks first.
    4. In the panel, change *Film* to *Slide* and tick *Souped film*. Then open another scan from the same folder that you haven't edited before: it starts as *Slide*, souped. (Not for raw scans, which set their own film.)
-   5. Choose *Adobe RGB* as the colour profile: the picture changes slightly and the "No colour profile in this file" label goes. *Undo*: it comes back. *From file…*: pick `C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm`; it shows by its name.
+   5. Open `35mm-bw/OK.tif` (it has no colour profile, so the top bar says so). Choose *Greyscale, gamma 2.2* as the colour profile: the label goes. *Undo*: it comes back. Then on `Few.tif` (a colour scan) press *From file…* and pick `C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm`: the list now shows it by its name.
    6. Close the app. Beside the scan, delete `Few.tif.pedit.bak` (the backup, if there is one), and replace `Few.tif.pedit` with any text file renamed to that name. Open the scan: a notice says the edits file is damaged, with *Start again* and no *Close*. Press *Start again*: the notice goes.
 
 ## Where things stand
