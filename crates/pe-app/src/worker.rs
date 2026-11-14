@@ -21,6 +21,7 @@ use crate::dirs::AppDirs;
 use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
+use crate::strip::thumbs::{Thumb, make_thumb};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -299,6 +300,29 @@ impl Tiles {
     }
 }
 
+/// At most this many thumbnails are made at once (plan, Task 15).
+const MAX_THUMB_JOBS: usize = 2;
+
+/// A thumbnail that found the strip gate held is tried again no sooner
+/// than this (R3-M1).
+const THUMB_RETRY: Duration = Duration::from_millis(250);
+
+/// The strip's thumbnails: the same rule as tiles (B6). The wanted list is
+/// replaced as the strip scrolls, and a path no longer wanted is dropped
+/// before it is made.
+#[derive(Default)]
+struct Thumbs {
+    /// Not yet started, most wanted first.
+    wanted: VecDeque<PathBuf>,
+    /// Being made.
+    making: HashSet<PathBuf>,
+    /// Made and not yet taken.
+    finished: Vec<(PathBuf, Thumb)>,
+    /// Found the strip gate held: not to be tried again before then.
+    retry_at: HashMap<PathBuf, Instant>,
+    paused: bool,
+}
+
 struct Shared {
     cache: Arc<TileCache>,
     mem: Arc<ScanMemory>,
@@ -315,6 +339,7 @@ struct Shared {
     load: Mutex<LoadSlot>,
     load_wanted: Condvar,
     tiles: Mutex<Tiles>,
+    thumbs: Mutex<Thumbs>,
     tiles_rendered: AtomicU64,
     tiles_skipped: AtomicU64,
     /// The newest folder-memory write made for each folder. Held while
@@ -408,6 +433,7 @@ impl Worker {
             load: Mutex::new(LoadSlot::default()),
             load_wanted: Condvar::new(),
             tiles: Mutex::new(Tiles::default()),
+            thumbs: Mutex::new(Thumbs::default()),
             tiles_rendered: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
             folder_writes: Mutex::new(HashMap::new()),
@@ -612,6 +638,45 @@ impl Worker {
 
     /// While paused no tile is started. For tests.
     #[doc(hidden)]
+    /// The thumbnails the strip wants, most wanted first: those in view,
+    /// then a screenful either side. Replaces the last list.
+    pub fn want_thumbs(&self, paths: &[PathBuf]) {
+        {
+            let mut thumbs = lock(&self.shared.thumbs);
+            let wanted: VecDeque<PathBuf> = paths
+                .iter()
+                .filter(|p| {
+                    !thumbs.making.contains(*p) && !thumbs.finished.iter().any(|(f, _)| f == *p)
+                })
+                .cloned()
+                .collect();
+            // A busy path that is no longer wanted is forgotten.
+            thumbs.retry_at.retain(|p, _| wanted.contains(p));
+            thumbs.wanted = wanted;
+        }
+        dispatch_thumbs(&self.shared);
+    }
+
+    /// The thumbnails made since last asked.
+    pub fn take_thumbs(&self) -> Vec<(PathBuf, Thumb)> {
+        std::mem::take(&mut lock(&self.shared.thumbs).finished)
+    }
+
+    /// Some wanted thumbnail is waiting to be tried again, because another
+    /// large file was being read: the strip should ask again shortly.
+    pub fn thumbs_waiting(&self) -> bool {
+        !lock(&self.shared.thumbs).retry_at.is_empty()
+    }
+
+    /// Tests: stops new thumbnails from being started.
+    #[doc(hidden)]
+    pub fn pause_thumbs(&self, paused: bool) {
+        lock(&self.shared.thumbs).paused = paused;
+        if !paused {
+            dispatch_thumbs(&self.shared);
+        }
+    }
+
     pub fn pause_tiles(&self, paused: bool) {
         lock(&self.shared.tiles).paused = paused;
         if !paused {
@@ -906,6 +971,55 @@ fn grant_memory(
 // ------------------------------------------------------------------ tiles
 
 /// Starts wanted tiles while there is room for them.
+/// Starts wanted thumbnails, up to [`MAX_THUMB_JOBS`] at once, skipping
+/// any whose retry time has not come.
+fn dispatch_thumbs(shared: &Arc<Shared>) {
+    loop {
+        let path = {
+            let mut thumbs = lock(&shared.thumbs);
+            if thumbs.paused || thumbs.making.len() >= MAX_THUMB_JOBS {
+                return;
+            }
+            let now = Instant::now();
+            let due =
+                |thumbs: &Thumbs, p: &PathBuf| thumbs.retry_at.get(p).is_none_or(|at| *at <= now);
+            let Some(at) = thumbs.wanted.iter().position(|p| due(&thumbs, p)) else {
+                return;
+            };
+            let Some(path) = thumbs.wanted.remove(at) else {
+                return;
+            };
+            thumbs.making.insert(path.clone());
+            path
+        };
+        let shared_for_job = Arc::clone(shared);
+        shared
+            .pool
+            .spawn(move || make_one_thumb(&shared_for_job, path));
+    }
+}
+
+/// Makes one thumbnail. A busy one goes back on the wanted list, if it is
+/// still wanted, to be tried again later; nothing of it is kept.
+fn make_one_thumb(shared: &Arc<Shared>, path: PathBuf) {
+    let thumb = make_thumb(&path, &shared.dirs.cache);
+    {
+        let mut thumbs = lock(&shared.thumbs);
+        thumbs.making.remove(&path);
+        if thumb == Thumb::Busy {
+            thumbs
+                .retry_at
+                .insert(path.clone(), Instant::now() + THUMB_RETRY);
+            thumbs.wanted.push_back(path);
+        } else {
+            thumbs.retry_at.remove(&path);
+            thumbs.finished.push((path, thumb));
+        }
+    }
+    (shared.wake)();
+    dispatch_thumbs(shared);
+}
+
 fn dispatch(shared: &Arc<Shared>) {
     loop {
         let (generation, id) = {
@@ -1767,6 +1881,41 @@ mod tests {
             message.starts_with("Couldn't read that profile"),
             "{message}"
         );
+    }
+
+    /// Takes finished thumbnails until `want` paths have one.
+    fn thumbs_for(h: &mut Harness, want: usize) -> Vec<(PathBuf, Thumb)> {
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while got.len() < want {
+            got.extend(h.worker.take_thumbs());
+            assert!(Instant::now() < deadline, "only {} thumbnails", got.len());
+            thread::sleep(Duration::from_millis(2));
+        }
+        got
+    }
+
+    #[test]
+    fn thumb_wanted_list_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (1..=40)
+            .map(|i| rgb(dir.path(), &format!("s{i}.tif"), 64, 48))
+            .collect();
+        let mut h = Harness::new(MIB);
+        h.worker.pause_thumbs(true);
+        h.worker.want_thumbs(&paths[0..20]);
+        h.worker.want_thumbs(&paths[29..40]);
+        h.worker.pause_thumbs(false);
+        let got = thumbs_for(&mut h, 11);
+        thread::sleep(Duration::from_millis(50));
+        let late = h.worker.take_thumbs();
+        assert!(late.is_empty(), "{} more", late.len());
+        let mut made: Vec<&PathBuf> = got.iter().map(|(p, _)| p).collect();
+        made.sort();
+        let mut wanted: Vec<&PathBuf> = paths[29..40].iter().collect();
+        wanted.sort();
+        assert_eq!(made, wanted);
+        assert!(got.iter().all(|(_, t)| matches!(t, Thumb::Ready { .. })));
     }
 
     #[test]
