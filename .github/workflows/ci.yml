@@ -1,22 +1,21 @@
 name: CI
 
-# Push and pull request only: this is a private repository and macOS minutes
-# bill at ten times the Linux rate.
+# Run only when asked (Actions tab → CI → Run workflow, or
+# `gh workflow run CI --ref <branch>`), and only on Windows. This is a
+# private repository with a monthly allowance of minutes: every push used
+# to run Windows and macOS, and used most of it in two days. The Mac gates
+# run locally before every commit; this checks Windows, at milestones and
+# before a hand check on the PC.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
-    name: check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    name: check (windows-latest)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -37,11 +36,9 @@ jobs:
         run: cargo test --workspace
 
       - name: Install cargo-deny
-        if: matrix.os == 'windows-latest'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
 
       - name: Licences
-        if: matrix.os == 'windows-latest'
         run: cargo deny check licenses
