@@ -19,8 +19,13 @@ pub struct FolderMemory {
     pub meta: ExportMeta,
 }
 
-/// One small file per folder of scans, named from the folder's path.
+/// One small file per folder of scans, named from the folder's path. The
+/// path is first made canonical (the system's own spelling: separators,
+/// letter case on Windows, `.` and `..`, links), so one folder is one
+/// memory however it was reached; a folder that can't be resolved is named
+/// as given.
 fn memory_path(config_dir: &Path, folder: &Path) -> PathBuf {
+    let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     let hash = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
     config_dir
         .join("folders")
@@ -61,6 +66,40 @@ pub fn save_folder_memory(config_dir: &Path, folder: &Path, m: &FolderMemory) ->
 mod tests {
     use super::*;
     use pe_engine::{FilmKind, ScanType};
+
+    #[test]
+    fn one_folder_however_its_path_is_spelled() {
+        let config = tempfile::tempdir().unwrap();
+        let scans = tempfile::tempdir().unwrap();
+        let folder = scans.path().join("goa");
+        fs::create_dir(&folder).unwrap();
+        let memory = FolderMemory {
+            film: Some(FilmSetup {
+                scan_type: ScanType::DevelopedPositive,
+                film: FilmKind::Slide,
+                souped: true,
+            }),
+            ..FolderMemory::default()
+        };
+        // Saved under one spelling of the folder...
+        let odd = scans.path().join(".").join("goa").join("..").join("goa");
+        save_folder_memory(config.path(), &odd, &memory).unwrap();
+        // ...found under others.
+        assert_eq!(load_folder_memory(config.path(), &folder), memory);
+        let mut slash = folder.clone().into_os_string();
+        slash.push(std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(load_folder_memory(config.path(), Path::new(&slash)), memory);
+        #[cfg(windows)]
+        {
+            let forward = folder.to_string_lossy().replace('\\', "/");
+            assert_eq!(
+                load_folder_memory(config.path(), Path::new(&forward)),
+                memory
+            );
+            let upper = folder.to_string_lossy().to_uppercase();
+            assert_eq!(load_folder_memory(config.path(), Path::new(&upper)), memory);
+        }
+    }
 
     #[test]
     fn folder_memory_roundtrip_and_isolated_per_folder() {
