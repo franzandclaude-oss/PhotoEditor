@@ -4,13 +4,15 @@
 
 **Goal:** Ste can take an 8-bit scan from open to an exported final with tone and colour he is happy with, without Photoshop: histogram, Levels (first and best), Curves, colour balance, saturation and vibrance, black-and-white conversion and toning, saved settings, and before/after, on the Mac and the Windows laptop.
 
-**Architecture:** A tone stage in `pe-engine` runs after the cached working tiles and before the output transform, in the fixed order of design 4.2 [C]. Colour balance is a per-channel gain in linear light. Levels and Curves are per-channel functions of the perceptual value, compiled into one table per channel **indexed by the perceptual value** *(A3)*. Saturation and vibrance, the black-and-white mix and toning run per pixel after that. Tone-shaped tools present and compute in a perceptual encoding of the working space (the sRGB tone curve on the working primaries); storage stays linear. One `ToneStage` serves the screen, export, the stored preview, the histogram and eyedropper samples, so they cannot drift apart. A document with no tone set skips the stage entirely, so stage 1's exports and previews stay byte for byte the same. `pe-app` adds the right-hand tool panels, the histogram, eyedroppers, on-image curve adjustment, before/after and saved settings.
+**Architecture:** A tone stage in `pe-engine` runs after the cached working tiles and before the output transform, in the fixed order of design 4.2 [C]. Colour balance is a per-channel gain in linear light. Levels and Curves are per-channel functions of the perceptual value, **worked out exactly for every pixel, with no lookup table** *(S2-B1)*. Saturation and vibrance, the black-and-white mix and toning run per pixel after that. Tone-shaped tools present and compute in a perceptual encoding of the working space (the sRGB tone curve on the working primaries); storage stays linear. One `ToneStage` serves the screen, export, the stored preview, the histogram and eyedropper samples, so they cannot drift apart. A document with no tone set skips the stage entirely, so stage 1's exports and previews stay byte for byte the same. `pe-app` adds the right-hand tool panels, the histogram, eyedroppers, on-image curve adjustment, before/after and saved settings.
 
 **Tech Stack:** As stage 1 (Rust 2024, egui/eframe 0.37 on wgpu, lcms2, serde, rayon, blake3). No new crate is expected; anything new goes through `cargo add`, a licence check, and Ste's OK if it is outside the allow-list.
 
 **Branch:** `stage-2-tone-colour`, from `main` at `1266056` (stage 1, accepted 14 November 2026).
 
-**Reviewed:** in-house review 2026-11-14, three reviewers: engine and tone maths (findings **A1–A14**), app (**B1–B12**), safety, formats, tests and coverage (**R-C1–R-C18**). The findings, and what was done with each, are in `docs/Reviews/2026-11-14-in-house-review-stage-2-plan.md`. They are folded in below and marked where they apply, for example *(B1)*. The independent review comes next and will be recorded here.
+**Reviewed:** in-house review 2026-11-14, three reviewers: engine and tone maths (findings **A1–A14**), app (**B1–B12**), safety, formats, tests and coverage (**R-C1–R-C18**). The findings, and what was done with each, are in `docs/Reviews/2026-11-14-in-house-review-stage-2-plan.md`. They are folded in below and marked where they apply, for example *(B1)*.
+
+**Independent review** 2026-11-14 (`docs/Reviews/PhotoEditor-stage-2-plan-review.md`): 7/10, revise before building. Two blockers (**S2-B1** the tone table's accuracy, **S2-B2** the thumbnail cache trim's fence) and five corrections (**S2-M1–M5**). All seven are accepted and marked below; what was done with each is in `docs/Reviews/2026-11-14-response-to-stage-2-plan-review.md`. The cache trim is taken out of this stage, as Ste chose on 14 November.
 
 **Spec:** `docs/superpowers/specs/2026-11-11-photo-editor-design.md`, sections 4.2, 4.3, 4.4, 4.5, 5.4, 8, 11, 12.1, 13 and 15 (row 2). The stage 1 sign-off conditions: `docs/Reviews/PhotoEditor-stage-1-final-signoff-verification.md`, Moderate Improvements.
 
@@ -27,7 +29,7 @@ Carried from stage 1, unchanged:
 - Greyscale scans stay single-channel through the engine. **New in stage 2:** they become three-channel at toning (design 4.2), as well as at display and JPEG output. A colour photo converted to black-and-white becomes **single-channel** at that point *(A2)*.
 - User-facing errors are plain sentences saying what happened and what to do. No panic reaches the user from a bad file, a bad preset or a bad edits file.
 - Sizes and counts read from a file are untrusted. Every list read from an edits file or a preset file is bounded while it is read, not after (the IH-14 rule).
-- Temporary files belong to the operation that made them. **Export deletes nothing by name except its own temporary file** (decision 36). No task here adds a delete by name to export. The only new delete in this stage is the thumbnail cache trim (Task 19), which is fenced as that task says.
+- Temporary files belong to the operation that made them. **Export deletes nothing by name except its own temporary file** (decision 36). No task here adds a delete by name to export. **This stage adds no new delete anywhere**: the thumbnail cache trim is left for a later stage *(S2-B2; Ste, 14 November)*.
 - None of Ste's photographs are committed. CI uses generated fixtures. Tests needing `samples/` skip when it is absent.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check licenses` pass before every commit.
 - CI runs only when asked, and only on Windows. The Mac runs the four gates before every commit; the PC runs them at each milestone.
@@ -43,11 +45,11 @@ The last two stay as they are in this stage and are listed in the handover. Noth
 New for stage 2:
 
 - **Tone values are always valid** *(A1, R-C5)*. One function, `Tone::make_valid` (Task 3), makes any tone valid. It replaces non-finite values with the default, clamps to range, orders Levels' input black below white, spaces curve points, and keeps at most 16 points. The panels, eyedroppers, applied presets and `PhotoState::edit` (before it commits) all pass through it. `Tone::validate` checks the same rules on read, comparing on the 0–255 grid (rounded), never with exact float differences. A failing edits file is corrupt; a failing preset is unusable.
-- **Identity is free.** A document whose tone is identity (Task 7) exports and previews byte for byte as stage 1 did. Display tiles are byte for byte the same as stage 1 **until** the fast display path (Task 9), if it is built. Then they are re-baselined once, in their own reviewed commit, against Little CMS within half an 8-bit step *(A4)*. Exports and previews never use the fast path.
+- **Identity is free.** A document whose tone is identity (Task 7) exports and previews byte for byte as stage 1 did. Display tiles are byte for byte the same as stage 1 **until** the fast display path (Task 9), if it is built. Then they are re-baselined once, in their own reviewed commit *(A4)*. The fast path has its own stated error (Task 9: at most one 8-bit step from the Little CMS path on screen); the exact screen-against-export test runs on the Little CMS path *(S2-M5)*. Exports and previews never use the fast path.
 - **The stage 1 golden files are never rewritten** *(R-C1)*. `golden.rs` writes only the files named in `PE_REGEN_GOLDEN`, and refuses to overwrite an existing file unless it is named. Every task that touches rendering ends with `git diff --exit-code crates/pe-engine/tests/golden/` on the three stage 1 files.
 - **One pipeline.** The screen, export, the stored preview, the histogram and samples all use the same `ToneStage`.
 - **Edits files are format 3.** An older build refuses a format 3 file as too new (seen in Task 3, not assumed). Every format 1 and 2 file opens and saves as format 3.
-- **Late replies never land on the wrong photo** *(B4, B5)*. Every worker reply that leads to an edit (samples, preset loads, destination checks) carries the photo, the version and the document it was asked for. If any no longer matches, the reply is dropped. Every drag carries a drag token in the same way.
+- **Late replies never land on the wrong photo** *(B4, B5)*. Every worker reply that leads to an edit (samples, preset loads, destination checks) carries the photo, the version and the document it was asked for. If any no longer matches, the reply is dropped. Every drag carries a drag token in the same way. Image samples also carry the tool use they belong to and a sequence number, so a reply that arrives after Esc, a channel change or a release is dropped too *(S2-M3)*.
 - Performance targets (design 13), on the Windows laptop: everything stage 1 met stays met, and **a tone slider drag at fit view shows at least 15 updates a second (30 on the Mac), measured on the real drag path in the app** *(B1)*. A missed target is reported with the measured number, not relaxed.
 
 ## Review Focus
@@ -65,7 +67,10 @@ Inputs the design implies but its own examples do not exercise, most likely firs
 9. **Arrow keys in the curve editor** never step to the next photo *(B3)*. → Task 13 `arrow_in_curve_editor_does_not_change_photo`.
 10. **Eyedroppers on pure black, pure white, out-of-range or clashing values**: they always give a valid document *(R-C5)*. → Task 12 `eyedroppers_at_the_extremes_stay_valid`.
 11. **A preset file that is not one** (empty, 10 MB, wrong JSON, unknown group, a newer format, a link, a folder): listed as unusable, never applied, never a crash. → Task 18 `bad_preset_files_are_refused`.
-12. **The thumbnail cache trim near anything that is not its own**: links, the folder itself a link, other names, a relative path. Nothing outside is touched *(R-C9)*. → Task 19 `cache_trim_never_leaves_its_folder`.
+12. **Levels at its steepest**: gamma 9.99 with the input black point anywhere, pixels a hair above it, and two curve points 1/255 apart with a full-height jump. The result is exact, and the stage's memory and build time stay within their caps *(S2-B1)*. → Task 7 `levels_and_curves_are_exact_at_their_steepest`, `the_stage_is_small_and_quick_to_build`.
+13. **Saturation where the old rule divided by nothing**: black, a pixel whose brightness crosses zero, negative and above-white values. Always finite, and no jump for a small slider move *(S2-M1)*. → Task 6 `saturation_is_finite_and_continuous_everywhere`.
+14. **A redraw slower than the pacing timeout**: the picture still moves during the drag *(S2-M2)*. → Task 9 `a_tile_slower_than_the_timeout_still_reaches_the_screen`.
+15. **A sample that arrives after Esc, a channel change or a release**: no edit *(S2-M3)*. → Task 12 `a_sample_after_esc_makes_no_edit`; Task 14 `a_curve_press_released_before_its_sample_adds_nothing`, `a_curve_sample_after_a_channel_change_makes_no_edit`.
 
 ## First milestone: Levels from end to end
 
@@ -97,7 +102,7 @@ crates/pe-engine/src/
     levels.rs       one Levels channel as a function
     curve.rs        a curve: natural cubic spline; its bounded Deserialize
     colour.rs       saturation and vibrance, black-and-white mix, toning
-    stage.rs        ToneStage: compiled for one scan; apply, trace; the slow reference
+    stage.rs        ToneStage: built for one scan; apply, trace; the slow reference
   histogram.rs      Histogram, and Renderer::histogram
   render.rs         (modified) tone in display tiles and the preview; samples; clipping overlay
   export.rs         (modified) tone in written rows; channels and profile after tone; S2-F1..F3; destination_now
@@ -125,7 +130,6 @@ crates/pe-app/src/
   view/viewer.rs, view/transform.rs, view/gpu_tiles.rs   (modified) generation(), fit_level(), image_at; overlay; streams
   app.rs, shortcuts.rs, debug.rs   (modified) panel order; shortcuts; strip keys; edits drawn per second
   export/window.rs  (modified) destination checks on the worker; channels after tone
-  strip/thumbs.rs   (modified) the cache trim
 crates/pe-engine/tests/
   tone.rs           engine tone tests
   golden/           two new tone golden files (stage 1's three untouched)
@@ -193,11 +197,12 @@ The window closes when Export is pressed, so the **session** keeps the `ExportRe
 
 **S2-F2, failed copy.** `copy_into_new` reports whether it made its file. `TempFile::commit` turns that into `LeftIncomplete(dest)`. The message depends on whether the file could be emptied:
 - emptied: "Couldn't finish saving {name}: an empty file was left with that name. Delete it, or export under a new name.";
-- not emptied: "…an incomplete file was left…".
+- not emptied: "…an incomplete file was left…";
+- no file made at all (the name was taken first, or creating it failed): the ordinary export error, and not `LeftIncomplete`, because this export left nothing there. The three cases stay distinct (the independent plan review's note).
 
 Cleanup stays through the handle; nothing is deleted by name.
 
-**S2-F3, out of names.** `set_aside` returns `TooManyKept(dest)` when `.replaced` and `.replaced.2` to `.replaced.1000` are all taken: "There are already 1,000 kept copies of {name} (files ending .replaced). Delete some, or export under a new name." `can_keep_old` lets the window say so before exporting. No existing `.replaced` file is ever overwritten.
+**S2-F3, out of names.** `set_aside` returns `TooManyKept(dest)` when `.replaced` and `.replaced.2` to `.replaced.1000` are all taken: "There are already 1,000 kept copies of {name} (files ending .replaced). Delete some, or export under a new name." `can_keep_old` lets the window say so before exporting. That early answer is advisory: names can be taken after it, so `set_aside` still decides at commit, and its move stays no-replace (the independent plan review's note). No existing `.replaced` file is ever overwritten.
 
 - [ ] **Step 1:** Write the failing tests:
   - `confirmed_replace_refuses_a_file_changed_while_waiting` (the reviewer's check): confirm Replace on `old.tif`; before the job starts, replace it with a different file → `ConfirmAgain`; both files intact; no leftovers.
@@ -363,7 +368,12 @@ impl Curve {
     /// ends), the result clamped to 0..=1. Below the first point's x it gives
     /// the first point's y; above the last, the last's.
     pub fn eval(&self, x: f32) -> f32;
+    /// The spline solved once, in f64, for the tone stage (S2-B1): at most 15
+    /// segments of four coefficients. `Spline::eval` finds the segment by binary
+    /// search and evaluates its cubic; it gives the same values as `Curve::eval`.
+    pub fn spline(&self) -> Spline;
 }
+#[derive(Clone, Debug, PartialEq)] pub struct Spline { .. }   // xs and coefficients only: under 1 KB
 ```
 - [ ] **Step 1:** Write tests:
   - Balance: `zero_balance_is_unit_gains`; `warmer_raises_red_over_blue`; `neutral_brightness_is_kept` (luminance of the gains is 1 within 1e-6 across the range).
@@ -375,7 +385,8 @@ impl Curve {
     - `identity_curve_is_identity`; `the_spline_passes_through_every_point`; `flat_beyond_the_end_points`;
     - `s_curve_is_symmetric_and_monotone` (points (0,0), (0.25,0.15), (0.75,0.85), (1,1));
     - `close_steep_points_overshoot_then_clamp` (points (0,0), (0.2,0), (0.25,0.5), (1,1): the unclamped spline leaves 0..1, the result stays in it; A14);
-    - `sixteen_points_evaluate`.
+    - `sixteen_points_evaluate`;
+    - `the_solved_spline_matches_eval` (every curve above, 10,000 points each, within 1e-6).
 - [ ] **Step 2:** Run `cargo test -p pe-engine tone::` → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat(engine): colour balance, Levels and curves maths`.
 
 ---
@@ -389,20 +400,27 @@ impl Curve {
 **Definitions (A6–A9):**
 - **Luminance.** `Y` is the working space's true linear luminance, `0.2880 R + 0.7119 G + 0.0001 B` (the Y row of the ROMM matrix) on **linear** values. `L = encode(Y)`. The weights are never applied to encoded values *(A6)*.
 - **Hue.** Hue is measured in **sRGB**: linear working values go through the fixed ROMM-to-linear-sRGB matrix, are encoded with the sRGB curve, and HSV hue is taken from that. Preset hues and the skin range therefore read as ordinary sRGB hues, and the panels' hue swatches are drawn through the same maths *(A8)*.
-- **Saturation** s (−100..=100), on perceptual values: `c' = L + (c − L)(1 + s/100)`. Then each pixel is rescaled in linear light so its `Y` is unchanged. So −100 gives the true grey *(A6)*.
+- **Saturation** s (−100..=100), on perceptual values: `c' = L + (c − L)(1 + s/100)`, where `c` are the pixel's encoded channels. Then `c'` is decoded and **shifted along the neutral axis** in linear light: `Y − Y(c'_lin)` is **added** to each channel *(S2-M1)*.
+  - The luminance weights add up to exactly 1 (0.2880 + 0.7119 + 0.0001), so the result's `Y` is exactly the input `Y`.
+  - There is no division, so black, a pixel whose brightness would cross zero, and negative or above-white values are all defined, and the result changes smoothly with the slider. (The first plan rescaled by `Y / Y_candidate`, which divides by zero at black and jumps from about +1,000 to −1,000 when the candidate's brightness crosses zero; the review's example is working RGB (0.68, −0.25, 0.58) near s = +12.15.)
+  - −100 gives the true grey *(A6)*. A shifted channel may go below 0; the working space is unbounded, and output clips it as for any other value.
 - **Vibrance** v: the same, with the amount scaled by `clamp(1 − sat, 0, 1)`, where `sat` is the pixel's (max − min) in perceptual terms *(A14)*. It is multiplied by the skin factor: 0.5 for hues 20° to 40° (sRGB), rising smoothly (smoothstep) to 1 over the 10° either side.
 - **Black-and-white mix** (call C4): the linear working values go through the same ROMM-to-linear-Rec.709 matrix. Then `Y' = (r·red + g·green + b·blue) / 100` on those primaries, one channel, linear *(A9)*.
 - **Toning** of a grey `Y` (linear):
   - **Hue direction.** The tint direction `d` is the sRGB-hue colour at full saturation and value, converted to linear working RGB, minus its own `Y`, scaled so that `|d| = 1`. So adding it changes no luminance to first order.
-  - **Strength.** The pixel is `Y·(1,1,1) + k·d`, with `k = strength/100 × 0.25 × 4·L·(1 − L) × Y`: strongest in the mid-tones, nothing at black or white.
-  - **Exact luminance.** The result is rescaled in linear light so its `Y` is exactly the input `Y`.
-  - **Split toning.** The shadows tint and the highlights tint are crossfaded by `smoothstep(b − 0.1, b + 0.1, L)`, where `b = 0.5 + balance/200`. There is no hard step *(A7)*.
+  - **Strength.** The pixel is `Y·(1,1,1) + k·d`, with `k = strength/100 × 0.25 × 4·Lc·(1 − Lc) × max(Y, 0)`, where `Lc = clamp(L, 0, 1)`: strongest in the mid-tones, nothing at black or white. A pixel at or below black (`Y ≤ 0`) or at or above white (`Lc = 1`) gets no tint and stays `Y·(1,1,1)` *(S2-M1)*.
+  - **Exact luminance, with no rescale** *(S2-M1)*. `d` has no luminance (`Y(d) = 0` by its construction), so the result's `Y` is the input `Y` exactly. Nothing is divided.
+  - **Split toning.** The shadows tint and the highlights tint are crossfaded by `smoothstep(b − 0.1, b + 0.1, Lc)`, where `b = 0.5 + balance/200`. There is no hard step *(A7)*.
 
 **Interfaces:**
 ```rust
 pub fn luminance(linear: [f32; 3]) -> f32;
 pub fn srgb_hue(linear: [f32; 3]) -> Option<f32>;   // None for a neutral
-pub fn saturate(px: [f32; 3], s: &Saturation) -> [f32; 3];   // linear in, linear out
+/// Perceptual in, linear out (S2-M1): it decodes the input to find `Y`, applies
+/// saturation and vibrance on the perceptual values, decodes, and makes the
+/// neutral shift. Task 7's order uses it in place of the plain decode, so
+/// nothing is encoded or decoded twice.
+pub fn saturate(enc: [f32; 3], s: &Saturation) -> [f32; 3];
 pub fn bw_mix(px: [f32; 3], m: &BwMix) -> f32;              // linear in, one linear channel out
 pub fn tone_grey(y: f32, t: &Toning) -> [f32; 3];            // linear grey in, linear RGB out, Y kept
 ```
@@ -413,12 +431,14 @@ pub fn tone_grey(y: f32, t: &Toning) -> [f32; 3];            // linear grey in, 
     - `saturation_keeps_luminance`;
     - `vibrance_moves_muted_more_than_saturated`;
     - `vibrance_spares_skin` (an sRGB skin pixel moves at most half as far as an sRGB blue one of the same saturation);
-    - `vibrance_factor_never_negative`.
+    - `vibrance_factor_never_negative`;
+    - `saturation_is_finite_and_continuous_everywhere` *(S2-M1)*. Pixels: black; the review's (0.68, −0.25, 0.58); a chromatic pixel with `Y` = 0 (for example (0.07119, −0.0288, 0)); negative values; values above 1. Saturation and vibrance each swept over −100..=100 in steps of 0.01. Expected: every output finite; `Y` kept within 1e-5; between neighbouring steps no channel moves more than 0.05. These are checked on the outputs directly, not against a second copy of the same formula.
   - Black-and-white mix:
     - `neutral_mix_of_a_neutral_grey_keeps_it` (every preset in call C4 sums to 100);
     - `red_filter_darkens_an_srgb_sky_by_at_least_a_stop` (sRGB 90, 140, 215, against Neutral; A9).
   - Toning:
     - `toning_keeps_linear_luminance` (within 1e-5);
+    - `toning_at_black_below_black_and_above_white_is_untinted` (`Y` = 0, −0.01, and above white: R = G = B = `Y`, all finite; S2-M1);
     - `toning_strength_zero_is_grey`;
     - `split_toning_crosses_smoothly` (no step between neighbouring L values);
     - `preset_hues_read_as_srgb`.
@@ -458,35 +478,57 @@ impl ToneStage {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToneTrace { pub levels_in: [f32; 3], pub curves_in: [f32; 3], pub out: [f32; 3] }
-/// The slow, exact order of design 4.2 [C], pixel by pixel, with no tables. For tests.
-#[doc(hidden)] pub fn reference_tone(tone: &Tone, scan_channels: u8, px: &[f32]) -> Vec<f32>;
+/// The slow order of design 4.2 [C], pixel by pixel, in f64, with the exact
+/// encode and decode functions and no tables. For tests.
+#[doc(hidden)] pub fn reference_tone(tone: &Tone, scan_channels: u8, px: &[f32]) -> Vec<f64>;
+/// The per-channel part alone (Levels then Curves, call C6) on a perceptual value, in f64. For tests.
+#[doc(hidden)] pub fn reference_levels_curves(tone: &Tone, channel: usize, v: f64) -> f64;
+impl ToneStage {
+    /// Bytes the built stage holds (settings and solved splines). For tests.
+    #[doc(hidden)] pub fn memory_bytes(&self) -> usize;
+}
 ```
 
 **Order** (design 4.2 [C]; call C6 for Levels and Curves). A group that doesn't count is left out:
 1. balance gains (linear);
 2. `Encoding::encode`, unbounded;
-3. if Levels or Curves count: the per-channel **perceptual** table (each channel's own Levels then master, then own Curves then master), with its input clamped to 0..=1 (both tools clip there);
-4. saturation and vibrance;
-5. decode;
+3. if Levels or Curves count: each channel's own Levels, then master Levels, then its own Curve, then the master Curve, **worked out exactly for the pixel** (below), with the input clamped to 0..=1 (both tools clip there);
+4. if saturation or vibrance count: `saturate` (perceptual in, linear out; Task 6, S2-M1);
+5. otherwise, decode;
 6. black-and-white mix (to one channel);
 7. toning (to three).
 
-**The table is indexed by the perceptual value** *(A3, R-C10)*: 4,097 entries, linear interpolation.
-- With no Levels and no Curves, there is no table, and balance runs unclipped *(A5)*.
-- Grey scans use the master table only.
-- **Accuracy:** within half a 16-bit step (in perceptual terms) of `reference_tone` everywhere except within one table step of a Levels input black point at gamma above 1. There the bound is one 8-bit step, and the measured worst case is recorded in the handover. If that is not met, the table grows.
-- The stage is built once per tone change, under the renderer's lock *(A11)*. Its build time is measured in Task 9.
+**Levels and Curves are worked out exactly, with no lookup table** *(S2-B1, replacing A3's table)*.
+- **Why.** The first plan put Levels and Curves into a 4,097-entry table. Levels at a high gamma rises infinitely steeply just above its input black point (`x^(1/gamma)`), and no practical table can follow it. The independent review's example: gamma 9.99, input black 0, a pixel at perceptual 1/8192. The exact result is 0.40576; the table gives 0.21746, out by 0.188, about 48 times the plan's own allowance. A uniform table would need about 2.6 × 10²⁰ entries for that one setting. Billy reproduced the figures.
+- **What the stage holds.** The settings, and each counting curve's spline solved once in f64 (`Curve::spline`, Task 5): at most four curves of 15 segments. That is under 4 KB, whatever the settings. There is no size to grow and no limit to fall back from: the exact calculation is the only one.
+- **Per pixel, per channel**, in **f64** (the pixel comes in and goes out as f32). f64 matters where two steep steps meet: a channel's Levels output landing just above master's black point at a high master gamma would turn f32 rounding (about 1e-7) into a visible error, as the table did.
+  - **Levels:** clamp, subtract, divide, then `powf(1/gamma)`, then the output mapping. The power is skipped when gamma is 1.
+  - **Curves:** a binary search over at most 15 segments, then one cubic.
+  - Groups and channels that don't count are left out, as now. Grey scans use master only.
+  - With no Levels and no Curves, step 3 is skipped and balance runs unclipped *(A5)*.
+- **Build.** The stage is built once per tone change, under the renderer's lock *(A11)*. Solving four splines of at most 16 points takes microseconds. The build time is also measured in Task 9's bench.
+- **Speed.** The extra per-pixel work is at most two powers and two cubics per channel. Task 9's bench reports the stage's own share of a redraw, so its cost is seen before any panel is built.
+- **Accuracy, stated as the review asked.** Two rules, both tested:
+  - **Levels and Curves on the same perceptual input:** the stage is within **1e-6** of `reference_levels_curves`, everywhere, including gamma 9.99 a hair above any black point. The reference is written separately, straight from Task 5's definitions (its own clamp, power and spline solve), so the test never compares the stage with its own code.
+  - **End to end:** the only approximations left are Task 4's encode and decode tables, each within δ = half a 16-bit step (7.6e-6). So each output channel lies within the range `reference_tone` gives over inputs within δ of the pixel's own perceptual value, widened by the decode table's own allowance (half a 16-bit step, in linear light) plus 1e-6 (f32 arithmetic after the per-channel part). Where the tone curve's slope is at most 1, that means within about half a 16-bit step outright. Near a black point at high gamma, it means "the exact answer for a value within half a 16-bit step of the pixel's", which is the most any calculation in floating point can promise there.
 
 - [ ] **Step 1:** Write tests:
   - `identity_has_no_stage`: the default `Tone`; every group switched off with values set; a grey scan with only R/G/B channel edits; a colour scan with toning on and B&W off.
-  - `stage_matches_the_reference`. Inputs: for ten fixed `Tone`s covering every group alone and all together, a 64³ grid over 0..=1.2, plus dense points at linear 0..=1e-3, at negative values, at each Levels `in_black ± k·step` (k = 0..4) and `in_white`, and at gamma 9.99 *(A3)*. Expected: within the tolerances above.
+  - `levels_and_curves_are_exact_at_their_steepest` *(S2-B1)*. Against `reference_levels_curves`, within 1e-6:
+    - the review's case: gamma 9.99, input black 0, perceptual 1/8192 gives 0.40576004 within 1e-6;
+    - points inside the first 1/4096 above each black point, not only on a grid: 1,000 points spaced logarithmically from 1e-9 up to 1/4096;
+    - black points off the 0–255 grid (17.3/255 and 200.7/255), with in-range and clipped inputs either side;
+    - gamma at 0.10 and at 9.99, for a channel and for master together, so that two powers compose, including inputs whose channel output lands from 1e-9 to 1/4096 above master's black point;
+    - close, steep curves: points 1/255 apart with a full-height jump, on a channel and on master together, swept at 100,000 points.
+  - `stage_matches_the_reference`. For ten fixed `Tone`s covering every group alone and all together: a 64³ grid over 0..=1.2, plus dense points at linear 0..=1e-3, at negative values, at each Levels `in_black ± k·step` (k = 0..4) and `in_white`, and at gamma 9.99. Expected: the end-to-end rule above.
+  - `the_stage_is_small_and_quick_to_build` *(S2-B1)*. The largest tone the rules allow (16 points on all four curves, every group on): `memory_bytes()` ≤ 4,096, and building it 1,000 times takes under 1 s even in a debug build.
   - `grey_scan_ignores_colour_groups`.
   - `toning_a_grey_scan_gives_three_channels`.
   - `bw_on_a_colour_scan_gives_one_channel`.
   - `toning_on_a_colour_scan_needs_bw` (B9).
   - `trace_points_at_each_tool`.
   - `balance_alone_does_not_clip` (inputs above 1 and below 0 come through).
-- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat(engine): the tone stage, compiled per scan`.
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat(engine): the tone stage, built per scan`.
 
 ---
 
@@ -515,7 +557,7 @@ pub struct ToneTrace { pub levels_in: [f32; 3], pub curves_in: [f32; 3], pub out
   - It passes then. It must still pass after the change, with `tone: Tone::default()` and with every tone group switched off.
   - Display tiles are re-baselined only by Task 9's fast path, if built.
 - [ ] **Step 2:** Write the other tests:
-  - `screen_and_export_agree_with_tone_set`: with a non-trivial `Tone`, a level-0 display tile in sRGB and an sRGB 8-bit export at Original size are **exactly** equal pixel for pixel. Both use the same transform and position-keyed dither *(A13)*.
+  - `screen_and_export_agree_with_tone_set`: with a non-trivial `Tone`, a level-0 display tile in sRGB and an sRGB 8-bit export at Original size are **exactly** equal pixel for pixel. Both use the same transform and position-keyed dither *(A13)*. This is a promise about the **Little CMS display path**: once Task 9's fast path exists, this test turns it off (`Renderer::use_fast_display(false)`, doc-hidden) and keeps passing exactly. The fast path has its own contract and tests in Task 9 *(S2-M5)*.
   - `toned_grey_scan_becomes_rgb_everywhere`: the display tile is colour; the TIFF export is RGB in Adobe RGB under **Source**; the JPEG export is RGB; the preview is colour.
   - `bw_colour_scan_is_one_channel_and_can_be_written_grey`: Gray Gamma 2.2 gives a one-channel TIFF; sRGB gives exact neutrals (R = G = B in every pixel).
   - `toned_photo_in_a_grey_profile_is_refused`.
@@ -542,24 +584,28 @@ Design 13: a tone slider drag at fit view must show at least 15 updates a second
 This task fixes the structure, measures, and builds the fast path if needed.
 
 **Files:**
-- Modify: `crates/pe-app/src/{view/viewer.rs,worker.rs,debug.rs}`; create `crates/pe-engine/examples/redraw_bench.rs`
+- Modify: `crates/pe-app/src/{view/viewer.rs,view/gpu_tiles.rs,worker.rs,debug.rs}`; create `crates/pe-engine/examples/redraw_bench.rs`
 - Possibly create: `crates/pe-color/src/fast_display.rs`
 - Test: inline in `viewer.rs` and `worker.rs`
 
-**Generation pacing** *(B1)*. While a tone drag is open, the viewer starts a new generation only when:
-- every visible tile of the current generation has arrived; or
-- 150 ms have passed since that generation started.
+**Generation pacing** *(B1, S2-M2)*. During a tone drag, **a generation that has started is never abandoned**.
+- **Presented** means every visible tile of the generation is uploaded to the GPU cache and drawn in a frame. Arriving from the worker is not enough.
+- A new generation starts only when the current one has been presented.
+- A newer document that comes in meanwhile replaces the one waiting. At most one document waits; it is always the latest.
+- So the worker's rule of dropping an older generation's tiles never fires during a drag, and every generation started is finished.
+- **Slow redraws.** If the current generation has taken more than 150 ms to present, the waiting document is asked for at the next coarser pyramid level, so the picture keeps moving. Full sharpness comes back when the drag pauses for 150 ms or ends. (The first plan instead started a new generation after 150 ms. With a tile taking 200 ms, every generation was dropped before it finished, and the picture never moved; the review modelled exactly that.)
+- **These still start a new generation at once**, as in stage 1: a different photo, version or opening, a display profile change, and a window, zoom or pan change.
+- Tiles from the generation before are still shown until replaced (the GPU cache's existing fallback).
+- When the drag ends, the latest document is always drawn, at full sharpness.
 
-A newer document that comes in meanwhile replaces the one waiting. Tiles from the generation just before the current one are still shown until replaced (the GPU cache's existing fallback). When the drag ends, the latest document is always drawn.
-
-**Edits drawn per second.** A new `--debug` line: the number of generations whose last visible tile arrived, in the last second, during a drag.
+**Edits drawn per second.** A new `--debug` line: the number of generations **presented** in the last second, during a drag.
 
 **`redraw_bench <scan>`.** Drives the worker and viewer logic headlessly:
 - a 1920 × 1080 window at fit;
 - 60 tone changes a second for 5 seconds;
 - one histogram per drawn generation (Task 10 adds it; until then a stand-in pass over the same tiles), and the stage build for every change *(A11)*.
 
-It prints the edits drawn per second, the median time per full redraw, and the stage build time.
+It prints the edits drawn (presented) per second, the median time per full redraw, the tone stage's own share of that time (S2-B1), and the stage build time. These speed figures are kept separate from the pacing tests below: the tests prove the picture keeps moving; the bench proves it moves fast enough.
 
 **`FastDisplay`** (only if needed; A4, R-C17). For matrix-and-curve display profiles only (most screens: sRGB, Display P3, typical calibrated profiles). It is a 3 × 3 matrix from linear ProPhoto to the display's linear RGB, then the display's inverse curve from a table. It returns `None`:
 - for any other kind of profile;
@@ -568,16 +614,31 @@ It prints the edits drawn per second, the median time per full redraw, and the s
 
 On building, it checks itself against `FromWorking` on a probe grid that includes values below 0 and above 1, and returns `None` if any probe is more than half an 8-bit step out. Exports and previews never use it.
 
-- [ ] **Step 1:** Write `generations_faster_than_tiles_still_reach_the_screen`: documents change every 16 ms while each tile takes 30 ms; within one second, at least three generations are fully drawn and shown. Run → FAIL. Implement the pacing → PASS.
+**The fast path's own contract** *(S2-M5)*. A difference under half a step before rounding can still turn into a one-step difference after rounding and dither, so the fast path cannot promise the exact bytes the Little CMS path gives. Its promise is:
+- before rounding, within half an 8-bit step of `FromWorking`;
+- after rounding and dither, every displayed 8-bit value within **1** of the Little CMS path's;
+- screen only: exports and previews never use it, and their hashes stay frozen.
+
+The exact screen-against-export promise (Task 8) belongs to the Little CMS path and is tested with the fast path off.
+
+- [ ] **Step 1:** Write the pacing tests *(B1, S2-M2)*, then implement the pacing until they pass:
+  - `generations_faster_than_tiles_still_reach_the_screen`: documents change every 16 ms while each tile takes 30 ms; within one second, at least three generations are presented.
+  - `a_tile_slower_than_the_timeout_still_reaches_the_screen`: documents change every 16 ms for 1.5 s while each tile takes 200 ms; at least four generations are presented during the drag, and none started is dropped.
+  - `mixed_fast_and_slow_tiles_make_progress`: one visible tile takes 200 ms, the rest 5 ms; generations keep being presented.
+  - `an_upload_backlog_does_not_count_as_presented`: tiles have arrived but are not yet uploaded; no new generation starts, and the readout doesn't count it.
+  - `release_during_rendering_draws_the_latest_document`: the drag ends while a generation renders; that generation finishes, then the latest document is drawn at full sharpness.
+  - `a_photo_switch_during_a_drag_starts_at_once`: switching photo still starts a new generation straight away.
+  Run → FAIL. Implement → PASS.
 - [ ] **Step 2:** Add the readout and the bench. Run on the Mac with `35mm-colour/Lots.tif`, `120-colour/BAD.tif` and the strip; record in the results file. Also time a toned export of `BAD.tif` *(A10)*.
 - [ ] **Step 3:** On the PC: the same, plus the toned export of the made-up 120 HDRi file (stage 1's tightest: about 21–24 s against 30). Record.
 - [ ] **Step 4:** If the laptop is at or above 15 a second (the Mac at 30), record and stop. Otherwise, the fast path:
-  1. Write `fast_display_matches_lcms`: sRGB, Display P3 and a calibrator-style profile (a matrix with a non-standard white and 1024-entry sampled curves). A 64³ grid over −0.1..=1.2 must come within half an 8-bit step of `FromWorking`. Also `fast_display_refuses_what_it_cannot_match` (a non-zero black point; a LUT profile). Run → FAIL.
-  2. Implement, and use it in `display_tile` when available → PASS.
-  3. **Re-baseline the display-tile hashes** of the identity test in their own commit, `test: display tiles re-baselined for the fast display path`, and say why. The export and preview hashes don't change.
-  4. Bench again on both machines.
-  5. If still short, a coarser pyramid level is shown during the drag (the stage 1 viewer already falls back to coarser tiles; this asks for them first). Measure again.
-  6. If still short, stop and report the figures to Ste before building panels.
+  1. Write `fast_display_matches_lcms`: sRGB, Display P3 and a calibrator-style profile (a matrix with a non-standard white and 1024-entry sampled curves). A 64³ grid over −0.1..=1.2 must come within half an 8-bit step of `FromWorking`. Also `fast_display_refuses_what_it_cannot_match` (a non-zero black point; a LUT profile).
+  2. Write `fast_display_tiles_are_within_one_step` *(S2-M5)*. Display tiles with the fast path on and off are compared: the three stage 1 golden documents and the two tone golden documents (so non-trivial tone, grey, toned grey and RGB), for each profile in step 1, plus a generated ramp whose values sit just either side of each rounding threshold. Every 8-bit value is within 1, and a refused profile gives byte-identical tiles (the fast path isn't used). Run 1 and 2 → FAIL.
+  3. Implement, and use it in `display_tile` when available → PASS. `screen_and_export_agree_with_tone_set` still passes exactly, with the fast path off.
+  4. **Re-baseline the display-tile hashes** of the identity test in their own commit, `test: display tiles re-baselined for the fast display path`, and say why. The export and preview hashes don't change.
+  5. Bench again on both machines.
+  6. If still short, a coarser pyramid level is asked for first during every drag, not only after 150 ms (the pacing above already does it for slow redraws). Measure again.
+  7. If still short, stop and report the figures to Ste before building panels.
 - [ ] **Step 5:** Gates. Commit: `perf: tone drags redraw while dragging` (and `feat(color): fast display path` if built).
 
 ---
@@ -704,14 +765,26 @@ impl Renderer {
 #[derive(Clone, Copy, Debug, Default, PartialEq)] pub struct Overlay { pub clipping: bool }
 impl ViewTransform { pub fn image_at(&self, screen: [f32; 2]) -> [f32; 2]; }   // public; the inverse of image → screen
 pub enum ImageTool { None, Eyedropper { panel: ToolKind, which: Eyedropper }, CurvePoint }   // Eyedropper, ToolKind: Task 11
-pub enum SamplePurpose { Eyedropper(ToolKind, Eyedropper), CurveMarker, CurvePoint }
-// Every sample carries what it was asked for (B5):
-pub enum Job { .., Sample { photo: PhotoId, version: usize, doc: Arc<EditDoc>, renderer: Weak<Renderer>, level: u8, at: [u32; 2], purpose: SamplePurpose } }
-pub enum Done { .., Sampled { photo: PhotoId, version: usize, doc: Arc<EditDoc>, purpose: SamplePurpose, trace: ToneTrace } }
+pub enum CurveChannel { Master, Red, Green, Blue }   // the curve editor's picked channel; defined here, used by Task 13
+// What the sample is for, with what was picked when it was asked (S2-M3):
+pub enum SamplePurpose { Eyedropper(ToolKind, Eyedropper), CurveMarker(CurveChannel), CurvePoint { channel: CurveChannel, drag: DragToken } }
+/// One use of an image tool: from choosing it (or pressing, for a curve point)
+/// until Esc, another tool, a channel change, the release, Undo/Redo, or a photo,
+/// version or document switch. The session holds at most one live (S2-M3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ToolUse(pub u64);
+// Every sample carries what it was asked for (B5, S2-M3):
+pub enum Job { .., Sample { photo: PhotoId, version: usize, doc: Arc<EditDoc>, tool_use: ToolUse, seq: u64, renderer: Weak<Renderer>, level: u8, at: [u32; 2], purpose: SamplePurpose } }
+pub enum Done { .., Sampled { photo: PhotoId, version: usize, doc: Arc<EditDoc>, tool_use: ToolUse, seq: u64, purpose: SamplePurpose, trace: ToneTrace } }
 pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   // only for a current reply
 ```
 - **Sampling.** Radius 2 at the level on screen (a 5 × 5 average). The UI thread never reads pixels: the viewer turns the pointer into image coordinates and the worker samples.
-- **Late replies.** The session drops a reply whose photo, version or document is no longer current. A current reply goes to the app as an `Effect`, and the eyedropper's edit is worked out against the document current **then** *(B5)*.
+- **Late replies** *(B5, S2-M3)*. The session drops a reply when any of these holds:
+  - its photo, version or document is no longer current;
+  - its `ToolUse` is no longer the live one: Esc, another tool, a channel change, the release, Undo/Redo or a switch has ended it, even though the document hasn't changed;
+  - its `seq` is lower than the newest reply already taken for the same `ToolUse` (replies can arrive out of order);
+  - for a curve point, its drag token is no longer the open drag.
+  
+  A current reply goes to the app as an `Effect`, and the eyedropper's edit is worked out against the document current **then**. A reply never starts a drag: a curve point's drag is opened at the press and must still be open when the reply comes.
 - **Levels eyedroppers.** These work on the sampled Levels input, per channel R, G and B. Each sampled value is first clamped to 0..=1 *(R-C5)*.
   - **Black** sets each channel's input black to the sample. Where that would come within 2/255 of the input white, it stops 2/255 below it.
   - **White** sets each channel's input white, the same way round.
@@ -724,6 +797,7 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
   - Sampling: `sample_averages_the_square` (known colours); `sample_at_the_edge_uses_what_exists`; `sample_follows_turns`.
   - Eyedroppers: `black_eyedropper_sets_input_blacks`; `white_eyedropper_sets_input_whites`; `grey_eyedropper_neutralises_the_sample` (the traced output has R = G = B within 1e-3); `eyedroppers_at_the_extremes_stay_valid` (samples of 0, 1, above 1, below 0, and black picked above white: the document always validates; R-C5).
   - `stale_sample_is_ignored_after_switch` (B5).
+  - On the same, unchanged document *(S2-M3)*, with the worker's sample held back until the test lets it go: `a_sample_after_esc_makes_no_edit`; `a_sample_after_another_tool_makes_no_edit`; `replies_out_of_order_keep_the_newest` (two replies for one `ToolUse`, delivered newest first: the older one is dropped).
   - `clipping_overlay_marks_only_clipped_pixels` (nothing clipped: the tile is the same as without the overlay; all clipped: every pixel marked).
   - `image_at_inverts_the_transform`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat: eyedroppers, image samples and the clipping overlay`.
@@ -740,7 +814,7 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
 
 **Interfaces:**
 ```rust
-pub enum CurveChannel { Master, Red, Green, Blue }
+// CurveChannel: Task 12
 /// The editor's state, kept by the app between frames; drawing is a thin layer over it.
 pub struct CurveEditor { pub channel: CurveChannel, pub selected: Option<usize>, drag: Option<Drag> }
 pub struct CurveKey { pub key: CurveKeyKind, pub shift: bool }
@@ -782,11 +856,12 @@ impl CurveEditor {
 - Modify: `crates/pe-app/src/{tools.rs,panels/curves.rs,view/viewer.rs}`
 - Test: inline
 
-Samples here go through Task 12's job, with the photo, version and document checks.
+Samples here go through Task 12's job, with the photo, version, document, `ToolUse`, sequence and channel checks *(S2-M3)*.
 
-- **Live marker.** While the pointer is over the image and the Curves panel is open, the worker samples the pixel under it. At most one sample is waiting; a newer position replaces it. The editor draws a vertical line at the sample's Curves input for the picked channel, and a dot where the curve sends it.
+- **Live marker.** While the pointer is over the image and the Curves panel is open, the worker samples the pixel under it. At most one sample is waiting; a newer position replaces it, with a higher `seq`. The editor draws a vertical line at the sample's Curves input for the channel it was asked for, and a dot where the curve sends it; a reply for a channel no longer picked is dropped.
 - **On-image adjustment** (`ImageTool::CurvePoint`, a button in the panel):
-  - Pressing on the image samples the Curves input there.
+  - Pressing on the image opens a drag (token and `ToolUse` fixed at the press, with the picked channel) and samples the Curves input there.
+  - If the button is released, Esc pressed or the channel changed before the reply comes, the press ends with no edit and no point *(S2-M3)*.
   - It adds a point at that input on the picked channel's curve, or takes the point already within 2/255 of it. If adding it would make 17 points, it takes the nearest point instead.
   - Dragging up and down moves the point's output, one image-height drag being the full range. The drag is one undo step.
 - **Eyedroppers:**
@@ -797,7 +872,8 @@ Samples here go through Task 12's job, with the photo, version and document chec
 - [ ] **Step 1:** Write tests:
   - On the image: `on_image_press_adds_a_point_at_the_sampled_input`; `pressing_near_an_existing_point_takes_it`; `vertical_drag_moves_the_output`.
   - Eyedroppers: `curve_black_and_white_eyedroppers_move_the_end_points`; `curve_grey_eyedropper_neutralises_the_sample` (traced output R = G = B within 1e-3); `curve_eyedroppers_never_double_a_point_or_pass_16`.
-  - `marker_follows_the_latest_sample_only`.
+  - `marker_follows_the_latest_sample_only` (two marker replies on the same document, delivered out of order: the marker shows the newer; S2-M3).
+  - Late replies on the same, unchanged document, the sample held back until the test lets it go *(S2-M3)*: `a_curve_press_released_before_its_sample_adds_nothing`; `a_curve_sample_after_a_channel_change_makes_no_edit`; `a_curve_eyedropper_sample_after_esc_makes_no_edit`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS; hand check. Commit: `feat(app): curves on the image, live marker and eyedroppers`.
 
 ---
@@ -846,7 +922,8 @@ pub struct TileRequest { .., pub stream: Stream }
 // the worker keeps one `Tiles` state (generation, request, rendering, finished) per stream;
 // finished tiles and failures carry their stream; the GPU cache key is (stream, generation, tile)
 ```
-- **What "before" is.** The document with every tone group off; film setup, input profile and turns are kept (call C1). It is built **once per after-document** (kept with it as an `Arc`), so its pointer is stable and it is never redrawn needlessly.
+- **What "before" is.** The document with every tone group off; film setup, input profile and turns are kept (call C1).
+- **Built once, kept while nothing it shows changes** *(S2-M4)*. The before document is kept as an `Arc` under a key of what it depends on: the photo and its opening, the version, the film setup, the input profile and the turns. A tone change leaves the key alone, so a whole tone drag uses the **same** before `Arc` and the same before generation, and the before tiles are never redrawn. A change to anything in the key builds a new one. (The first plan built one per after-document; each drag step makes a new after-document, so the before side would have been redrawn at every step.) A display profile change still redraws both sides, through the tile request as in stage 1.
 - **Two streams, kept apart.**
   - Each stream has its own generation. A request for one never clears the other's tiles.
   - `best_for` falls back only within a stream, so a missing after tile is never drawn from the before image. `retire_older_than` retires only within a stream.
@@ -858,7 +935,8 @@ pub struct TileRequest { .., pub stream: Stream }
 
 - [ ] **Step 1:** Write tests:
   - `before_document_keeps_film_profile_and_turns`;
-  - `the_before_document_is_built_once`;
+  - `the_before_document_is_built_once` *(S2-M4)*: in split view, 100 tone changes (100 after-documents): the before `Arc` and the before generation stay the same, and no before tile is rendered again after the first full draw;
+  - `the_before_document_follows_film_profile_and_turns` (each of those changes builds a new one; a display profile change redraws both sides);
   - `two_streams_never_cancel_each_other` (worker: requests for both streams interleaved; tiles of both arrive);
   - `a_missing_after_tile_is_never_drawn_from_before` (gpu_tiles);
   - `releasing_the_key_shows_after_at_once`;
@@ -919,11 +997,11 @@ pub enum Action { .., ApplySettings(GroupValues), CopyFromPrevious(Vec<Group>) }
 
 ---
 
-### Task 19: Shortcuts, the top bar, the thumbnail cache
+### Task 19: Shortcuts and the top bar
 
 **Files:**
-- Modify: `crates/pe-app/src/{shortcuts.rs,app.rs,strip/thumbs.rs,dirs.rs}`
-- Test: inline; `crates/pe-app/tests/strip.rs`
+- Modify: `crates/pe-app/src/{shortcuts.rs,app.rs}`
+- Test: inline
 
 **Shortcuts** (design 11.3: Photoshop's where a match exists; Cmd on the Mac, Ctrl on Windows; B11):
 
@@ -943,20 +1021,12 @@ pub enum Action { .., ApplySettings(GroupValues), CopyFromPrevious(Vec<Group>) }
 
 **The top bar stays on one row.** With a long file name or several notices, the file name shortens with an ellipsis (the full name on hover). Notices collapse into a badge count, with the list on click. This was a stage 1 open item: *Export…* used to move.
 
-**Thumbnail cache trim** *(R-C9)*. On start-up, on the worker, cached thumbnails beyond 200 MB in total are removed, oldest first. Only if every fence holds:
-- the cache path is absolute and came from the system, not the relative fallback in `dirs.rs` (nothing is done otherwise);
-- `<cache>/thumbs` is checked with `symlink_metadata` and skipped if it is a link or junction;
-- there is no recursion;
-- only regular, non-link files named `^[0-9a-f]{32}\.jpg$` are removed, plus `.jpg.tmp` files of that pattern older than one day (never one being written; B12).
-
-Nothing outside that folder is ever touched.
+**No thumbnail cache trim in this stage** *(S2-B2; Ste, 14 November)*. The first plan trimmed the cache to 200 MB on start-up, checking only the last folder on the path. The independent review showed that a linked folder further up the path would pass those checks, so the trim could delete matching files somewhere else. Doing it safely means holding the real folder and deleting relative to it, with different code on the Mac and Windows. Each save leaves about 20 KB, so the cache takes roughly 10,000 saves to reach 200 MB. The trim stays a stage 1 open item, for a later stage, and this stage deletes nothing.
 
 - [ ] **Step 1:** Write tests:
   - `shortcut_table_first_match_wins`;
-  - `long_name_keeps_the_bar_one_row` (the layout function's pure part);
-  - `cache_trim_removes_oldest_beyond_budget`;
-  - `cache_trim_never_leaves_its_folder` (a link inside pointing elsewhere: its target untouched; the folder itself a link: nothing done; a file with another name, a subfolder and a fresh `.jpg.tmp`: untouched; a relative cache path: nothing done).
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit: `feat(app): stage 2 shortcuts, one-row top bar, thumbnail cache trimmed`.
+  - `long_name_keeps_the_bar_one_row` (the layout function's pure part).
+- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit: `feat(app): stage 2 shortcuts and a one-row top bar`.
 
 ---
 
@@ -1005,7 +1075,7 @@ Choices the design leaves open, made here so building can start. Each can be cha
 | S2-F1, S2-F2, S2-F3 (export) | Yes, Task 1 |
 | R6-M1's remainder (display diagnostic, failing tiles) | Yes, Task 2 |
 | The top bar wraps onto several rows | Yes, Task 19 |
-| The thumbnail cache is never trimmed | Yes, Task 19 |
+| The thumbnail cache is never trimmed | No: stays open. Taken out of this stage after the independent review found its fence too weak (S2-B2); Ste agreed, 14 November |
 | UI-thread file work in the export window | Yes, Task 1 (the preset list and the strip's folder listing stay named exceptions) |
 | `quick_preview_reads_little` (needs a counting reader) | No: stays open |
 | The Windows half of `scan_swapped_in_before_rename_is_refused` | No: stays open |
@@ -1021,7 +1091,7 @@ Choices the design leaves open, made here so building can start. Each can be cha
 | 4.2 tone tools in a perceptual encoding; storage linear | Tasks 4, 7, 10 |
 | 4.2 greyscale single-channel until toning or output; colour controls hidden | Tasks 7, 8, 11, 15, 16 |
 | 4.3 tone edits re-render from cached tiles | Tasks 8, 9 |
-| 4.4 stale work dropped; a slider shows a coarser level first if needed | Task 9 (pacing; step 4.5), stage 1's coarse fallback |
+| 4.4 stale work dropped; a slider shows a coarser level first if needed | Task 9 (pacing, with a coarser level when a redraw is slow, S2-M2; step 4.6), stage 1's coarse fallback |
 | 4.5 a slider drag is one undo step | Task 11 |
 | 5.4 saved settings: groups, apply as one step, copy from previous photo, Presets folder | Task 18 |
 | 8 histogram (final image, RGB + luminance, clipping overlay) | Tasks 10, 11, 12 |

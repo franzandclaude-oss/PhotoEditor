@@ -19,6 +19,9 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 - Every tool works on a copy of the picture's numbers on the way to the screen or the file. **Your scan is never touched**, as before.
 - The screen, the exported file and the small picture in the strip all go through the **same code**, so what you see is what you get.
 - If you haven't used any of the new tools on a photo, it comes out **exactly as it did in stage 1**, byte for byte. Billy checks that with the stage 1 reference pictures.
+- Levels and Curves are **worked out exactly for every pixel**, with no shortcut table. The first plan used a table, and the independent review showed it would get the deepest shadows wrong at strong Levels settings.
+- While you drag a slider, **the picture always keeps moving**. If a redraw is slow, a slightly softer version is shown during the drag, and it sharpens when you pause or let go.
+- **Stage 2 deletes nothing.** The automatic clean-up of old thumbnails is left for later, as you chose.
 - Your existing edits files will open, and from then on are saved in a new format. An older copy of the app will refuse a new-format file rather than quietly lose your tone settings.
 
 ## The order of work
@@ -50,10 +53,13 @@ By the end of stage 2 you should be able to take an 8-bit scan from opening it t
 
 ## Leftovers from stage 1
 
-- **In this stage:** the four reviewer items, the top bar spilling onto several rows, and the small-pictures cache that never shrinks.
+- **In this stage:** the four reviewer items, and the top bar spilling onto several rows.
+- **Moved back to later, by your choice on 14 November:** the small-pictures cache that never shrinks. It grows by about 20 KB per save, so this is no hurry.
 - **Still open:** two tests not yet written, the OneDrive check (which needs your say-so), and an outside read of two early parts of stage 1. That read will be offered to the stage 2 reviewer.
 - The stage 1 handover stays until you say it can go. Stage 2 gets its own.
 
 ## What happens next
 
-The in-house review is done (`docs/Reviews/2026-11-14-in-house-review-stage-2-plan-PLAIN.md`): 44 findings, all folded into the plan. Next is the independent review, if you'd like one, as for stage 1. Nothing gets built until you say so.
+The in-house review is done (`docs/Reviews/2026-11-14-in-house-review-stage-2-plan-PLAIN.md`): 44 findings, all folded into the plan.
+
+The independent review is done too (`docs/Reviews/PhotoEditor-stage-2-plan-review-PLAIN.md`): 7/10, with seven points, all now in the plan. What was done with each is in `docs/Reviews/2026-11-14-response-to-stage-2-plan-review-PLAIN.md`. Next, the reviewer checks the changes. Nothing gets built until you say so.
