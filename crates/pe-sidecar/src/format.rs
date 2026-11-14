@@ -32,6 +32,11 @@ pub const MAX_SAVE_COUNT: u64 = (1 << 53) - 1;
 pub const MAX_PREVIEW_BYTES: u64 = 4 << 20;
 /// The most entries the container may list: room for stage 4's heal patches.
 pub const MAX_ZIP_ENTRIES: usize = 100_000;
+/// The most the container's central directory may take (R5-M3). 100,000
+/// entries named like `heals/<32 hex digits>.png` take under 10 MiB.
+pub const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 16 << 20;
+/// The longest name an entry may have, in bytes.
+pub const MAX_ENTRY_NAME_BYTES: usize = 512;
 
 const MAX_VERSIONS: usize = 1000;
 const MAX_NAME_CHARS: usize = 200;

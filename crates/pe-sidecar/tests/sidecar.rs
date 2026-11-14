@@ -1523,3 +1523,128 @@ fn a_damaged_profile_table_is_refused() {
         assert_eq!(plant_damaged(&s, damage), Outcome::Corrupt, "{what}");
     }
 }
+
+// ---------------------------------------------------- the container check (R5-M3)
+
+/// The end-of-directory record's place: the last 22 bytes of a container
+/// with no comment.
+fn eocd(bytes: &[u8]) -> usize {
+    bytes.len() - 22
+}
+
+#[test]
+fn a_saved_container_passes_the_check() {
+    let (_dir, path) = place();
+    save(&path, &fresh(), Some(b"jpeg")).unwrap();
+    assert!(pe_sidecar::container_is_acceptable(
+        &fs::read(&path).unwrap()
+    ));
+    let built = zip_with(&[("edit.json", b"{}"), ("heals/", b""), ("preview.jpg", b"x")]);
+    assert!(pe_sidecar::container_is_acceptable(&built));
+}
+
+#[test]
+fn a_container_whose_count_does_not_match_its_records_is_refused() {
+    let good = zip_with(&[("edit.json", b"{}"), ("a", b"1"), ("b", b"2")]);
+    assert!(pe_sidecar::container_is_acceptable(&good));
+    // The end record claims fewer, then more, entries than there are.
+    for claimed in [1u16, 2, 4] {
+        let mut forged = good.clone();
+        let at = eocd(&forged);
+        forged[at + 8..at + 10].copy_from_slice(&claimed.to_le_bytes());
+        forged[at + 10..at + 12].copy_from_slice(&claimed.to_le_bytes());
+        assert!(!pe_sidecar::container_is_acceptable(&forged), "{claimed}");
+    }
+    // Entries on this disk and in all differ.
+    let mut forged = good.clone();
+    let at = eocd(&forged);
+    forged[at + 8..at + 10].copy_from_slice(&2u16.to_le_bytes());
+    assert!(!pe_sidecar::container_is_acceptable(&forged));
+    // The directory's size or place disagree with where it ends.
+    for field in [12, 16] {
+        let mut forged = good.clone();
+        let at = eocd(&forged);
+        let v = u32::from_le_bytes(forged[at + field..at + field + 4].try_into().unwrap());
+        forged[at + field..at + field + 4].copy_from_slice(&(v - 1).to_le_bytes());
+        assert!(
+            !pe_sidecar::container_is_acceptable(&forged),
+            "field {field}"
+        );
+    }
+}
+
+#[test]
+fn a_container_with_one_name_twice_is_refused() {
+    // Two entries whose names differ in one letter, then made the same in
+    // both the local and the central headers.
+    let mut bytes = zip_with(&[("edit.json", b"{}"), ("edit.jsoo", b"{}")]);
+    assert!(pe_sidecar::container_is_acceptable(&bytes));
+    let from = b"edit.jsoo";
+    let mut at = 0;
+    while let Some(found) = bytes[at..].windows(from.len()).position(|w| w == from) {
+        bytes[at + found..at + found + from.len()].copy_from_slice(b"edit.json");
+        at += found + from.len();
+    }
+    assert!(!pe_sidecar::container_is_acceptable(&bytes));
+    let (_dir, path) = place();
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(load_main_only(&path), Err(SidecarError::Corrupt)));
+    assert!(load_preview(&path).is_none());
+}
+
+#[test]
+fn a_container_with_an_overlong_name_is_refused() {
+    let long = "n".repeat(pe_sidecar::MAX_ENTRY_NAME_BYTES + 1);
+    let fits = "n".repeat(pe_sidecar::MAX_ENTRY_NAME_BYTES);
+    assert!(!pe_sidecar::container_is_acceptable(&zip_with(&[(
+        &long, b""
+    )])));
+    assert!(pe_sidecar::container_is_acceptable(&zip_with(&[(
+        &fits, b""
+    )])));
+}
+
+#[test]
+fn a_central_directory_over_its_budget_is_refused() {
+    // Few entries, each with a long comment: under the entry limit, over
+    // the directory's budget.
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::FullFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .with_file_comment("c".repeat(0xFFFF));
+    let entries = (pe_sidecar::MAX_CENTRAL_DIRECTORY_BYTES / 0xFFFF + 2) as usize;
+    for i in 0..entries {
+        w.start_file(format!("e{i}"), opts.clone()).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    assert!(entries < pe_sidecar::MAX_ZIP_ENTRIES);
+    assert!(!pe_sidecar::container_is_acceptable(&bytes));
+}
+
+#[test]
+fn a_large_zip64_container_within_the_limits_passes() {
+    // Past 65,535 entries the writer uses ZIP64; such a container, within
+    // the entry limit, is accepted.
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..70_000 {
+        w.start_file(format!("heals/{i:032x}.png"), opts).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let at = eocd(&bytes);
+    assert_eq!(&bytes[at + 10..at + 12], &[0xFF, 0xFF], "not ZIP64");
+    assert!(pe_sidecar::container_is_acceptable(&bytes));
+}
+
+#[test]
+fn a_container_with_trailing_bytes_or_none_is_refused() {
+    let good = zip_with(&[("edit.json", b"{}")]);
+    let mut trailing = good.clone();
+    trailing.extend_from_slice(b"junk");
+    assert!(!pe_sidecar::container_is_acceptable(&trailing));
+    assert!(!pe_sidecar::container_is_acceptable(b""));
+    assert!(!pe_sidecar::container_is_acceptable(
+        &good[..good.len() - 1]
+    ));
+}

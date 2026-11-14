@@ -8,7 +8,7 @@ use crate::format::{
     FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar, matches,
     random_hex,
 };
-use crate::{SidecarError, migrate};
+use crate::{SidecarError, container, migrate};
 use pe_engine::Fingerprint;
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -165,15 +165,19 @@ fn read_entry<R: Read + Seek>(
 
 /// The sidecar in an open container: `Corrupt` if anything about it is
 /// invalid, `TooNew` if a later version of the program wrote it.
-fn parse<R: Read + Seek>(reader: R) -> Result<Sidecar, SidecarError> {
+fn parse<R: Read + Seek>(mut reader: R) -> Result<Sidecar, SidecarError> {
     /// The one field read before anything else is trusted.
     #[derive(Deserialize)]
     struct Probe {
         format_version: u64,
     }
 
+    if !container::check(&mut reader)? {
+        return Err(SidecarError::Corrupt);
+    }
     let mut archive = ZipArchive::new(reader).map_err(|_| SidecarError::Corrupt)?;
-    if archive.len() > MAX_ZIP_ENTRIES {
+    // Already refused by the check; kept in case the two ever disagree.
+    if archive.len() > MAX_ZIP_ENTRIES || archive.has_duplicate_names() {
         return Err(SidecarError::Corrupt);
     }
     let json =
@@ -287,9 +291,12 @@ pub fn load_main_only(path: &Path) -> Result<Sidecar, SidecarError> {
 /// [`MAX_PREVIEW_BYTES`]. The bytes are whatever was stored: the caller
 /// checks that they are a picture, and how large, before decoding them.
 pub fn load_preview(path: &Path) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let mut archive = ZipArchive::new(BufReader::new(file)).ok()?;
-    if archive.len() > MAX_ZIP_ENTRIES {
+    let mut reader = BufReader::new(File::open(path).ok()?);
+    if !container::check(&mut reader).ok()? {
+        return None;
+    }
+    let mut archive = ZipArchive::new(reader).ok()?;
+    if archive.len() > MAX_ZIP_ENTRIES || archive.has_duplicate_names() {
         return None;
     }
     read_entry(&mut archive, PREVIEW_JPG, MAX_PREVIEW_BYTES)
