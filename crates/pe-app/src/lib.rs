@@ -10,10 +10,7 @@ pub mod autosave;
 pub mod dirs;
 pub mod disk_writer;
 pub mod display_profile;
-pub mod export {
-    //! Exporting, and what is remembered between exports.
-    pub mod folder_memory;
-}
+pub mod export;
 pub mod notices;
 pub mod panels;
 pub mod photo_state;
