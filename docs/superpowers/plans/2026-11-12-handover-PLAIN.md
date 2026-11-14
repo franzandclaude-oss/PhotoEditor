@@ -5,7 +5,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 ## What to do on the PC
 
 1. **Bring the PC up to date.** Billy downloads the latest work. You copy one small folder across from the Mac by hand: `spikes` (in the PhotoEditor folder). It holds the colour test program, which isn't stored online.
-2. **Check that everything still works.** Billy runs all the automatic tests. 468 should pass on Windows (the Mac has two extra Mac-only tests).
+2. **Check that everything still works.** Billy runs all the automatic tests. 469 should pass on Windows (the Mac has two extra Mac-only tests).
 3. **The colour check. Done on 13 November: the PC passed exactly, like the Mac.** Billy runs a small test program that shows coloured squares with known values. You take a screenshot (PrintScreen, paste into Paint, save it), and Billy checks that every square reached the screen with exactly the value put in. The Mac passed this exactly. Building the viewer depends on it.
 4. **The next independent review. Done 13 November: 7 out of 10, approved on condition.** Nothing serious. Three moderate problems: colours can shift slightly when zoomed out with some colour profiles; a scan replaced by a black-and-white one can open but not display; and a tampered edits file can use too much memory before it is turned away. Billy fixes the first two before the viewer, and the third before other people test the app with their own files.
 4b. **A second, in-house review of the same parts (13 November, on the PC).** Its findings are labelled IH-1, IH-2, … so they don't get mixed up with the independent review's. It found two serious problems the independent review didn't, both ways of losing unsaved edits after an unusual run of events (IH-1, IH-2), plus a group about pressing Discard while a save is still being written, which Billy will check before fixing. Details in `docs/Reviews/2026-11-13-in-house-review-round-5-PLAIN.md`. Billy fixes IH-1 and IH-2 before the viewer, together with the first two independent-review problems.
@@ -45,9 +45,10 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    1. Open `120-colour/BAD.tif` and press *Export…*. Export it with each of the three presets. Each time the top bar should show progress, then "Exported to …"; *Show in folder* opens the folder with the file selected.
    2. Open the two TIFFs in the app (from the `Exports` folder beside the scan): they open and look like the scan.
    3. Open the JPEG in the Photos app: the colours look right.
-   4. Export again with *Film*, *Camera*, *Place* and *Copyright* filled in and the box ticked; in the file's *Properties → Details*, the camera and copyright show.
+   4. Open `120-colour/BAD.tif` again (not the exported copy). Export with *Film*, *Camera*, *Place* and *Copyright* filled in and the box ticked; in the file's *Properties → Details*, the camera and copyright show. (To see the suggestion from the file name, export a scan from `souped-colour` whose details you haven't filled in: they arrive pre-filled, labelled "Suggested from the file name".)
    5. Export to the same name again: it asks "Replace …?". Start a TIFF export and press *Cancel*: no file and no `.part` file is left.
    6. Start an export and close the app at once: it asks "Stop the export and close".
+   (A cancelled export leaves a "Cancelled." note in the top bar, with *Close*. With the export window open, switching to another photo closes the window, so the wrong photo is never exported under the old name.)
 
 ## Where things stand
 

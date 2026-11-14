@@ -185,7 +185,9 @@ impl PhotoEditorApp {
         let mut go = self.strip.show(ui, open.as_deref(), self.session.worker());
         // Left and right step through the folder, unless something (a
         // list, a text box) has the keyboard.
-        let free = ctx.memory(|m| m.focused().is_none()) && self.version_dialog.is_none();
+        let free = ctx.memory(|m| m.focused().is_none())
+            && self.version_dialog.is_none()
+            && self.export_window.is_none();
         if free && let Some(current) = &open {
             let step = ctx.input_mut(|i| {
                 let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight) as i32;
@@ -220,7 +222,12 @@ impl PhotoEditorApp {
         };
         let image = {
             let view = self.session.view();
-            let Some(photo) = &view.photo else {
+            // The window belongs to the photo it was opened for.
+            let Some(photo) = view
+                .photo
+                .as_ref()
+                .filter(|p| p.state.scan_path == window.scan())
+            else {
                 self.export_window = None;
                 return;
             };
@@ -796,9 +803,14 @@ fn show_in_folder(path: &Path) {
         .arg(path)
         .spawn();
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads "/select," and the quoted path as one switch, so
+        // the argument is passed as it is, not quoted again as a whole.
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = path;
 }

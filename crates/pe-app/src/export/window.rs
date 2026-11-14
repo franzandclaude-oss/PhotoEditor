@@ -105,6 +105,11 @@ impl ExportWindow {
             default_filename(&self.scan, &self.version_name, self.version_count, &preset);
     }
 
+    /// The scan the window was opened for.
+    pub fn scan(&self) -> &Path {
+        &self.scan
+    }
+
     fn dest(&self) -> PathBuf {
         self.folder.join(self.file_name.trim())
     }
@@ -169,7 +174,12 @@ impl ExportWindow {
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Preset");
-                let shown = self.presets[self.chosen].name.clone();
+                self.chosen = self.chosen.min(self.presets.len().saturating_sub(1));
+                let shown = self
+                    .presets
+                    .get(self.chosen)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
                 let mut picked = None;
                 ComboBox::from_id_salt("export_preset")
                     .selected_text(shown)

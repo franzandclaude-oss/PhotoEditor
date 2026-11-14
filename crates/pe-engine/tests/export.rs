@@ -793,3 +793,30 @@ fn cyanoneg_shape() {
     assert_eq!(tiff.meta().dpi, Some(360.0));
     assert_eq!(tiff.meta().icc.as_deref(), Some(IccProfile::srgb().bytes()));
 }
+
+#[test]
+fn grey_scan_exports_as_neutral_colour_jpeg() {
+    let f = Fixture::new(64, 48, Depth::U8, Chan::Gray, None);
+    let dest = f.out("grey.jpg");
+    f.export(
+        &EditDoc::default(),
+        &spec(
+            ExportFormat::Jpeg { quality: 95 },
+            ExportSize::Original,
+            OutputProfile::Srgb,
+        ),
+        &dest,
+    )
+    .unwrap();
+    let bytes = fs::read(&dest).unwrap();
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&bytes));
+    let pixels = decoder.decode().unwrap();
+    let info = decoder.info().unwrap();
+    assert_eq!((info.width, info.height, info.components), (64, 48, 3));
+    // Neutral: the three channels of each pixel agree, near enough for JPEG.
+    for px in pixels.as_chunks::<3>().0 {
+        let (lo, hi) = (px.iter().min().unwrap(), px.iter().max().unwrap());
+        assert!(hi - lo <= 3, "{px:?}");
+    }
+}
