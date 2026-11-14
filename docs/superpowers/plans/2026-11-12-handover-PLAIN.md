@@ -63,9 +63,9 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    5. First save. On `Lots.tif`, then on the big file: turn it and time (roughly) how long until its `.pedit` file appears; then turn it and close the app at once, and time how long the window takes to go. Over 3 seconds, tell Billy.
    6. Billy copies an edited scan with its edits file and resets its date. Open the copy: time how long "Checking this scan…" shows.
    7. In a OneDrive folder: turn a photo and close the app within the same second, ten times, opening it again each time. Each time it should have the right number of turns.
-   **Your part on the Mac** (any time, about two minutes): open the same scan in the app and in Preview side by side on the Mac's own screen. The colours should match: if the app's colours look clearly more saturated or flatter, tell Billy. At 100% the photo should look crisp, not soft.
+   **Your part on the Mac:** done (14 November). The same scan in the app and in Preview side by side: the colours match, and at 100% it is just as crisp.
    After this, the stage review: the two of you go through what stage 1 promised, on both computers. Merging the work into the main copy and planning stage 2 follow, with your say-so.
 
 ## Where things stand
 
-The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. What's left of stage 1 is Task 17's checks on the PC and a quick colour check on the Mac (item 10), the export check (item 9), and then the stage's sign-off.
+The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. What's left of stage 1 is Task 17's checks on the PC (item 10), the export check (item 9), and then the stage's sign-off.

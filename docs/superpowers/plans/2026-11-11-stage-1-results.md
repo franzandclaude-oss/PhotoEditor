@@ -409,6 +409,10 @@ Against the targets (design section 13, all **on the laptop**): open a 35mm 8-bi
 
 **The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. On the same kind of one-thread work the laptop has measured 2.8 to 3.1 times slower than the Mac (Task 6b: `BAD.tif` loads in 2.0 s against 0.71 s, `Edited.tif` in 0.72 s against 0.23 s), which puts this export at about 21 to 24 s there: inside the 30 s target, with less room than any other figure. If it misses, the remedy is to do the output conversion (and the compression of each strip) in the parallel band work rather than on the one thread. Nothing has been changed for this yet; the laptop's number decides.
 
+### Side by side with Preview (step 6, Mac)
+
+14 November: Ste opened `souped-colour/10 - Fujichrome Provia - RR_14 - Copy (2).tif` in the app (release build) and in Preview, side by side on the Mac's own screen. Colours match, and at 100% the app's picture is as crisp as Preview's. Passed.
+
 ### Windows
 
 To do (handover, PLAIN version, item 10): the golden and sample tests in release; `open_bench --export` on the four files above and the synthetic file; the in-app timings, smoothness and memory (step 4); the cyanoneg run (step 5).
