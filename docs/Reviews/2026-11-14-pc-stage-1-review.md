@@ -4,6 +4,8 @@ The Windows PC's review of stage 1 against the design's "done when" (design sect
 
 **Verdict from the PC: stage 1 meets its "done when" on Windows.** Nothing seen on the PC stands in the way of accepting it. The carried-forward items below are known and scheduled, and none of them is part of stage 1's conditions.
 
+> **Correction after comparing with the Mac's review (`2026-11-14-mac-stage-1-review.md`), 14 November: the Mac is right.** The round 5 response promised that IH-7 to IH-13 and IH-15 would each be "fixed or will get a recorded decision before stage 1 is signed off" (`2026-11-13-response-to-round-5-review.md`, its list of small items and its "Next" list). This review listed them as carried forward with no date (section 4, item 2), which does not keep that promise. IH-9 is fixed (`380558b`); the other six are open. Two were re-checked on the PC: `SourceStamp` still derives `PartialEq` (IH-11), and `a_finished_rebuild_does_not_postpone_the_autosave` still sleeps 300 ms (IH-8). They come **before** sign-off. Ste has agreed; the fixes are being made on the Mac, and IH-10 and IH-13 are Ste's decisions. Everything else in this review stands: the two reviews agree on every measurement and check.
+
 ## 1. The design's four conditions
 
 | Condition (design section 15) | Seen on the PC | From the Mac's record |
@@ -45,7 +47,7 @@ Laptop: AMD Ryzen 5 5500U, 8 GB, AMD Radeon integrated graphics (Vulkan), 1920×
 ## 4. Carried forward (known, scheduled, not stage 1 conditions)
 
 1. **R5-M3 with IH-14:** an edits file from elsewhere can cost memory before its limits are checked. To fix before edits files from other people are opened (round 5 response). Not fixed yet.
-2. **Low review items IH-7, IH-8, IH-10 to IH-15:** to fix where cheap, or with a written decision.
+2. **Low review items IH-7, IH-8, IH-10 to IH-13 and IH-15:** ~~to fix where cheap, or with a written decision~~. **Corrected:** these come before sign-off, as the round 5 response promised (see the correction at the top). IH-14 goes with R5-M3.
 3. **The OneDrive turn-and-close check:** skipped for now at Ste's choice.
 4. **The thumbnail cache is never trimmed** (about 20 KB per save).
 5. **The top bar wraps onto two or three rows** with a long file name or a notice showing, which moves *Export…* (seen in Tasks 16 and 17).
@@ -65,4 +67,4 @@ For the comparison with the Mac's review, these are the places where the PC's vi
 
 ## 6. Recommendation from the PC
 
-Accept stage 1 on the Windows side. Merging `stage-1-foundation` into `main` and writing the stage 2 plan follow, once Ste has compared this with the Mac's review and settled the difference the Mac has raised.
+Accept stage 1 on the Windows side **once the six round 5 items are fixed or decided** (corrected after comparing with the Mac's review; this now matches the Mac's recommendation). Merging `stage-1-foundation` into `main` and writing the stage 2 plan follow, with Ste's say-so.
