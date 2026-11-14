@@ -2057,3 +2057,39 @@ fn sample_first_save_and_reopen_timings() {
         );
     }
 }
+
+/// IH-10: unrelated edits in the app's own folder are not used. The notice
+/// says so and says they will be set aside at the next save; the save beside
+/// the scan then does that, keeping them under a new name.
+#[test]
+fn other_edits_in_the_app_folder_are_set_aside_as_the_notice_says() {
+    let (mut w, a, _) = world_ab();
+    store_beside(&a, &edits_for(&a, 1));
+    let other = fallback_of(&w, &a);
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    pe_sidecar::save(&other, &edits_for(&a, 2), None).unwrap();
+
+    w.open(&a);
+    assert_eq!(w.turns(), 1, "the edits beside the scan are used");
+    let notice = w
+        .banners()
+        .into_iter()
+        .find(|b| matches!(b, Banner::OtherEditsIgnored))
+        .expect("the notice");
+    assert!(notice.text().contains("set aside"), "{}", notice.text());
+
+    w.rotate();
+    w.save();
+    assert_eq!(stored_turns(&a), 2);
+    assert!(!other.exists(), "not set aside");
+    let mut kept = other.clone().into_os_string();
+    kept.push(".replaced");
+    assert_eq!(
+        stored_at(Path::new(&kept))
+            .current_doc()
+            .geometry
+            .quarter_turns,
+        2,
+        "not kept"
+    );
+}

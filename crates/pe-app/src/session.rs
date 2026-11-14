@@ -263,9 +263,10 @@ impl Banner {
             Banner::RecoveredFromBackup => {
                 "The edits file was damaged. The last good copy was restored.".into()
             }
-            Banner::OtherEditsIgnored => {
-                "Other edits for this photo exist in the app's own folder.".into()
-            }
+            Banner::OtherEditsIgnored => "Other edits for this photo exist in the app's own \
+                 folder. They aren't used, and will be set aside (kept, not deleted) when this \
+                 photo is next saved."
+                .into(),
             Banner::SavedInFallback => "This folder can't be written to, so your edits are \
                  being kept in the app's own folder instead."
                 .into(),

@@ -64,6 +64,13 @@ impl IccProfile {
 
     /// A hash of the bytes, the same on every run and machine. Used in cache
     /// keys.
+    ///
+    /// Known limit (IH-13, accepted by Ste at the stage 1 review): it is a
+    /// 64-bit FNV-1a, not a cryptographic hash, so a profile made on purpose
+    /// to collide with another could be given that one's cached transform
+    /// or reduced levels. The user would have to load such a file; the
+    /// worst outcome is their photo drawn in the wrong colours, and no file
+    /// is ever changed.
     pub fn hash(&self) -> u64 {
         self.hash
     }
