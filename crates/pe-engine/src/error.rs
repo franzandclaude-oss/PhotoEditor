@@ -22,6 +22,13 @@ pub enum EngineError {
     SaveFailed(std::path::PathBuf),
     #[error("That export size can't be used: {0}.")]
     BadExportSize(String),
+    /// Replace on a disk that can't move a file without replacing (on the
+    /// Mac, exFAT and FAT): refused before anything is changed (R6-B1).
+    #[error(
+        "This disk can't replace {} safely. Export under a new name, or move the old file away first.",
+        .0.display()
+    )]
+    CantReplaceHere(std::path::PathBuf),
     /// A file arrived at the export's name while it was being made (R6-B1).
     /// Nothing was overwritten; `kept_at` is where the file that was there
     /// is, if it could not be put back.

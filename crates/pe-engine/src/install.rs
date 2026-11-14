@@ -3,37 +3,49 @@
 //! A check that the name is free followed by a move leaves a moment in
 //! which another file can arrive and be replaced. Here the system itself
 //! refuses, in the same step as the move.
+//!
+//! Nothing here deletes a file. A delete by name, after any check, can
+//! reach a file that arrived at that name in between (the closure check).
 
 use crate::SourceStamp;
-use crate::source::{stamp_at, stamp_of};
-use std::fs::{self, File, OpenOptions};
+use crate::source::stamp_at;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-/// What [`move_no_replace`] moved. `None` where the system would not say.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Moved {
-    /// The file that was at `from`.
-    pub was: Option<SourceStamp>,
-    /// The file now at `to`: the same file, or, where it had to be copied,
-    /// the copy.
-    pub now: Option<SourceStamp>,
-}
-
 /// Moves `from` to `to` unless something is at `to`: then
 /// [`io::ErrorKind::AlreadyExists`], and both are left as they are.
+/// [`io::ErrorKind::Unsupported`] where the disk can't move without
+/// replacing (on the Mac, exFAT and FAT, as on many USB drives).
 ///
-/// Where the disk can't move without replacing (on the Mac, exFAT and FAT,
-/// as on many USB drives), the file is copied into a new file made at `to`
-/// only if there is none, then removed.
-pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<Moved> {
+/// The file moved, as it is at `to`; `None` where the system won't say.
+pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<Option<SourceStamp>> {
     match rename_excl(from, to) {
-        Ok(()) => {
-            // A move keeps the file's identity and modified time.
-            let now = stamp_at(to);
-            Ok(Moved { was: now, now })
+        // A move keeps the file's identity and modified time.
+        Ok(()) => Ok(stamp_at(to)),
+        Err(err) if unsupported(&err) => Err(io::Error::new(io::ErrorKind::Unsupported, err)),
+        Err(err) => Err(err),
+    }
+}
+
+/// How [`put_in_place`] did it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// `from` is now at `to`.
+    Moved,
+    /// `from` was copied, and is still there for the caller.
+    Copied,
+}
+
+/// Puts `from`, a file the caller made, at `to` unless something is at `to`
+/// ([`io::ErrorKind::AlreadyExists`]). Where the disk can't move without
+/// replacing, `from` is copied into a new file made at `to` instead.
+pub(crate) fn put_in_place(from: &Path, to: &Path) -> io::Result<Placed> {
+    match move_no_replace(from, to) {
+        Ok(_) => Ok(Placed::Moved),
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+            copy_into_new(from, to).map(|()| Placed::Copied)
         }
-        Err(err) if unsupported(&err) => copy_into_new(from, to),
         Err(err) => Err(err),
     }
 }
@@ -84,36 +96,17 @@ fn unsupported(_err: &io::Error) -> bool {
     false
 }
 
-/// Copies `from` into a file made at `to` only if there is none, then
-/// removes `from`. Each removal is of the file this made or read, checked
-/// by identity first.
-fn copy_into_new(from: &Path, to: &Path) -> io::Result<Moved> {
+/// Copies `from` into a file made at `to` only if there is none. If the
+/// copy fails part-way, the file made is emptied through its own handle
+/// and left: removing it by name could remove a file that took its place.
+fn copy_into_new(from: &Path, to: &Path) -> io::Result<()> {
     let mut src = File::open(from)?;
     let mut dst = OpenOptions::new().write(true).create_new(true).open(to)?;
     let copied = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
-    let (made, read) = (stamp_of(&dst), stamp_of(&src));
-    drop((src, dst));
-    let (made, read) = (made.ok(), read.ok());
-    let still = |path: &Path, stamp: Option<SourceStamp>| {
-        stamp.is_some_and(|s| stamp_at(path).is_some_and(|now| now.is_same_file(&s)))
-    };
-    match copied {
-        Ok(()) => {
-            if still(from, read) {
-                let _ = fs::remove_file(from);
-            }
-            Ok(Moved {
-                was: read,
-                now: made,
-            })
-        }
-        Err(err) => {
-            if still(to, made) {
-                let _ = fs::remove_file(to);
-            }
-            Err(err)
-        }
+    if copied.is_err() {
+        let _ = dst.set_len(0);
     }
+    copied
 }
 
 #[cfg(test)]
@@ -144,24 +137,18 @@ mod tests {
         assert_eq!(got.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&from).unwrap(), b"new");
         assert_eq!(fs::read(&to).unwrap(), b"there");
-        let free = dir.path().join("free");
-        copy_into_new(&from, &free).unwrap();
-        assert!(!from.exists());
-        assert_eq!(fs::read(&free).unwrap(), b"new");
     }
 
     #[test]
-    fn the_copy_reports_the_file_it_read_and_the_file_it_made() {
+    fn the_copy_never_removes_its_source() {
         let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("old"), dir.path().join("aside"));
-        fs::write(&from, b"old").unwrap();
-        let before = stamp_at(&from).unwrap();
-        let moved = copy_into_new(&from, &to).unwrap();
-        // Checked against what was agreed to (R6-B1, on exFAT): the file
-        // read, not the copy, which is a new file.
-        assert!(moved.was.unwrap().is_same_file(&before));
-        assert!(moved.now.unwrap().is_same_file(&stamp_at(&to).unwrap()));
-        assert!(!moved.now.unwrap().is_same_file(&before));
+        let (from, to) = (dir.path().join("new"), dir.path().join("free"));
+        fs::write(&from, b"new").unwrap();
+        copy_into_new(&from, &to).unwrap();
+        // A delete by name could reach a file that arrived there after
+        // any check (R6-B1, the closure check); the caller owns `from`.
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+        assert_eq!(fs::read(&to).unwrap(), b"new");
     }
 
     /// Run by hand on another kind of disk (an exFAT USB drive, say):
@@ -175,13 +162,22 @@ mod tests {
         let (from, to) = (dir.path().join("new"), dir.path().join("there"));
         fs::write(&from, b"new").unwrap();
         fs::write(&to, b"there").unwrap();
-        let got = move_no_replace(&from, &to);
+        let got = put_in_place(&from, &to);
         assert_eq!(got.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&to).unwrap(), b"there");
         let free = dir.path().join("free");
-        move_no_replace(&from, &free).unwrap();
-        assert!(!from.exists());
+        put_in_place(&from, &free).unwrap();
         assert_eq!(fs::read(&free).unwrap(), b"new");
+        // A move, or on a disk that can't, a copy with `from` left.
+        let other = dir.path().join("other");
+        match move_no_replace(&free, &other) {
+            Ok(_) => eprintln!("this disk moves without replacing"),
+            Err(err) => {
+                assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+                eprintln!("this disk can't move without replacing: copies");
+                assert_eq!(fs::read(&free).unwrap(), b"new");
+            }
+        }
     }
 
     #[test]

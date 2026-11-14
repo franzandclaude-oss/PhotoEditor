@@ -1,7 +1,7 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
-use crate::install::{Moved, move_no_replace};
+use crate::install::{Placed, move_no_replace, put_in_place};
 use crate::source::{SourceStamp, stamp_at};
 use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
@@ -242,6 +242,9 @@ pub fn resolve_output_profile(
 pub struct ExportHooks<'a> {
     pub before_second_check: Option<&'a dyn Fn()>,
     pub after_second_check: Option<&'a dyn Fn()>,
+    /// For Replace: after the old file is set aside, before the export is
+    /// put in its place.
+    pub before_install: Option<&'a dyn Fn()>,
 }
 
 /// Rows rendered together, in parallel.
@@ -349,7 +352,7 @@ pub fn export_hooked(
     if let Some(hook) = hooks.after_second_check {
         hook();
     }
-    temp.commit(dest, approved.as_ref())
+    temp.commit(dest, approved.as_ref(), hooks)
 }
 
 /// `WouldOverwriteScan` if `dest` is the scan's own file, by identity: the
@@ -391,8 +394,10 @@ fn replaced_name(dest: &Path, n: u32) -> PathBuf {
 }
 
 /// Moves what is at `dest` to the first free `.replaced` name, never
-/// replacing anything. `None` if nothing is at `dest` now.
-fn set_aside(dest: &Path) -> std::io::Result<Option<(PathBuf, Moved)>> {
+/// replacing anything: where it is now and, if the system says, what it
+/// is. `None` if nothing is at `dest` now. `Unsupported` on a disk that
+/// can't move without replacing.
+fn set_aside(dest: &Path) -> std::io::Result<Option<(PathBuf, Option<SourceStamp>)>> {
     use std::io::ErrorKind;
     for n in 1..=1000 {
         let aside = replaced_name(dest, n);
@@ -467,45 +472,55 @@ impl TempFile {
     /// Puts the export at `dest` without ever replacing a file it was not
     /// agreed to replace (R6-B1). `approved` is what was at `dest` when the
     /// export began, if anything: it is moved aside to a `.replaced` name
-    /// and checked first, and deleted only once the export is in place.
-    /// Anything else found at `dest` is left there (`DestinationChanged`).
-    fn commit(mut self, dest: &Path, approved: Option<&SourceStamp>) -> Result<(), EngineError> {
+    /// and checked first, and kept there. Anything else found at `dest` is
+    /// left there (`DestinationChanged`). Nothing is deleted but this
+    /// export's own temporary file.
+    fn commit(
+        mut self,
+        dest: &Path,
+        approved: Option<&SourceStamp>,
+        hooks: &ExportHooks,
+    ) -> Result<(), EngineError> {
+        use std::io::ErrorKind;
         let failed = || EngineError::SaveFailed(dest.to_path_buf());
         let changed = |kept_at| EngineError::DestinationChanged {
             dest: dest.to_path_buf(),
             kept_at,
         };
-        let same = |a: Option<SourceStamp>, b: &SourceStamp| a.is_some_and(|a| a.is_same_file(b));
         let aside = match approved {
             None => None,
-            Some(approved) => match set_aside(dest).map_err(|_| failed())? {
-                Some((aside, moved)) if same(moved.was, approved) => Some((aside, moved.now)),
+            Some(approved) => match set_aside(dest) {
+                Ok(Some((aside, moved))) if moved.is_some_and(|m| m.is_same_file(approved)) => {
+                    Some(aside)
+                }
                 // Not the file agreed to: it goes back.
-                Some((other, _)) => {
+                Ok(Some((other, _))) => {
                     let kept_at = move_no_replace(&other, dest).err().map(|_| other);
                     return Err(changed(kept_at));
                 }
                 // Gone: nothing to replace.
-                None => None,
+                Ok(None) => None,
+                // Before anything has changed.
+                Err(err) if err.kind() == ErrorKind::Unsupported => {
+                    return Err(EngineError::CantReplaceHere(dest.to_path_buf()));
+                }
+                Err(_) => return Err(failed()),
             },
         };
-        match move_no_replace(&self.path, dest) {
-            Ok(_) => {
-                self.committed = true;
-                // Deleted only if it is still the file set aside.
-                if let Some((aside, Some(set_aside))) = &aside
-                    && same(stamp_at(aside), set_aside)
-                {
-                    let _ = std::fs::remove_file(aside);
-                }
+        if let Some(hook) = hooks.before_install {
+            hook();
+        }
+        match put_in_place(&self.path, dest) {
+            Ok(placed) => {
+                // A copy leaves this export's own temporary file, removed
+                // on drop; a move leaves nothing to remove.
+                self.committed = placed == Placed::Moved;
                 Ok(())
             }
             Err(err) => {
                 // What was set aside goes back if its name is free again.
-                let kept_at = aside
-                    .map(|(aside, _)| aside)
-                    .filter(|aside| move_no_replace(aside, dest).is_err());
-                if err.kind() == std::io::ErrorKind::AlreadyExists || kept_at.is_some() {
+                let kept_at = aside.filter(|aside| move_no_replace(aside, dest).is_err());
+                if err.kind() == ErrorKind::AlreadyExists || kept_at.is_some() {
                     Err(changed(kept_at))
                 } else {
                     Err(failed())

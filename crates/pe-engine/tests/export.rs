@@ -831,13 +831,68 @@ fn a_file_arriving_at_a_new_destination_after_the_last_check_is_kept() {
 }
 
 #[test]
-fn replace_puts_the_export_where_the_approved_file_was() {
+fn replace_keeps_the_old_file_as_replaced() {
     let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
     let dest = f.out("dest.tif");
     fs::write(&dest, b"old export").unwrap();
     hooked(&f, &dest, &ExportHooks::default()).unwrap();
     assert!(is_tiff_export(&dest));
-    assert!(leftovers(f.dir.path()).is_empty());
+    // Never deleted (R6-B1, the closure check): a delete by name can reach
+    // a file that arrived at that name after any check.
+    assert_eq!(fs::read(f.out("dest.tif.replaced")).unwrap(), b"old export");
+    assert_eq!(leftovers(f.dir.path()), ["dest.tif.replaced"]);
+    // Again: the next free name.
+    hooked(&f, &dest, &ExportHooks::default()).unwrap();
+    assert!(is_tiff_export(&f.out("dest.tif.replaced.2")));
+    assert_eq!(leftovers(f.dir.path()).len(), 2);
+}
+
+/// Run by hand with `TMPDIR` on an exFAT or FAT disk (on the Mac, a USB
+/// drive formatted for Windows), where no file can be moved without the
+/// risk of replacing one: `TMPDIR=/Volumes/X/ cargo test -p pe-engine
+/// --test export on_a_disk_that -- --ignored`.
+#[test]
+#[ignore = "needs TMPDIR on an exFAT or FAT disk"]
+fn on_a_disk_that_cannot_move_safely_replace_is_refused_first() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    // A new name: copied into place; the temporary file is removed.
+    let fresh = f.out("fresh.tif");
+    hooked(&f, &fresh, &ExportHooks::default()).unwrap();
+    assert!(is_tiff_export(&fresh));
+    // Replace: refused before anything changes.
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let got = hooked(&f, &dest, &ExportHooks::default());
+    assert!(
+        matches!(got, Err(EngineError::CantReplaceHere(_))),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"old export");
+    let mut left = leftovers(f.dir.path());
+    // macOS adds `._` companion files on these disks.
+    left.retain(|n| !n.starts_with("._"));
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_file_arriving_after_the_old_one_is_set_aside_keeps_both() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let arrives = || fs::write(&dest, b"theirs").unwrap();
+    let hooks = ExportHooks {
+        before_install: Some(&arrives),
+        ..ExportHooks::default()
+    };
+    let got = hooked(&f, &dest, &hooks);
+    let kept = f.out("dest.tif.replaced");
+    assert!(
+        matches!(&got, Err(EngineError::DestinationChanged { kept_at: Some(at), .. }) if *at == kept),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+    assert_eq!(fs::read(&kept).unwrap(), b"old export");
+    assert_eq!(leftovers(f.dir.path()), ["dest.tif.replaced"]);
 }
 
 #[test]
