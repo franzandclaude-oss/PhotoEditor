@@ -33,7 +33,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 **Fixed 14 November; to check on the PC next time** (open `OK.tif`, then a turned `Few.tif`: it should fit at once). **Another small bug (14 November):** switching from one photo to another can show the new one too small and stuck to the top of the window; pressing *Fit* puts it right. Now a fitted photo keeps fitting the space it has until you zoom or move it yourself.
 
 8. **The thumbnail strip (14 November).** Along the bottom of the window, the scans in the same folder as the open photo, in the order you'd expect (RR_5 before RR_14), each with a small picture and its name. The open one is highlighted. Click one, or press the left and right arrow keys, to open the one before or after; your edits to the photo you leave are saved as before. The small pictures are made in the background, two at a time, so the window never freezes, and they are kept, so the next time the folder opens they appear at once. An edited photo's picture shows the edit.
-   **Your turn, on the Windows laptop:**
+   **Done on the Windows laptop (14 November), all five pass:**
    1. Open any scan in `souped-colour`. The strip fills in with every scan in that folder, in order, without the window freezing.
    2. Press the right arrow a few times, then the left: each step opens the next or previous scan, and the strip highlights it.
    3. Turn one of them, wait a couple of seconds, then step to another: the turned one's small picture shows it turned.

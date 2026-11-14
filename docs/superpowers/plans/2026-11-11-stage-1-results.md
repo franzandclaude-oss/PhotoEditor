@@ -206,6 +206,26 @@ The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-mo
 
 One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
+## Task 15: thumbnail strip, checks on Windows
+
+### In plain English
+
+On the Windows laptop the thumbnail strip works: it fills in with every scan in the folder in the right order, the arrow keys and clicks move between scans, a turned photo's small picture shows the turn, and the fit problem found in the last check is gone (a turned photo opened after one with a notice fits at once, centred, with a margin).
+
+### Windows
+
+Same laptop as Task 13b, Windows 11 Home, 2026-11-14, commit `d155009`. All steps driven by Billy through the app's own controls (Open dialog, clicks, arrow keys) with full-screen captures.
+
+| Step (handover PLAIN, item 8) | Result |
+|---|---|
+| 1. Open `souped-colour/…RR_5…` | Pass. All six scans in the strip, natural order (RR_5, RR_14, RR_29, then the others), filled within 1.5 s of opening; the photo fits with the new margin |
+| 2. Right, right, right, left | Pass. RR_14, RR_29, Kepler, back to RR_29; the strip highlight and the file name follow each step |
+| 3. Turn RR_29, step to the next | Pass. RR_29's small picture shows it turned; its edits file was written |
+| 4. Click a small picture (Pokhara) | Pass. That scan opens and is highlighted |
+| 5. `35mm-bw/OK.tif` (notice shown), then a turned `35mm-colour/Few.tif` with Open | Pass. Fits at once at 46%, centred with a margin, the same as straight after turning it (before decision 29 this came out at 29%, against the top) |
+
+The edits files, settings and thumbnail cache made by the check were deleted afterwards.
+
 ## Task 14: editing controls, checks by hand on Windows
 
 ### In plain English
