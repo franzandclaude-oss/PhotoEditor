@@ -1,0 +1,1053 @@
+//! The window: a thin shell over [`Session`]. It turns the toolbar, the
+//! keyboard, dropped files and the window's close button into actions,
+//! pumps the session every frame, and draws what the session's view says,
+//! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
+
+use crate::debug::Readout;
+use crate::dirs::app_dirs;
+use crate::disk_writer::DiskWriter;
+use crate::display_profile::{
+    DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
+};
+use crate::export::window::{ExportWindow, ExportWindowResult};
+use crate::notices::{SOUPED_TEXT, notice_text};
+use crate::panels::banners::{Answer, answers};
+use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
+use crate::panels::versions::{default_version_name, usable};
+use crate::photo_state::{DiskStore, EditsStore};
+use crate::save_queue::SaveQueue;
+use crate::session::{Action, CloseStep, Effect, Refusal, Session};
+use crate::shortcuts::{Command, take_commands};
+use crate::strip::listing::neighbour;
+use crate::strip::ui::Strip;
+use crate::view::gpu_tiles::texture_budget;
+use crate::view::viewer::{BACKGROUND, Viewer};
+use crate::worker::{Job, Worker};
+use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
+use pe_color::IccProfile;
+use pe_engine::{EditDoc, InputProfileChoice, ScanMemory, TileCache, cache_budget, scan_budget};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// When something is under way (a load, a save, an autosave's wait), the
+/// window looks again this often even if nothing asks it to.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Assumed when the system will not say how much memory it has.
+const FALLBACK_RAM: u64 = 8 * 1024 * 1024 * 1024;
+
+pub struct PhotoEditorApp {
+    session: Session,
+    viewer: Viewer,
+    /// Banners the user has closed, by their text.
+    dismissed: Vec<String>,
+    /// The session has said the window may close.
+    may_close: bool,
+    /// The colour profile of the screen the window is on (Task 13c).
+    display: DisplayProfileState,
+    /// A question about versions being asked.
+    version_dialog: Option<VersionDialog>,
+    /// The scans in the open photo's folder (Task 15).
+    strip: Strip,
+    /// The export window, while it is open (Task 16).
+    export_window: Option<ExportWindow>,
+    /// Last frame: whether the window was in front, and whether the save
+    /// queue was busy.
+    was_focused: bool,
+    was_saving: bool,
+    /// The `--debug` readout, when asked for.
+    debug: Option<Readout>,
+}
+
+/// A question about versions, with what has been typed so far.
+enum VersionDialog {
+    New(String),
+    Rename(usize, String),
+    Delete(usize),
+}
+
+/// The computer's memory, in bytes.
+fn total_ram() -> u64 {
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+    System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    )
+    .map(|system| system.total_memory())
+    .ok()
+    .filter(|&bytes| bytes > 0)
+    .unwrap_or(FALLBACK_RAM)
+}
+
+fn is_tiff(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+}
+
+fn refusal_text(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Frozen => "Another photo is being opened. Wait for it to finish.",
+        Refusal::NeedsDecision => "This photo's edits need an answer first.",
+        Refusal::CarriedHeld => "Unsaved changes are being held. Try again or discard them first.",
+        Refusal::NotNow => "That can't be done right now.",
+        Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
+    }
+}
+
+/// What a command asks of the session, if anything. The view's own
+/// commands (zoom, fit, open) return `None`.
+fn action_for(command: Command) -> Option<Action> {
+    match command {
+        Command::RotateCw => Some(Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.geometry = doc.geometry.rotate_cw();
+        }))),
+        Command::RotateCcw => Some(Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.geometry = doc.geometry.rotate_ccw();
+        }))),
+        Command::Undo => Some(Action::Undo),
+        Command::Redo => Some(Action::Redo),
+        Command::Export
+        | Command::Open
+        | Command::Fit
+        | Command::ActualPixels
+        | Command::ZoomIn
+        | Command::ZoomOut => None,
+    }
+}
+
+impl PhotoEditorApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ram = total_ram();
+        let cache = Arc::new(TileCache::new(cache_budget(ram)));
+        let mem = ScanMemory::new(scan_budget(ram));
+        let dirs = app_dirs();
+        let wake_worker = cc.egui_ctx.clone();
+        let worker = Worker::new(
+            Arc::clone(&cache),
+            Arc::clone(&mem),
+            Arc::new(DiskStore) as Arc<dyn EditsStore>,
+            dirs.clone(),
+            move || wake_worker.request_repaint(),
+        );
+        let wake_queue = cc.egui_ctx.clone();
+        let queue = SaveQueue::new(DiskWriter::new(), move || wake_queue.request_repaint());
+        PhotoEditorApp {
+            session: Session::new(worker, queue, cache, mem, dirs),
+            viewer: Viewer::new(cc.egui_ctx.clone(), texture_budget(ram)),
+            dismissed: Vec::new(),
+            may_close: false,
+            display: DisplayProfileState::new(),
+            version_dialog: None,
+            strip: Strip::default(),
+            export_window: None,
+            was_focused: true,
+            was_saving: false,
+            debug: None,
+        }
+    }
+
+    /// Shows the `--debug` readout: frame rate, open-to-sharp time and the
+    /// worker's tile counts.
+    pub fn show_debug(&mut self) {
+        self.debug = Some(Readout::default());
+    }
+
+    /// Opens `path`, as if it had been chosen in the Open dialog.
+    pub fn open(&mut self, path: PathBuf) {
+        let mut effects = Vec::new();
+        self.act(Action::Open(path), &mut effects);
+    }
+
+    fn act(&mut self, action: Action, effects: &mut Vec<Effect>) {
+        let now = Instant::now();
+        if let (Some(debug), Action::Open(path)) = (&mut self.debug, &action) {
+            let shown = self.session.view().photo.as_ref().map(|p| p.generation);
+            debug.timer.opened(path.clone(), now, shown);
+        }
+        effects.extend(self.session.act(action, now));
+    }
+
+    /// The `--debug` readout, in the top right corner over the photo.
+    fn debug_readout(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(debug) = &mut self.debug else {
+            return;
+        };
+        let now = Instant::now();
+        debug.rate.tick(now);
+        {
+            let view = self.session.view();
+            let shown = view
+                .photo
+                .as_ref()
+                .map(|p| (p.state.scan_path.as_path(), p.generation));
+            debug.timer.frame(now, shown, self.viewer.sharp());
+        }
+        let stats = self.session.worker().stats();
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        let mut lines = vec![
+            format!(
+                "{} frames in the last second; longest gap {} ms",
+                debug.rate.per_second(now),
+                debug.rate.longest_gap(now).as_millis()
+            ),
+            match frame.info().cpu_usage {
+                Some(seconds) => format!("drawing this window: {:.1} ms a frame", seconds * 1e3),
+                None => "drawing this window: not known yet".to_string(),
+            },
+        ];
+        lines.push(if debug.timer.waiting() {
+            "open to sharp: waiting…".to_string()
+        } else {
+            match debug.timer.last() {
+                Some((path, took)) => format!(
+                    "open to sharp: {:.2} s ({})",
+                    took.as_secs_f64(),
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                None => "open to sharp: nothing opened yet".to_string(),
+            }
+        });
+        lines.push(format!(
+            "tiles drawn {}, skipped {}",
+            stats.tiles_rendered, stats.tiles_skipped
+        ));
+        lines.push(format!(
+            "photo buffers {:.0} MB",
+            mb(self.session.memory().used())
+        ));
+        egui::Area::new(egui::Id::unique("debug-readout"))
+            .anchor(Align2::RIGHT_TOP, [-8.0, 48.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for line in &lines {
+                        ui.label(RichText::new(line).monospace().small());
+                    }
+                });
+            });
+        // Kept up to date while nothing else is drawing.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// The strip of the folder's scans along the bottom, and the arrow keys
+    /// that step through them. Opening one goes through the session, which
+    /// hands the current photo's edits to the save queue first and cancels
+    /// a load under way (Task 14).
+    fn thumbnail_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        effects: &mut Vec<Effect>,
+    ) {
+        let (open, saving) = {
+            let view = self.session.view();
+            let open = view
+                .loading
+                .map(|(path, _)| path.to_path_buf())
+                .or_else(|| view.photo.as_ref().map(|p| p.state.scan_path.clone()));
+            (open, view.queue.busy)
+        };
+        let focused = ctx.input(|i| i.focused);
+        // Back in front: files may have come or gone.
+        let relist = focused && !self.was_focused;
+        self.was_focused = focused;
+        self.strip
+            .follow(open.as_deref().and_then(Path::parent), relist);
+        // Saves have landed: the edited look may have changed.
+        if self.was_saving && !saving {
+            self.strip.refresh();
+        }
+        self.was_saving = saving;
+
+        let mut go = self.strip.show(ui, open.as_deref(), self.session.worker());
+        // Left and right step through the folder, unless something (a
+        // list, a text box) has the keyboard.
+        let free = ctx.memory(|m| m.focused().is_none())
+            && self.version_dialog.is_none()
+            && self.export_window.is_none();
+        if free && let Some(current) = &open {
+            let step = ctx.input_mut(|i| {
+                let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight) as i32;
+                let left = i.count_and_consume_key(Modifiers::NONE, Key::ArrowLeft) as i32;
+                right - left
+            });
+            if step != 0 {
+                go = go.or_else(|| neighbour(self.strip.scans(), current, step.signum()));
+            }
+        }
+        if let Some(path) = go {
+            self.act(Action::Open(path), effects);
+        }
+    }
+
+    /// Opens the export window for the open photo, if it may be exported.
+    fn open_export_window(&mut self) {
+        if self.export_window.is_some() || self.session.may_export().is_err() {
+            return;
+        }
+        let presets = self.session.dirs().documents.join("Export Presets");
+        let view = self.session.view();
+        if let Some(photo) = &view.photo {
+            self.export_window = Some(ExportWindow::new(photo, presets));
+        }
+    }
+
+    /// The export window, while open.
+    fn export_window(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(window) = &mut self.export_window else {
+            return;
+        };
+        let image = {
+            let view = self.session.view();
+            // The window belongs to the photo it was opened for.
+            let Some(photo) = view
+                .photo
+                .as_ref()
+                .filter(|p| p.state.scan_path == window.scan())
+            else {
+                self.export_window = None;
+                return;
+            };
+            let level = &photo.scan.level0;
+            let (w, h) = photo
+                .state
+                .doc()
+                .geometry
+                .output_size(level.width, level.height);
+            (w, h, level.channels)
+        };
+        match window.show(ctx, image) {
+            None => {}
+            Some(ExportWindowResult::Close) => self.export_window = None,
+            Some(ExportWindowResult::Export(request)) => {
+                self.export_window = None;
+                self.act(Action::Export(request), effects);
+            }
+        }
+    }
+
+    /// In the top bar: an export's progress with Cancel, how many wait,
+    /// and the last result with *Show in folder*.
+    fn export_status(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let status = self.session.view().exports.clone();
+        if let Some(fraction) = status.running {
+            ui.label("Exporting");
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(120.0)
+                    .show_percentage(),
+            );
+            if status.queued > 0 {
+                ui.label(RichText::new(format!("{} queued", status.queued)).weak());
+            }
+            if ui.button("Cancel").clicked() {
+                self.act(Action::CancelExports, effects);
+            }
+        }
+        match &status.last {
+            Some(Ok(path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.label(format!("Exported to {name}"))
+                    .on_hover_text(path.display().to_string());
+                if ui.small_button("Show in folder").clicked() {
+                    show_in_folder(path);
+                }
+                if ui.small_button("Close").clicked() {
+                    self.act(Action::DismissExportResult, effects);
+                }
+            }
+            Some(Err(why)) => {
+                ui.colored_label(ui.visuals().warn_fg_color, why);
+                if ui.small_button("Close").clicked() {
+                    self.act(Action::DismissExportResult, effects);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The film setup panel, beside the photo, while a photo is open.
+    fn film_setup(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let view = {
+            let session = self.session.view();
+            let Some(photo) = &session.photo else {
+                return;
+            };
+            let doc = photo.state.doc();
+            let auto = (doc.input_profile == InputProfileChoice::Auto)
+                .then(|| photo.renderer.effective_input_profile(doc).ok())
+                .flatten()
+                .map(|(profile, _)| profile.description().to_string());
+            FilmSetupView {
+                film: doc.film.clone(),
+                profile: doc.input_profile.clone(),
+                auto,
+                gray: photo.scan.level0.channels == 1,
+                editable: !photo.frozen,
+            }
+        };
+        let mut change = None;
+        egui::Panel::left("film_setup_panel")
+            .resizable(false)
+            .default_size(230.0)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                change = film_setup_ui(ui, &view);
+            });
+        let action = match change {
+            None => return,
+            Some(FilmSetupChange::ProfileFromFile) => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Choose the scan's colour profile")
+                    .add_filter("Colour profiles", &["icc", "icm"])
+                    .pick_file();
+                match picked {
+                    Some(path) => Action::ChooseProfileFile(path),
+                    None => return,
+                }
+            }
+            Some(FilmSetupChange::ScanType(t)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.scan_type = t))
+            }
+            Some(FilmSetupChange::Film(f)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.film = f))
+            }
+            Some(FilmSetupChange::Souped(souped)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.souped = souped))
+            }
+            Some(FilmSetupChange::Profile(choice)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| {
+                    doc.input_profile = choice
+                }))
+            }
+        };
+        self.act(action, effects);
+    }
+
+    fn open_dialog(&mut self, effects: &mut Vec<Effect>) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Open a scan")
+            .add_filter("TIFF scans", &["tif", "tiff"])
+            .pick_file();
+        if let Some(path) = picked {
+            self.act(Action::Open(path), effects);
+        }
+    }
+
+    /// Asks the worker for the screen's colour profile when it is due: on
+    /// the first frame, when the window moves to another screen, and once a
+    /// second while focused. Nothing here reads a file (M4).
+    fn check_display(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let monitor = current_monitor(frame);
+        let focused = ctx.input(|i| i.focused);
+        if let Some(monitor) = self.display.tick(Instant::now(), monitor, focused) {
+            let source = profile_source(frame, monitor);
+            self.session
+                .worker()
+                .submit(Job::DisplayProfile { monitor, source });
+        }
+        if focused {
+            // A profile changed in the system's settings sends the window
+            // no event, so it looks again anyway.
+            ctx.request_repaint_after(RECHECK);
+        }
+    }
+
+    /// A screen profile has been read.
+    fn display_read(&mut self, monitor: MonitorId, profile: IccProfile) {
+        if self.display.on_result(monitor, profile) {
+            let profile = self.display.profile().clone();
+            eprintln!("Screen colour profile: {}", profile.description());
+            self.viewer.set_display(profile);
+        }
+    }
+
+    /// The toolbar. Returns what was pressed.
+    fn toolbar(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) -> Vec<Command> {
+        let mut pressed = Vec::new();
+        let view = self.session.view();
+        let loading = view
+            .loading
+            .map(|(path, fraction)| (path.to_path_buf(), fraction));
+        let photo_name = view.photo.as_ref().map(|p| {
+            p.state
+                .scan_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let saving = view.queue.busy;
+        let editable = view.photo.as_ref().is_some_and(|p| !p.frozen);
+        let can_undo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_undo());
+        let can_redo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_redo());
+        let (versions, current): (Vec<String>, usize) = view
+            .photo
+            .as_ref()
+            .map(|p| {
+                let names = p.state.version_names().into_iter().map(String::from);
+                (names.collect(), p.state.current_version())
+            })
+            .unwrap_or_default();
+        let badges: Vec<&'static str> = view
+            .photo
+            .as_ref()
+            .map(|p| {
+                let souped = p.state.doc().film.souped.then_some(SOUPED_TEXT);
+                p.notice
+                    .map(notice_text)
+                    .into_iter()
+                    .chain(souped)
+                    .collect()
+            })
+            .unwrap_or_default();
+        drop(view);
+        let screen = self.display.profile().description().to_string();
+        let mut cancel = false;
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Open…").clicked() {
+                    pressed.push(Command::Open);
+                }
+                ui.separator();
+                let has_photo = photo_name.is_some();
+                if ui
+                    .add_enabled(has_photo, egui::Button::new("Fit"))
+                    .clicked()
+                {
+                    pressed.push(Command::Fit);
+                }
+                if ui
+                    .add_enabled(has_photo, egui::Button::new("100%"))
+                    .clicked()
+                {
+                    pressed.push(Command::ActualPixels);
+                }
+                if ui.add_enabled(has_photo, egui::Button::new("−")).clicked() {
+                    pressed.push(Command::ZoomOut);
+                }
+                if ui.add_enabled(has_photo, egui::Button::new("+")).clicked() {
+                    pressed.push(Command::ZoomIn);
+                }
+                ui.separator();
+                let button = |ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str| {
+                    ui.add_enabled(enabled, egui::Button::new(text))
+                        .on_hover_text(tip)
+                        .clicked()
+                };
+                if button(
+                    ui,
+                    editable,
+                    "Turn left",
+                    "A quarter turn anticlockwise (Ctrl/Cmd+[)",
+                ) {
+                    pressed.push(Command::RotateCcw);
+                }
+                if button(
+                    ui,
+                    editable,
+                    "Turn right",
+                    "A quarter turn clockwise (Ctrl/Cmd+])",
+                ) {
+                    pressed.push(Command::RotateCw);
+                }
+                if button(ui, can_undo, "Undo", "Ctrl/Cmd+Z") {
+                    pressed.push(Command::Undo);
+                }
+                if button(ui, can_redo, "Redo", "Ctrl/Cmd+Shift+Z") {
+                    pressed.push(Command::Redo);
+                }
+                ui.separator();
+                if let (Some(zoom), true) = (self.viewer.zoom(), has_photo) {
+                    // Physical pixels per photo pixel: 100% is one to one.
+                    ui.label(format!("{:.0}%", zoom * 100.0))
+                        .on_hover_text(format!("Screen colour profile: {screen}"));
+                }
+                ui.separator();
+                if let Some((path, fraction)) = &loading {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default();
+                    ui.label(format!("Opening {name}"));
+                    ui.add(
+                        egui::ProgressBar::new(*fraction)
+                            .desired_width(160.0)
+                            .show_percentage(),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                } else if let Some(name) = &photo_name {
+                    ui.label(name);
+                }
+                if !versions.is_empty() {
+                    ui.separator();
+                    self.versions_bar(ui, &versions, current, editable, effects);
+                }
+                for text in &badges {
+                    badge(ui, text);
+                }
+                if saving {
+                    ui.separator();
+                    ui.label(RichText::new("Saving…").weak());
+                }
+                ui.separator();
+                let may_export = self.session.may_export();
+                let tip = may_export
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "Ctrl/Cmd+E".into());
+                if ui
+                    .add_enabled(may_export.is_ok(), egui::Button::new("Export…"))
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text(may_export.err().unwrap_or_default())
+                    .clicked()
+                {
+                    pressed.push(Command::Export);
+                }
+                self.export_status(ui, effects);
+            });
+        });
+        if cancel {
+            self.act(Action::CancelLoad, effects);
+        }
+        pressed
+    }
+
+    /// Every banner to show: its sentence and its answers. A banner with
+    /// answers can't be closed; a refusal is news, and can.
+    fn banner_list(&self) -> (Vec<(String, Vec<Answer>)>, bool) {
+        let view = self.session.view();
+        let dirty = view.photo.as_ref().is_some_and(|p| p.state.dirty());
+        let frozen = view.photo.as_ref().is_some_and(|p| p.frozen);
+        let mut list: Vec<(String, Vec<Answer>)> = view
+            .banners
+            .iter()
+            .map(|banner| (banner.text(), answers(banner, dirty)))
+            .collect();
+        list.extend(
+            view.refusal
+                .map(|r| (refusal_text(r).to_string(), Vec::new())),
+        );
+        (list, frozen)
+    }
+
+    /// One banner's answers as buttons. Returns what was pressed.
+    fn answer_buttons(ui: &mut egui::Ui, answers: &[Answer], enabled: bool) -> Option<Answer> {
+        let mut pressed = None;
+        for answer in answers {
+            if ui
+                .add_enabled(enabled, egui::Button::new(answer.label()).small())
+                .clicked()
+            {
+                pressed = Some(*answer);
+            }
+        }
+        pressed
+    }
+
+    /// The versions of the photo: which one is shown, and New, Rename and
+    /// Delete. Each version keeps its own undo history.
+    fn versions_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        names: &[String],
+        current: usize,
+        editable: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        let mut switch = None;
+        ui.add_enabled_ui(editable, |ui| {
+            let shown = names.get(current).map(String::as_str).unwrap_or_default();
+            egui::ComboBox::from_id_salt("versions")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if ui.selectable_label(i == current, name).clicked() && i != current {
+                            switch = Some(i);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Versions of this photo");
+            if ui.button("New version…").clicked() {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                self.version_dialog = Some(VersionDialog::New(default_version_name(&names)));
+            }
+            if ui.button("Rename…").clicked() {
+                self.version_dialog = Some(VersionDialog::Rename(current, shown.to_string()));
+            }
+            if ui
+                .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
+                .clicked()
+            {
+                self.version_dialog = Some(VersionDialog::Delete(current));
+            }
+        });
+        if let Some(i) = switch {
+            self.act(Action::SwitchVersion(i), effects);
+        }
+    }
+
+    /// The question being asked about versions, if any.
+    fn version_question(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(dialog) = &mut self.version_dialog else {
+            return;
+        };
+        let names: Vec<String> = self
+            .session
+            .view()
+            .photo
+            .as_ref()
+            .map(|p| {
+                p.state
+                    .version_names()
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_new = matches!(dialog, VersionDialog::New(_));
+        let (title, ok) = match dialog {
+            VersionDialog::New(_) => ("New version", "Make it"),
+            VersionDialog::Rename(..) => ("Rename version", "Rename"),
+            VersionDialog::Delete(_) => ("Delete version", "Delete"),
+        };
+        let mut done: Option<bool> = None;
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let can = match dialog {
+                    VersionDialog::New(text) | VersionDialog::Rename(_, text) => {
+                        ui.label(if is_new {
+                            "A copy of the version shown now, under a new name:"
+                        } else {
+                            "New name:"
+                        });
+                        let edit = ui.text_edit_singleline(text);
+                        edit.request_focus();
+                        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            done = Some(usable(text));
+                        }
+                        usable(text)
+                    }
+                    VersionDialog::Delete(i) => {
+                        let name = names.get(*i).map(String::as_str).unwrap_or_default();
+                        ui.label(format!(
+                            "Delete the version \u{201c}{name}\u{201d}? Its edits and its undo \
+                             history go with it."
+                        ));
+                        true
+                    }
+                };
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(can, egui::Button::new(ok)).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+        let Some(confirmed) = done else {
+            return;
+        };
+        let dialog = self.version_dialog.take();
+        if !confirmed {
+            return;
+        }
+        let action = match dialog {
+            Some(VersionDialog::New(name)) => Action::AddVersion(name),
+            Some(VersionDialog::Rename(i, name)) => Action::RenameVersion(i, name),
+            Some(VersionDialog::Delete(i)) => Action::DeleteVersion(i),
+            None => return,
+        };
+        self.act(action, effects);
+    }
+
+    /// Banners above the picture. News can be closed; a banner that needs
+    /// a decision shows its answers instead, and stays until answered.
+    fn banners(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let (list, frozen) = self.banner_list();
+        // A closed banner comes back if it goes away and returns.
+        self.dismissed
+            .retain(|d| list.iter().any(|(text, _)| text == d));
+        let showing: Vec<(String, Vec<Answer>)> = list
+            .into_iter()
+            .filter(|(text, answers)| !answers.is_empty() || !self.dismissed.contains(text))
+            .collect();
+        if showing.is_empty() {
+            return;
+        }
+        let mut pressed = None;
+        egui::Panel::top("banners").show(ui, |ui| {
+            // The theme's own warning colour, readable in light and dark.
+            let colour = ui.visuals().warn_fg_color;
+            for (text, answers) in showing {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&text).color(colour));
+                    if answers.is_empty() {
+                        if ui.small_button("Close").clicked() {
+                            self.dismissed.push(text.clone());
+                        }
+                    } else if let Some(answer) = Self::answer_buttons(ui, &answers, !frozen) {
+                        pressed = Some(answer);
+                    }
+                });
+            }
+        });
+        if let Some(answer) = pressed {
+            self.act(answer.action(), effects);
+        }
+    }
+
+    /// The question asked when closing would lose something.
+    fn close_dialog(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(step) = self.session.view().close else {
+            return;
+        };
+        let text = match step {
+            CloseStep::AskUnsaved => "Some edits haven't been saved. Close without saving them?",
+            CloseStep::Wait => "Waiting for edits to finish saving…",
+            CloseStep::AskExports => "An export is still running. Close and stop it?",
+            CloseStep::CloseNow => return,
+        };
+        // What is holding the edits back, with the same answers as its
+        // banner, so it can be settled here instead of thrown away.
+        let (list, frozen) = self.banner_list();
+        let reasons: Vec<(String, Vec<Answer>)> = if step == CloseStep::AskUnsaved {
+            list.into_iter().filter(|(_, a)| !a.is_empty()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut answer = None;
+        egui::Window::new("Close PhotoEditor")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(text);
+                for (reason, answers) in &reasons {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(reason).weak());
+                        if let Some(a) = Self::answer_buttons(ui, answers, !frozen) {
+                            answer = Some(a.action());
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if step == CloseStep::AskExports {
+                        if ui.button("Stop the export and close").clicked() {
+                            answer = Some(Action::CancelExports);
+                        }
+                    } else if ui.button("Close without saving").clicked() {
+                        answer = Some(Action::CloseAnyway);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(Action::CancelClose);
+                    }
+                });
+            });
+        if let Some(action) = answer {
+            self.act(action, effects);
+        }
+    }
+}
+
+/// A short note that stays in the top bar while it applies.
+fn badge(ui: &mut egui::Ui, text: &str) {
+    let colour = ui.visuals().warn_fg_color;
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, colour))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(colour));
+        });
+}
+
+/// Shows `path` selected in the system's file browser.
+fn show_in_folder(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads "/select," and the quoted path as one switch, so
+        // the argument is passed as it is, not quoted again as a whole.
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
+}
+
+impl eframe::App for PhotoEditorApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut effects = Vec::new();
+        self.check_display(&ctx, frame);
+
+        // The window's close button goes through the session's gate.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.may_close {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.act(Action::RequestClose, &mut effects);
+        }
+
+        // A dropped scan is opened.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().find(|p| is_tiff(p)) {
+            self.act(Action::Open(path), &mut effects);
+        }
+
+        // While a name is being typed, the keys belong to the text box.
+        let mut commands = if self.version_dialog.is_some() || self.export_window.is_some() {
+            Vec::new()
+        } else {
+            ctx.input_mut(take_commands)
+        };
+        commands.extend(self.toolbar(ui, &mut effects));
+        if commands.contains(&Command::Open) {
+            self.open_dialog(&mut effects);
+        }
+        if commands.contains(&Command::Export) {
+            self.open_export_window();
+        }
+        self.export_window(&ctx, &mut effects);
+        // Before the photo is drawn, so a turn is shown (and re-fitted) at
+        // once.
+        for action in commands.iter().copied().filter_map(action_for) {
+            self.act(action, &mut effects);
+        }
+        effects.extend(self.session.pump(Instant::now()));
+        self.banners(ui, &mut effects);
+        self.close_dialog(&ctx, &mut effects);
+        self.version_question(&ctx, &mut effects);
+        self.film_setup(ui, &mut effects);
+        self.thumbnail_strip(ui, &ctx, &mut effects);
+
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.fill(BACKGROUND))
+            .show(ui, |ui| {
+                let view = self.session.view();
+                match &view.photo {
+                    Some(photo) => self
+                        .viewer
+                        .show(ui, photo, self.session.worker(), &commands),
+                    None => {
+                        self.viewer.clear();
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                RichText::new("No photo open. Open a scan, or drop a TIFF here.")
+                                    .weak(),
+                            );
+                        });
+                    }
+                }
+            });
+
+        self.debug_readout(&ctx, frame);
+
+        // Something under way is looked at again soon.
+        let view = self.session.view();
+        let busy = view.loading.is_some()
+            || view.queue.busy
+            || view.photo.as_ref().is_some_and(|p| p.autosave_armed);
+        drop(view);
+        if busy {
+            ctx.request_repaint_after(POLL);
+        }
+        for effect in effects {
+            match effect {
+                Effect::Repaint => ctx.request_repaint(),
+                Effect::CloseWindow => {
+                    self.may_close = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                Effect::DisplayProfileRead { monitor, profile } => {
+                    self.display_read(monitor, profile);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tiffs_are_opened_when_dropped() {
+        assert!(is_tiff(Path::new("/scans/Few.tif")));
+        assert!(is_tiff(Path::new("/scans/FEW.TIFF")));
+        assert!(!is_tiff(Path::new("/scans/notes.txt")));
+        assert!(!is_tiff(Path::new("/scans/tif")));
+    }
+
+    #[test]
+    fn every_refusal_has_a_sentence() {
+        for refusal in [
+            Refusal::Frozen,
+            Refusal::NeedsDecision,
+            Refusal::CarriedHeld,
+            Refusal::NotNow,
+            Refusal::TooLarge,
+        ] {
+            assert!(refusal_text(refusal).ends_with('.'));
+        }
+    }
+
+    fn applied(command: Command) -> EditDoc {
+        let mut doc = EditDoc::default();
+        match action_for(command) {
+            Some(Action::Edit(edit)) => edit(&mut doc),
+            other => panic!("{command:?} gave {other:?}"),
+        }
+        doc
+    }
+
+    #[test]
+    fn turns_are_edits_of_the_geometry() {
+        let start = EditDoc::default().geometry;
+        assert_eq!(applied(Command::RotateCw).geometry, start.rotate_cw());
+        assert_eq!(applied(Command::RotateCcw).geometry, start.rotate_ccw());
+    }
+
+    #[test]
+    fn undo_and_redo_go_to_the_session() {
+        assert!(matches!(action_for(Command::Undo), Some(Action::Undo)));
+        assert!(matches!(action_for(Command::Redo), Some(Action::Redo)));
+        for view_only in [
+            Command::Open,
+            Command::Fit,
+            Command::ActualPixels,
+            Command::ZoomIn,
+            Command::ZoomOut,
+        ] {
+            assert!(action_for(view_only).is_none(), "{view_only:?}");
+        }
+    }
+
+    #[test]
+    fn the_computer_reports_its_memory() {
+        assert!(total_ram() >= 1024 * 1024 * 1024);
+    }
+}

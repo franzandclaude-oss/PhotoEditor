@@ -1,0 +1,259 @@
+//! The `--debug` readout (plan, Task 17 step 4): how smoothly the window is
+//! drawing, how long the last photo took from being asked for to being
+//! sharp on screen, and how much tile work the worker did or skipped.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// What the app was started with.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// A scan to open (as "Open with" passes it).
+    pub path: Option<PathBuf>,
+    /// Show the readout.
+    pub debug: bool,
+}
+
+/// Reads the arguments after the program's name: `--debug` anywhere, and
+/// the first other argument as the scan.
+pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Args {
+    let mut parsed = Args::default();
+    for arg in args {
+        if arg == "--debug" {
+            parsed.debug = true;
+        } else if parsed.path.is_none() {
+            parsed.path = Some(arg.into());
+        }
+    }
+    parsed
+}
+
+/// Times a photo from being asked for to the first frame on which every
+/// visible tile of it is drawn at the right level.
+#[derive(Debug, Default)]
+pub struct SharpTimer {
+    pending: Option<Pending>,
+    last: Option<(PathBuf, Duration)>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    path: PathBuf,
+    since: Instant,
+    /// The photo on screen when it was asked for, which is not the one
+    /// being waited for even if it is the same file.
+    shown_then: Option<u64>,
+}
+
+impl SharpTimer {
+    /// `path` was asked for at `now`, while the photo of `shown` (its
+    /// generation) was on screen. A newer request replaces an older one.
+    pub fn opened(&mut self, path: PathBuf, now: Instant, shown: Option<u64>) {
+        self.pending = Some(Pending {
+            path,
+            since: now,
+            shown_then: shown,
+        });
+    }
+
+    /// One frame has been drawn: the photo on screen (its file and
+    /// generation), and whether all its visible tiles are in.
+    pub fn frame(&mut self, now: Instant, shown: Option<(&Path, u64)>, sharp: bool) {
+        let Some(pending) = &self.pending else {
+            return;
+        };
+        let Some((path, generation)) = shown else {
+            return;
+        };
+        if sharp && path == pending.path && pending.shown_then != Some(generation) {
+            let took = now.saturating_duration_since(pending.since);
+            self.last = Some((pending.path.clone(), took));
+            self.pending = None;
+        }
+    }
+
+    /// The last photo timed, and how long it took.
+    pub fn last(&self) -> Option<(&Path, Duration)> {
+        self.last
+            .as_ref()
+            .map(|(path, took)| (path.as_path(), *took))
+    }
+
+    /// A photo is being waited for.
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+/// What the readout keeps from frame to frame.
+#[derive(Debug, Default)]
+pub struct Readout {
+    pub timer: SharpTimer,
+    pub rate: FrameRate,
+}
+
+/// Frames drawn in the last second, and the longest gap between two of
+/// them in that time.
+#[derive(Debug, Default)]
+pub struct FrameRate {
+    frames: VecDeque<Instant>,
+}
+
+const WINDOW: Duration = Duration::from_secs(1);
+
+impl FrameRate {
+    pub fn tick(&mut self, now: Instant) {
+        self.frames.push_back(now);
+        // Kept: the last second, and the frame just before it, so the gap
+        // into the second is known.
+        while self.frames.len() > 2 && self.frames[1] + WINDOW < now {
+            self.frames.pop_front();
+        }
+    }
+
+    fn recent(&self, now: Instant) -> impl Iterator<Item = &Instant> {
+        self.frames.iter().filter(move |t| **t + WINDOW >= now)
+    }
+
+    /// Frames in the second up to `now`.
+    pub fn per_second(&self, now: Instant) -> usize {
+        self.recent(now).count()
+    }
+
+    /// The longest time between two frames, among the gaps that ended in the
+    /// second up to `now`, however long before it they began (R6-M2).
+    pub fn longest_gap(&self, now: Instant) -> Duration {
+        let frames: Vec<&Instant> = self.frames.iter().collect();
+        frames
+            .windows(2)
+            .filter(|pair| *pair[1] + WINDOW >= now)
+            .map(|pair| pair[1].saturating_duration_since(*pair[0]))
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Args {
+        parse_args(list.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn args_take_debug_anywhere_and_the_first_other_as_the_scan() {
+        assert_eq!(args(&[]), Args::default());
+        assert_eq!(
+            args(&["a.tif"]),
+            Args {
+                path: Some("a.tif".into()),
+                debug: false
+            }
+        );
+        let both = Args {
+            path: Some("a.tif".into()),
+            debug: true,
+        };
+        assert_eq!(args(&["--debug", "a.tif"]), both);
+        assert_eq!(args(&["a.tif", "--debug"]), both);
+        assert_eq!(args(&["a.tif", "b.tif"]).path, Some("a.tif".into()));
+        assert_eq!(
+            args(&["--debug"]),
+            Args {
+                path: None,
+                debug: true
+            }
+        );
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn sharp_timer_measures_from_request_to_first_sharp_frame() {
+        let t0 = Instant::now();
+        let mut timer = SharpTimer::default();
+        timer.opened("a.tif".into(), t0, None);
+        assert!(timer.waiting());
+        // Nothing on screen yet, then the photo but blurry.
+        timer.frame(t0 + 100 * MS, None, false);
+        timer.frame(t0 + 200 * MS, Some((Path::new("a.tif"), 1)), false);
+        assert!(timer.last().is_none());
+        timer.frame(t0 + 450 * MS, Some((Path::new("a.tif"), 1)), true);
+        assert_eq!(timer.last(), Some((Path::new("a.tif"), 450 * MS)));
+        assert!(!timer.waiting());
+        // Later frames change nothing.
+        timer.frame(t0 + 900 * MS, Some((Path::new("a.tif"), 1)), true);
+        assert_eq!(timer.last(), Some((Path::new("a.tif"), 450 * MS)));
+    }
+
+    #[test]
+    fn sharp_timer_waits_for_the_new_opening_of_the_same_file() {
+        let t0 = Instant::now();
+        let mut timer = SharpTimer::default();
+        timer.opened("a.tif".into(), t0, Some(4));
+        // The old opening is still on screen, and sharp.
+        timer.frame(t0 + 10 * MS, Some((Path::new("a.tif"), 4)), true);
+        assert!(timer.last().is_none());
+        timer.frame(t0 + 300 * MS, Some((Path::new("a.tif"), 5)), true);
+        assert_eq!(timer.last(), Some((Path::new("a.tif"), 300 * MS)));
+    }
+
+    #[test]
+    fn sharp_timer_ignores_another_photo_and_keeps_the_newest_request() {
+        let t0 = Instant::now();
+        let mut timer = SharpTimer::default();
+        timer.opened("a.tif".into(), t0, None);
+        timer.opened("b.tif".into(), t0 + 50 * MS, None);
+        timer.frame(t0 + 100 * MS, Some((Path::new("a.tif"), 1)), true);
+        assert!(timer.last().is_none());
+        timer.frame(t0 + 250 * MS, Some((Path::new("b.tif"), 2)), true);
+        assert_eq!(timer.last(), Some((Path::new("b.tif"), 200 * MS)));
+    }
+
+    #[test]
+    fn frame_rate_counts_the_last_second() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::default();
+        assert_eq!(rate.per_second(t0), 0);
+        assert_eq!(rate.longest_gap(t0), Duration::ZERO);
+        // 30 frames 20 ms apart, then one after a 200 ms stall.
+        for i in 0..30 {
+            rate.tick(t0 + i * 20 * MS);
+        }
+        let last = t0 + 29 * 20 * MS + 200 * MS;
+        rate.tick(last);
+        assert_eq!(rate.per_second(last), 31);
+        assert_eq!(rate.longest_gap(last), 200 * MS);
+        // Two seconds later, all of them have aged out.
+        let later = last + 2000 * MS;
+        assert_eq!(rate.per_second(later), 0);
+        assert_eq!(rate.longest_gap(later), Duration::ZERO);
+    }
+
+    // R6-M2: a gap counts while the frame that ended it is in the window,
+    // however long ago the frame before it was.
+
+    #[test]
+    fn a_gap_that_began_before_the_second_still_counts() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::default();
+        for ms in [0, 1200, 1300] {
+            rate.tick(t0 + ms * MS);
+        }
+        assert_eq!(rate.longest_gap(t0 + 1300 * MS), 1200 * MS);
+    }
+
+    #[test]
+    fn a_gap_whose_end_has_aged_out_no_longer_counts() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::default();
+        for ms in [0, 1500, 1600] {
+            rate.tick(t0 + ms * MS);
+        }
+        // Read later: the 1.5 s gap ended more than a second ago.
+        assert_eq!(rate.longest_gap(t0 + 2550 * MS), 100 * MS);
+    }
+}

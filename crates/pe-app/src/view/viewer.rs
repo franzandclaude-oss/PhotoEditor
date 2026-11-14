@@ -1,0 +1,575 @@
+//! The tiled viewer: draws the open photo from GPU tiles, asks the worker
+//! for the visible tiles it lacks, and handles zoom and pan (plan, Task
+//! 13b). The arithmetic is in small functions at the top, tested without a
+//! window.
+
+use crate::session::PhotoView;
+use crate::shortcuts::Command;
+use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
+use crate::view::transform::ViewTransform;
+use crate::worker::{TileRequest, Worker};
+use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
+use pe_color::IccProfile;
+use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, TILE, TileId, level_for};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// The largest zoom: 16 screen pixels per photo pixel.
+pub const MAX_ZOOM: f32 = 16.0;
+
+/// How much one point of scrolling zooms: about 15% per wheel notch.
+const WHEEL_ZOOM_PER_POINT: f32 = 0.0028;
+
+/// Zoom in or out by this factor for the keyboard and toolbar.
+pub const ZOOM_STEP: f32 = 1.25;
+
+/// Behind the photo: a neutral grey, so it does not tint how the photo
+/// looks.
+pub const BACKGROUND: Color32 = Color32::from_gray(38);
+
+/// Finished tiles uploaded per frame; the rest wait with the worker.
+const UPLOADS_PER_FRAME: usize = 8;
+
+/// Zoom range for a photo whose fitted zoom is `fit`: from a quarter of
+/// the fitted size to 16×, or the fitted size if that is larger still.
+pub fn zoom_limits(fit: f32) -> (f32, f32) {
+    (fit / 4.0, MAX_ZOOM.max(fit))
+}
+
+/// The factor to apply to `zoom` so that `zoom × factor` stays within
+/// `limits`.
+pub fn clamped_factor(zoom: f32, factor: f32, limits: (f32, f32)) -> f32 {
+    (zoom * factor).clamp(limits.0, limits.1) / zoom
+}
+
+/// The zoom factor for `points` of vertical scrolling (up zooms in).
+pub fn wheel_factor(points: f32) -> f32 {
+    (points * WHEEL_ZOOM_PER_POINT).exp()
+}
+
+/// The part of `level` (whose size is `level_size`) that covers the image
+/// rectangle `image_rect` (level 0 pixels, `[x0, y0, x1, y1)`).
+pub fn level_rect(image_rect: [u32; 4], level: u8, level_size: [u32; 2]) -> [u32; 4] {
+    let scale = 1u32 << level;
+    let [x0, y0, x1, y1] = image_rect;
+    [
+        (x0 / scale).min(level_size[0]),
+        (y0 / scale).min(level_size[1]),
+        x1.div_ceil(scale).min(level_size[0]),
+        y1.div_ceil(scale).min(level_size[1]),
+    ]
+}
+
+/// Sorts tiles so that those nearest the middle of the viewport come first:
+/// they are drawn first.
+pub fn nearest_centre_first(ids: &mut [TileId], t: &ViewTransform, viewport: [f32; 2]) {
+    let middle = [viewport[0] / 2.0, viewport[1] / 2.0];
+    let distance = |id: &TileId| {
+        let [l, top, r, b] = t.tile_screen_rect(id.level, id.tx, id.ty, TILE, TILE, false);
+        let (dx, dy) = ((l + r) / 2.0 - middle[0], (top + b) / 2.0 - middle[1]);
+        dx * dx + dy * dy
+    };
+    ids.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+}
+
+/// The tiles of coarser levels that cover `id`, nearest first, up to the
+/// last level: what is drawn while `id` itself is not yet there.
+pub fn coarser(id: TileId, level_count: u8) -> Vec<TileId> {
+    (id.level + 1..level_count)
+        .map(|level| {
+            let up = level - id.level;
+            TileId {
+                level,
+                tx: id.tx >> up,
+                ty: id.ty >> up,
+            }
+        })
+        .collect()
+}
+
+/// The size of tile (`tx`, `ty`) of a level of `level_size`: 512 × 512
+/// except at the right and bottom edges.
+pub fn tile_size(id: TileId, level_size: [u32; 2]) -> [u32; 2] {
+    [
+        TILE.min(level_size[0].saturating_sub(id.tx * TILE)),
+        TILE.min(level_size[1].saturating_sub(id.ty * TILE)),
+    ]
+}
+
+// ------------------------------------------------------------ the viewer
+
+/// Uploads tiles as egui textures. Bytes go through unchanged: alpha is
+/// 255, and they are drawn with a white tint (Task 1b).
+pub struct EguiTextures {
+    ctx: egui::Context,
+}
+
+impl TextureAlloc for EguiTextures {
+    type Handle = egui::TextureHandle;
+
+    fn upload(&mut self, tile: &DisplayTile, linear: bool) -> egui::TextureHandle {
+        let size = [
+            (tile.width + 2 * GUTTER) as usize,
+            (tile.height + 2 * GUTTER) as usize,
+        ];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &tile.rgba);
+        let options = match linear {
+            true => egui::TextureOptions::LINEAR,
+            false => egui::TextureOptions::NEAREST,
+        };
+        let TileId { level, tx, ty } = tile.id;
+        self.ctx
+            .load_texture(format!("tile {level}/{tx}/{ty}"), image, options)
+    }
+}
+
+/// What the tiles on screen were made for. When it changes, a new
+/// generation starts; the previous one stays on screen until replaced.
+struct Made {
+    photo: u64,
+    /// Held, so that its address cannot be reused by another document while
+    /// it is compared.
+    doc: Arc<EditDoc>,
+    display: u64,
+    linear: bool,
+}
+
+impl Made {
+    fn same_as(&self, other: &Made) -> bool {
+        self.photo == other.photo
+            && Arc::ptr_eq(&self.doc, &other.doc)
+            && self.display == other.display
+            && self.linear == other.linear
+    }
+}
+
+/// What the layout depends on. When it changes, the photo is fitted again
+/// and older tiles are forgotten: they would be drawn in the wrong place.
+#[derive(Clone, PartialEq)]
+struct Layout {
+    photo: u64,
+    geometry: Geometry,
+    size: [u32; 2],
+}
+
+/// Where the photo is on screen, and whether it is still fitted: until the
+/// user zooms or pans, a fitted photo is fitted again every frame to the
+/// space it has, so a change of space (a banner, the top bar wrapping, a
+/// resize, a first frame measured before the layout settled) never leaves
+/// it the wrong size or off centre.
+#[derive(Default)]
+struct Placement {
+    transform: Option<ViewTransform>,
+    fitted: bool,
+}
+
+impl Placement {
+    /// The transform for this frame. `new_layout`: another photo, or a
+    /// turn, which is always fitted.
+    fn current(&mut self, new_layout: bool, fit: ViewTransform) -> &mut ViewTransform {
+        if new_layout || self.transform.is_none() {
+            self.fitted = true;
+        }
+        if self.fitted {
+            self.transform = Some(fit);
+        }
+        self.transform.get_or_insert(fit)
+    }
+
+    /// *Fit*.
+    fn fit(&mut self, fit: ViewTransform) {
+        self.transform = Some(fit);
+        self.fitted = true;
+    }
+
+    /// The user zoomed or panned: their view is kept as it is.
+    fn moved(&mut self) {
+        self.fitted = false;
+    }
+}
+
+/// See the module's description.
+pub struct Viewer {
+    textures: EguiTextures,
+    gpu: GpuTiles<EguiTextures>,
+    placement: Placement,
+    layout: Option<Layout>,
+    made: Option<Made>,
+    generation: u64,
+    /// The colour profile of the screen the window is on; sRGB until it
+    /// has been read.
+    display: IccProfile,
+    /// On the last frame drawn, every visible tile was there at the level
+    /// the zoom asks for.
+    sharp: bool,
+}
+
+impl Viewer {
+    pub fn new(ctx: egui::Context, texture_budget: u64) -> Self {
+        Viewer {
+            textures: EguiTextures { ctx },
+            gpu: GpuTiles::new(texture_budget),
+            placement: Placement::default(),
+            layout: None,
+            made: None,
+            generation: 0,
+            display: IccProfile::srgb(),
+            sharp: false,
+        }
+    }
+
+    /// The zoom on screen (physical pixels per photo pixel), once a photo
+    /// has been shown.
+    pub fn zoom(&self) -> Option<f32> {
+        self.placement.transform.map(|t| t.zoom)
+    }
+
+    /// Whether every visible tile was drawn at the right level on the last
+    /// frame (for the `--debug` readout).
+    pub fn sharp(&self) -> bool {
+        self.sharp
+    }
+
+    /// The screen's colour profile. A different one starts a new
+    /// generation: the tiles are drawn again for it, and the old ones stay
+    /// on screen until replaced.
+    pub fn set_display(&mut self, profile: IccProfile) {
+        self.display = profile;
+    }
+
+    /// No photo is open: frees every texture.
+    pub fn clear(&mut self) {
+        self.gpu.forget_older_than(u64::MAX);
+        self.placement = Placement::default();
+        self.layout = None;
+        self.made = None;
+        self.sharp = false;
+    }
+
+    /// Draws `photo` in the rest of `ui`, after applying `commands` and the
+    /// mouse.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        photo: &PhotoView<'_>,
+        worker: &Worker,
+        commands: &[Command],
+    ) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = response.rect;
+        painter.rect_filled(rect, 0.0, BACKGROUND);
+        let ppp = ui.ctx().pixels_per_point();
+        let viewport = [rect.width() * ppp, rect.height() * ppp];
+        if viewport[0] < 1.0 || viewport[1] < 1.0 {
+            return;
+        }
+        let doc = photo.state.doc();
+        let renderer = photo.renderer;
+        let (w, h) = renderer.output_size(doc, 0);
+        let image = [w, h];
+        let fit = ViewTransform::fit(image, viewport);
+        let limits = zoom_limits(fit.zoom);
+
+        // A new photo, or a turn: fitted again, older tiles forgotten.
+        let layout = Layout {
+            photo: photo.generation,
+            geometry: doc.geometry.clone(),
+            size: image,
+        };
+        let new_layout = self.layout.as_ref() != Some(&layout);
+        if new_layout {
+            self.layout = Some(layout);
+        }
+        let mut moved = false;
+        let mut fitted = false;
+        let t = self.placement.current(new_layout, fit);
+
+        // Keyboard and toolbar.
+        let middle = [viewport[0] / 2.0, viewport[1] / 2.0];
+        for command in commands {
+            match command {
+                Command::Fit => {
+                    *t = fit;
+                    (fitted, moved) = (true, false);
+                }
+                Command::ActualPixels => {
+                    *t = ViewTransform::actual_pixels(image, viewport);
+                    moved = true;
+                }
+                Command::ZoomIn => {
+                    t.zoom_about(middle, clamped_factor(t.zoom, ZOOM_STEP, limits));
+                    moved = true;
+                }
+                Command::ZoomOut => {
+                    t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
+                    moved = true;
+                }
+                // The window acts on these; a turn re-fits through the layout.
+                Command::Open
+                | Command::RotateCw
+                | Command::RotateCcw
+                | Command::Undo
+                | Command::Redo
+                | Command::Export => {}
+            }
+        }
+
+        // The wheel and pinch zoom about the pointer; Space-drag and
+        // middle-drag pan.
+        if let Some(at) = response.hover_pos() {
+            let cursor = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+            let factor = wheel_factor(scroll) * pinch;
+            if factor != 1.0 {
+                t.zoom_about(cursor, clamped_factor(t.zoom, factor, limits));
+                moved = true;
+            }
+        }
+        let space = ui.input(|i| i.key_down(egui::Key::Space));
+        if space && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        if response.dragged_by(PointerButton::Middle)
+            || (space && response.dragged_by(PointerButton::Primary))
+        {
+            let d = response.drag_delta();
+            if d != egui::Vec2::ZERO {
+                t.pan([d.x * ppp, d.y * ppp]);
+                moved = true;
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        let t = *t;
+        if moved {
+            self.placement.moved();
+        } else if fitted {
+            self.placement.fit(t);
+        }
+
+        // Nearest filtering at 100% and above, linear below; a change of
+        // either starts a new generation, as an edit does.
+        let linear = t.zoom < 1.0;
+        let made = Made {
+            photo: photo.generation,
+            doc: Arc::clone(doc),
+            display: self.display.hash(),
+            linear,
+        };
+        if !self.made.as_ref().is_some_and(|m| m.same_as(&made)) {
+            self.generation += 1;
+            self.made = Some(made);
+        }
+        let generation = self.generation;
+        if new_layout {
+            self.gpu.forget_older_than(generation);
+        }
+
+        // The visible tiles of the level for this zoom.
+        let levels = photo.scan.level_count();
+        let level = level_for(t.zoom, levels);
+        let level_size = |level: u8| {
+            let (lw, lh) = renderer.output_size(doc, level);
+            [lw, lh]
+        };
+        let size = level_size(level);
+        let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, image), level, size);
+        let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
+        nearest_centre_first(&mut ids, &t, viewport);
+
+        // Take what has finished; ask for what is missing.
+        for (made_for, tile) in worker.take_tiles(UPLOADS_PER_FRAME) {
+            if made_for == generation {
+                let id = tile.id;
+                self.gpu
+                    .insert(generation, tile, &mut self.textures, linear);
+                self.gpu.retire_older_than(generation, id);
+            }
+        }
+        let missing: Vec<TileId> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.gpu.contains(generation, *id))
+            .collect();
+        self.sharp = missing.is_empty();
+        worker.want_tiles(
+            &TileRequest {
+                generation,
+                renderer: Arc::downgrade(renderer),
+                doc: Arc::clone(doc),
+                display: self.display.clone(),
+            },
+            &missing,
+        );
+
+        // Screen edges in points. Snapping is to whole physical pixels of
+        // the window, so equal edges stay equal (M2).
+        let snap = !linear;
+        let to_points = |r: [f32; 4]| {
+            let at = |origin: f32, v: f32| {
+                let px = origin * ppp + v;
+                (if snap { px.round() } else { px }) / ppp
+            };
+            Rect::from_min_max(
+                pos2(at(rect.min.x, r[0]), at(rect.min.y, r[1])),
+                pos2(at(rect.min.x, r[2]), at(rect.min.y, r[3])),
+            )
+        };
+        let draw = |id: TileId, handle: &egui::TextureHandle| {
+            let [tw, th] = tile_size(id, level_size(id.level));
+            let screen = t.tile_screen_rect(id.level, id.tx, id.ty, tw, th, false);
+            let [u0, v0, u1, v1] = ViewTransform::tile_uv_rect(tw, th);
+            painter.image(
+                handle.id(),
+                to_points(screen),
+                Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)),
+                Color32::WHITE,
+            );
+        };
+
+        // Under tiles not yet here: the nearest coarser tile already
+        // uploaded. Then the tiles themselves, or their previous version.
+        let mut underneath = HashSet::new();
+        for id in &ids {
+            if self.gpu.best_for(generation, *id).is_some() {
+                continue;
+            }
+            for coarse in coarser(*id, levels) {
+                if underneath.contains(&coarse) {
+                    break;
+                }
+                if let Some(handle) = self.gpu.best_for(generation, coarse) {
+                    draw(coarse, handle);
+                    underneath.insert(coarse);
+                    break;
+                }
+            }
+        }
+        for id in &ids {
+            if let Some(handle) = self.gpu.best_for(generation, *id) {
+                draw(*id, handle);
+            }
+        }
+        self.placement.transform = Some(t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fit_for(viewport: [f32; 2]) -> ViewTransform {
+        ViewTransform::fit([2272, 1511], viewport)
+    }
+
+    #[test]
+    fn a_fitted_photo_follows_the_viewport() {
+        let mut p = Placement::default();
+        assert_eq!(
+            *p.current(true, fit_for([1000.0, 400.0])),
+            fit_for([1000.0, 400.0])
+        );
+        // The space changed (a banner went, the window was resized, the
+        // first frame was measured too small): still fitted, to the new
+        // space.
+        assert_eq!(
+            *p.current(false, fit_for([1500.0, 1000.0])),
+            fit_for([1500.0, 1000.0])
+        );
+    }
+
+    #[test]
+    fn a_view_the_user_chose_is_kept() {
+        let mut p = Placement::default();
+        p.current(true, fit_for([1000.0, 400.0]))
+            .zoom_about([10.0, 10.0], 2.0);
+        p.moved();
+        let chosen = *p.current(false, fit_for([1000.0, 400.0]));
+        assert_eq!(*p.current(false, fit_for([1500.0, 1000.0])), chosen);
+        // Fit, or another photo or a turn, fits again.
+        p.fit(fit_for([1500.0, 1000.0]));
+        assert_eq!(
+            *p.current(false, fit_for([900.0, 900.0])),
+            fit_for([900.0, 900.0])
+        );
+        p.moved();
+        assert_eq!(
+            *p.current(true, fit_for([800.0, 800.0])),
+            fit_for([800.0, 800.0])
+        );
+    }
+
+    fn id(level: u8, tx: u32, ty: u32) -> TileId {
+        TileId { level, tx, ty }
+    }
+
+    #[test]
+    fn zoom_is_limited_to_a_quarter_of_fit_and_sixteen_times() {
+        assert_eq!(zoom_limits(0.2), (0.05, 16.0));
+        // A photo so small that it fits at more than 16×.
+        assert_eq!(zoom_limits(20.0), (5.0, 20.0));
+        let limits = (0.05, 16.0);
+        assert_eq!(clamped_factor(1.0, 2.0, limits), 2.0);
+        assert_eq!(clamped_factor(10.0, 2.0, limits), 1.6);
+        assert!((clamped_factor(0.1, 0.25, limits) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scrolling_up_zooms_in_and_back_down_returns() {
+        let up = wheel_factor(50.0);
+        assert!(up > 1.1 && up < 1.2, "{up}");
+        assert!((up * wheel_factor(-50.0) - 1.0).abs() < 1e-6);
+        assert_eq!(wheel_factor(0.0), 1.0);
+    }
+
+    #[test]
+    fn level_rect_covers_the_image_rect() {
+        // Level 2 of a 4500 × 3000 image is 1125 × 750.
+        assert_eq!(
+            level_rect([0, 0, 4500, 3000], 2, [1125, 750]),
+            [0, 0, 1125, 750]
+        );
+        // A part pixel at either end is included.
+        assert_eq!(level_rect([5, 6, 11, 13], 2, [1125, 750]), [1, 1, 3, 4]);
+        // Never past the level's own size (levels round odd sizes up).
+        assert_eq!(
+            level_rect([0, 0, 4501, 3001], 1, [2251, 1501]),
+            [0, 0, 2251, 1501]
+        );
+        assert_eq!(level_rect([0, 0, 0, 0], 3, [10, 10]), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn tiles_near_the_middle_come_first() {
+        // At 100%, the image's origin at the screen's, a 1500 × 1100
+        // viewport: its middle, (750, 550), is in tile (1, 1).
+        let t = ViewTransform {
+            zoom: 1.0,
+            offset: [0.0, 0.0],
+        };
+        let mut ids = vec![
+            id(0, 0, 0),
+            id(0, 2, 0),
+            id(0, 1, 1),
+            id(0, 0, 1),
+            id(0, 2, 1),
+        ];
+        nearest_centre_first(&mut ids, &t, [1500.0, 1100.0]);
+        assert_eq!(ids[0], id(0, 1, 1));
+        assert_eq!(ids.len(), 5);
+    }
+
+    #[test]
+    fn coarser_tiles_cover_the_same_place() {
+        assert_eq!(
+            coarser(id(0, 5, 3), 4),
+            [id(1, 2, 1), id(2, 1, 0), id(3, 0, 0)]
+        );
+        assert!(coarser(id(3, 0, 0), 4).is_empty());
+    }
+
+    #[test]
+    fn edge_tiles_are_smaller() {
+        assert_eq!(tile_size(id(0, 0, 0), [1100, 700]), [TILE, TILE]);
+        assert_eq!(tile_size(id(0, 2, 1), [1100, 700]), [76, 188]);
+    }
+}

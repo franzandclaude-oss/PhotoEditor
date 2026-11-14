@@ -1,0 +1,1750 @@
+//! Every rule about what happens when. No window, no egui.
+//!
+//! The window turns input into [`Action`]s, calls [`Session::pump`] each
+//! frame and draws [`Session::view`]. It makes **no** decisions about
+//! saving, leaving, closing, reloading, rebuilding or memory: those are all
+//! here, where the worker, the save queue and the open photo meet, so that
+//! tests can drive the very code the app runs.
+//!
+//! The rules, briefly:
+//!
+//! - **Saving.** 500 ms after the last change, and at once when the photo
+//!   is left, the save queue is handed a complete snapshot. Only if the
+//!   edits are trusted to belong to the scan and the photo is not
+//!   read-only.
+//! - **Leaving.** Opening another photo and closing the window go through
+//!   one gate ([`may_leave`]). A photo that has passed it is *frozen* (view
+//!   only) until the next one lands, so nothing can be changed and then
+//!   dropped unsaved.
+//! - **Reload** drops nothing: unsaved changes are copied into a slot of
+//!   the session's own and laid over the reopened photo, where they wait
+//!   for the user's answer.
+//! - **Closing** waits for every healthy save, and asks about anything that
+//!   cannot be saved.
+
+use crate::autosave::Debounce;
+use crate::dirs::AppDirs;
+use crate::display_profile::MonitorId;
+use crate::export::folder_memory::FolderMemory;
+use crate::exports::{QueueAnswer, queue_answer};
+use crate::photo_state::{
+    Doubt, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution, ScanMatch,
+    Unsaved, may_leave,
+};
+use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
+use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
+use pe_color::IccProfile;
+use pe_engine::{
+    EditDoc, ExportSpec, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
+    ScanType, TileCache, resolve_effective_input_profile, resolve_export, resolve_input_profile,
+};
+use pe_io::{Channels, ExportMeta};
+use pe_sidecar::Sidecar;
+use std::collections::VecDeque;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long after the last change a save is submitted.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Something the user did.
+pub enum Action {
+    Open(PathBuf),
+    CancelLoad,
+    Edit(Box<dyn FnOnce(&mut EditDoc)>),
+    Undo,
+    Redo,
+    AddVersion(String),
+    RenameVersion(usize, String),
+    DeleteVersion(usize),
+    SwitchVersion(usize),
+    SetExportMeta(ExportMeta),
+    /// Use a colour profile from a file as the input profile.
+    ChooseProfileFile(PathBuf),
+    /// An answer to a banner: `KeepEdits`, `StartAgain`, `UseOrphan` or
+    /// `IgnoreOrphan`.
+    Resolve(Resolution),
+    DiscardUnsaved,
+    /// Open the same scan again from the file as it is now. Also *Try
+    /// again* where a photo's edits file could not be used.
+    Reload,
+    RetryFailedSaves,
+    RetryRebuild,
+    RequestClose,
+    /// *Close without saving*, after the dialog.
+    CloseAnyway,
+    /// The user thought better of closing.
+    CancelClose,
+    /// Export the open photo (Task 16).
+    Export(ExportRequest),
+    /// Stop the running export and drop those waiting.
+    CancelExports,
+    /// The last export's result has been seen.
+    DismissExportResult,
+}
+
+/// An export the user asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportRequest {
+    pub spec: ExportSpec,
+    /// The details as filled in, stored with the photo and its folder.
+    pub details: ExportMeta,
+    /// Whether to write the details into the file.
+    pub include_details: bool,
+    pub dest: PathBuf,
+}
+
+/// Where exporting stands, for the window.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ExportStatus {
+    /// An export is running, and how far along it is.
+    pub running: Option<f32>,
+    /// How many wait behind it.
+    pub queued: usize,
+    /// The last one's result, until dismissed: where it went, or why not.
+    pub last: Option<Result<PathBuf, String>>,
+}
+
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Action::Open(path) => return write!(f, "Open({path:?})"),
+            Action::CancelLoad => "CancelLoad",
+            Action::Edit(_) => "Edit",
+            Action::Undo => "Undo",
+            Action::Redo => "Redo",
+            Action::AddVersion(_) => "AddVersion",
+            Action::RenameVersion(..) => "RenameVersion",
+            Action::DeleteVersion(_) => "DeleteVersion",
+            Action::SwitchVersion(_) => "SwitchVersion",
+            Action::SetExportMeta(_) => "SetExportMeta",
+            Action::ChooseProfileFile(_) => "ChooseProfileFile",
+            Action::Resolve(resolution) => return write!(f, "Resolve({resolution:?})"),
+            Action::DiscardUnsaved => "DiscardUnsaved",
+            Action::Reload => "Reload",
+            Action::RetryFailedSaves => "RetryFailedSaves",
+            Action::RetryRebuild => "RetryRebuild",
+            Action::RequestClose => "RequestClose",
+            Action::CloseAnyway => "CloseAnyway",
+            Action::CancelClose => "CancelClose",
+            Action::Export(_) => "Export",
+            Action::CancelExports => "CancelExports",
+            Action::DismissExportResult => "DismissExportResult",
+        };
+        f.write_str(name)
+    }
+}
+
+/// Something the window must do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Repaint,
+    CloseWindow,
+    /// The colour profile of `monitor`'s screen has been read (Task 13c).
+    /// The window decides whether it is still wanted.
+    DisplayProfileRead {
+        monitor: MonitorId,
+        profile: IccProfile,
+    },
+}
+
+/// What a close request should do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseStep {
+    CloseNow,
+    Wait,
+    AskUnsaved,
+    AskExports,
+}
+
+/// Pure: what a close request should do next.
+///
+/// `leave` is the gate's answer for the open photo, after anything that
+/// could be submitted has been. *Close without saving* (`close_anyway`)
+/// gives up the open photo's unsaved changes, carried edits and snapshots
+/// held after failing; it never abandons a healthy save.
+pub fn close_step(
+    leave: Leave,
+    carried_edits_held: bool,
+    queue: &QueueStatus,
+    exports_active: bool,
+    close_anyway: bool,
+) -> CloseStep {
+    if !close_anyway {
+        match leave {
+            Leave::WaitForCheck => return CloseStep::Wait,
+            Leave::NeedsDecision => return CloseStep::AskUnsaved,
+            Leave::Yes | Leave::SubmitThenYes => {}
+        }
+        if carried_edits_held {
+            return CloseStep::AskUnsaved;
+        }
+    }
+    if exports_active {
+        return CloseStep::AskExports;
+    }
+    if queue.busy {
+        return CloseStep::Wait;
+    }
+    if !close_anyway && !queue.failed.is_empty() {
+        return CloseStep::AskUnsaved;
+    }
+    CloseStep::CloseNow
+}
+
+/// Why the last action was not carried out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Another photo is being opened: this one is view-only until it lands.
+    Frozen,
+    /// The open photo has unsaved changes that need an answer first.
+    NeedsDecision,
+    /// Unsaved changes are being held over a reload: *Try again* or
+    /// *Discard them* first.
+    CarriedHeld,
+    /// Nothing is open, or the action does not fit what is.
+    NotNow,
+    /// The edits would become too large to save. Nothing was changed.
+    TooLarge,
+}
+
+/// Something the user is told above the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Banner {
+    /// Whether the edits belong to this scan is in doubt.
+    Doubt(Doubt),
+    /// The edits file cannot be used; nothing will be saved.
+    ReadOnly(String),
+    RecoveredFromBackup,
+    OtherEditsIgnored,
+    SavedInFallback,
+    /// Some edits could not be saved; listed in the queue's status.
+    SaveFailed,
+    RebuildFailed(String),
+    LoadFailed(String),
+    /// Unsaved changes are being held over a reload that did not finish.
+    CarriedHeld(String),
+    ProfileRefused(String),
+    /// The stored input profile can't be used with this scan; the scan's
+    /// own (or an assumed one) is used meanwhile. The choice is unchanged.
+    StoredProfileUnusable,
+}
+
+impl Banner {
+    /// The sentence shown.
+    pub fn text(&self) -> String {
+        match self {
+            Banner::Doubt(Doubt::FingerprintDiffers | Doubt::HashDiffers) => {
+                "This scan may not be the one these edits were made for.".into()
+            }
+            Banner::Doubt(Doubt::NoBaseline) => {
+                "These edits have no record of which scan they belong to.".into()
+            }
+            Banner::Doubt(Doubt::CouldNotCheck) => {
+                "Couldn't check that these edits belong to this scan.".into()
+            }
+            Banner::Doubt(Doubt::EditsDamaged) => {
+                "The edits file is damaged and there is no backup.".into()
+            }
+            Banner::Doubt(Doubt::OrphanOffered) => {
+                "Edits were found for this photo under a different name.".into()
+            }
+            Banner::Doubt(Doubt::SourceChangedSinceOpen) => {
+                "This scan file has changed on disk since it was opened.".into()
+            }
+            Banner::Doubt(Doubt::CarriedOver) => "The scan file changed while this photo was \
+                 open. Your unsaved changes were made on the earlier version."
+                .into(),
+            Banner::ReadOnly(why) => {
+                format!("Couldn't use this photo's edits file ({why}). Nothing will be saved.")
+            }
+            Banner::RecoveredFromBackup => {
+                "The edits file was damaged. The last good copy was restored.".into()
+            }
+            Banner::OtherEditsIgnored => "Other edits for this photo exist in the app's own \
+                 folder. They aren't used, and will be set aside (kept, not deleted) when this \
+                 photo is next saved."
+                .into(),
+            Banner::SavedInFallback => "This folder can't be written to, so your edits are \
+                 being kept in the app's own folder instead."
+                .into(),
+            Banner::SaveFailed => "Some edits could not be saved.".into(),
+            Banner::RebuildFailed(why) => format!(
+                "Couldn't refresh the zoomed-out view ({why}). The picture below 100% may be \
+                 very slightly off; 100% and exports are exact."
+            ),
+            Banner::LoadFailed(why) => why.clone(),
+            Banner::CarriedHeld(why) => why.clone(),
+            Banner::ProfileRefused(why) => why.clone(),
+            Banner::StoredProfileUnusable => "The colour profile saved with these edits \
+                 can't be used with this scan, so the scan's own profile is used for now. \
+                 Choose a profile to replace it."
+                .into(),
+        }
+    }
+}
+
+/// The open photo, for drawing.
+#[derive(Debug)]
+pub struct PhotoView<'a> {
+    pub state: &'a PhotoState,
+    pub scan: &'a Scan,
+    pub renderer: &'a Arc<Renderer>,
+    pub outcome: &'a OpenOutcome,
+    /// View-only: another photo is being opened.
+    pub frozen: bool,
+    /// The reduced levels are being rebuilt.
+    pub rebuilding: bool,
+    /// Goes up whenever the renderer is replaced.
+    pub generation: u64,
+    /// Why the scan is shown the way it is, when its profile was assumed
+    /// or it is a raw negative. Shown as a badge in the top bar.
+    pub notice: Option<Notice>,
+    /// An autosave is waiting to go: the window must look again soon, or
+    /// it will not fire.
+    pub autosave_armed: bool,
+    /// What the app remembers about the scan's folder.
+    pub remembered: &'a FolderMemory,
+}
+
+/// Everything the window draws from.
+#[derive(Debug)]
+pub struct SessionView<'a> {
+    pub photo: Option<PhotoView<'a>>,
+    /// The scan being opened, and how far along it is.
+    pub loading: Option<(&'a Path, f32)>,
+    pub banners: Vec<Banner>,
+    /// A close has been asked for, and this is where it stands.
+    pub close: Option<CloseStep>,
+    pub refusal: Option<Refusal>,
+    pub queue: QueueStatus,
+    /// "Checking this scan…": a request is waiting for the check.
+    pub waiting_for_check: bool,
+    pub exports: ExportStatus,
+}
+
+/// Exports: the one running and those waiting behind it, all from the
+/// same opening (Task 16).
+#[derive(Default)]
+struct Exports {
+    running: Option<RunningExport>,
+    waiting: VecDeque<(PhotoId, Job)>,
+    last: Option<Result<PathBuf, String>>,
+    next_id: u64,
+}
+
+impl Exports {
+    fn active(&self) -> bool {
+        self.running.is_some() || !self.waiting.is_empty()
+    }
+}
+
+struct RunningExport {
+    id: u64,
+    photo: PhotoId,
+    progress: f32,
+}
+
+struct OpenPhoto {
+    scan: Scan,
+    renderer: Arc<Renderer>,
+    state: PhotoState,
+    outcome: OpenOutcome,
+    notice: Option<Notice>,
+    /// The choices `notice` was worked out for: the input profile and the
+    /// scan type are what decide it.
+    notice_for: (InputProfileChoice, ScanType),
+    /// What the app remembers about the scan's folder.
+    remembered: FolderMemory,
+    rebuild: RebuildState,
+    rebuild_error: Option<String>,
+    debounce: Debounce,
+    /// The revision the autosave's wait was last started for.
+    armed: u64,
+    frozen: bool,
+    /// The newest revision handed to the save queue.
+    submitted: u64,
+    /// A check of the scan has been asked for and not yet answered.
+    checking: bool,
+    saved_in_fallback: bool,
+    profile_error: Option<String>,
+    /// The profile file being read for the user's newest choice, if any.
+    profile_request: Option<ProfileRequest>,
+    /// *Close without saving*: its unsaved changes have been given up.
+    abandoned: bool,
+    generation: u64,
+}
+
+/// A profile file the user chose, being read. Its result is used only if
+/// it is still this one, the same version is current, and the version's
+/// profile has not been changed some other way in the meantime.
+struct ProfileRequest {
+    token: u64,
+    version: usize,
+    profile_before: InputProfileChoice,
+}
+
+struct Loading {
+    token: u64,
+    path: PathBuf,
+    /// Carrying edits over a reload.
+    reload: bool,
+    /// Opening the previous photo again after a load that failed.
+    reopening_previous: bool,
+    /// The photo that was open was let go to make room: its scan.
+    released: Option<PathBuf>,
+    fraction: f32,
+}
+
+/// Unsaved changes copied out of a photo that is being reloaded.
+struct Carried {
+    scan: PathBuf,
+    sidecar: Sidecar,
+    /// Why they are still here, when a reload has not taken them.
+    held_because: Option<String>,
+    /// The open photo still holds these same changes: they were copied
+    /// from it for the reload under way. False once they are held apart
+    /// from it (over a read-only photo, or after it was let go), when this
+    /// is the only copy (IH-1).
+    in_open_photo: bool,
+}
+
+fn channels_of(scan: &Scan) -> Channels {
+    match scan.level0.channels {
+        1 => Channels::Gray,
+        _ => Channels::Rgb,
+    }
+}
+
+/// The profile the open photo is drawn with under `doc`: the renderer's,
+/// which lets a stored choice this scan cannot use give way to `Auto`, as
+/// opening does (R5-M2).
+fn shown_profile(renderer: &Renderer, doc: &EditDoc) -> Result<IccProfile, String> {
+    renderer
+        .effective_input_profile(doc)
+        .map(|(profile, _)| profile)
+        .map_err(|err| err.to_string())
+}
+
+/// What decides the notice: the document's input profile and scan type.
+fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
+    let doc = state.doc();
+    (doc.input_profile.clone(), doc.film.scan_type)
+}
+
+impl OpenPhoto {
+    /// Works the notice out again when the choices that decide it have
+    /// changed (an edit, an undo, a version switch): a profile the user
+    /// chose is not "assumed", and a scan marked as a raw negative says so.
+    fn update_notice(&mut self) {
+        let key = notice_key(&self.state);
+        if key == self.notice_for {
+            return;
+        }
+        let resolved = resolve_effective_input_profile(
+            &self.scan.meta,
+            channels_of(&self.scan),
+            self.state.doc(),
+        );
+        // A profile that can't be used at all leaves the notice as it was;
+        // drawing reports that problem itself.
+        if let Ok((_, notice, _)) = resolved {
+            self.notice = notice;
+        }
+        self.notice_for = key;
+    }
+}
+
+/// Whether `doc`'s profile can be used with `scan` as it is: the check for a
+/// choice being made, which is refused, not replaced, if it cannot.
+fn profile_for(scan: &Scan, doc: &EditDoc) -> Result<IccProfile, String> {
+    resolve_input_profile(&scan.meta, channels_of(scan), doc)
+        .map(|(profile, _)| profile)
+        .map_err(|err| err.to_string())
+}
+
+/// "Couldn't open a.tif (why)." The reason's own full stop is dropped, so
+/// the sentence does not end ".).".
+fn couldnt_open(name: &str, why: &str) -> String {
+    format!("Couldn't open {name} ({}).", why.trim_end_matches('.'))
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// See the module's description.
+pub struct Session {
+    worker: Worker,
+    queue: SaveQueue,
+    cache: Arc<TileCache>,
+    mem: Arc<ScanMemory>,
+    dirs: AppDirs,
+    open: Option<OpenPhoto>,
+    loading: Option<Loading>,
+    carried: Option<Carried>,
+    /// An `Open` that is waiting for the scan check to finish.
+    pending_open: Option<PathBuf>,
+    /// A close has been asked for; `true` after *Close without saving*.
+    closing: Option<bool>,
+    close_step: Option<CloseStep>,
+    load_error: Option<String>,
+    refusal: Option<Refusal>,
+    next_token: u64,
+    next_generation: u64,
+    next_profile_request: u64,
+    /// How many profile reads have come back, used or not.
+    profile_results: u64,
+    /// Orders the folder-memory writes.
+    next_folder_write: u64,
+    exports: Exports,
+    /// Display profiles read by the worker, for the window.
+    display_reads: Vec<(MonitorId, IccProfile)>,
+    /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
+    /// the preview with profile `p`.
+    preview_override: Option<Option<IccProfile>>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("open", &self.open.as_ref().map(|p| &p.state.scan_path))
+            .field("loading", &self.loading.as_ref().map(|l| &l.path))
+            .field("queue", &self.queue)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    pub fn new(
+        worker: Worker,
+        queue: SaveQueue,
+        cache: Arc<TileCache>,
+        mem: Arc<ScanMemory>,
+        dirs: AppDirs,
+    ) -> Self {
+        Session {
+            worker,
+            queue,
+            cache,
+            mem,
+            dirs,
+            open: None,
+            loading: None,
+            carried: None,
+            pending_open: None,
+            closing: None,
+            close_step: None,
+            load_error: None,
+            refusal: None,
+            next_token: 1,
+            next_generation: 1,
+            next_profile_request: 1,
+            profile_results: 0,
+            next_folder_write: 0,
+            exports: Exports::default(),
+            display_reads: Vec::new(),
+            preview_override: None,
+        }
+    }
+
+    /// Tests: how many profile reads have come back, whether or not their
+    /// result was used. A checkpoint for showing that a late one was
+    /// ignored.
+    #[doc(hidden)]
+    pub fn profile_results(&self) -> u64 {
+        self.profile_results
+    }
+
+    /// Something the user did.
+    pub fn act(&mut self, action: Action, now: Instant) -> Vec<Effect> {
+        self.refusal = None;
+        // Going back or forward through the history, or throwing changes
+        // away, overtakes a profile choice still being read.
+        if matches!(action, Action::Undo | Action::Redo | Action::DiscardUnsaved)
+            && let Some(photo) = &mut self.open
+            && !photo.frozen
+        {
+            photo.profile_request = None;
+        }
+        // A profile choice still being read is for the version that was
+        // current, and is the newest profile decision. Any accepted action
+        // that changes either overtakes it: a version added, deleted or
+        // switched, or the profile changed some other way (even if it is
+        // later changed back). An unrelated edit does not.
+        let versions_before = self.version_context();
+        let doc_before = self
+            .open
+            .as_ref()
+            .map(|photo| Arc::clone(photo.state.doc()));
+        let effects = self.act_inner(action, now);
+        if let Some(photo) = &mut self.open {
+            let profile_changed = doc_before
+                .is_some_and(|before| before.input_profile != photo.state.doc().input_profile);
+            let versions_after = Some((
+                photo.state.current_version(),
+                photo.state.version_names().len(),
+            ));
+            if profile_changed || versions_after != versions_before {
+                photo.profile_request = None;
+            }
+        }
+        effects
+    }
+
+    /// The current version and the number of versions of the open photo.
+    fn version_context(&self) -> Option<(usize, usize)> {
+        self.open.as_ref().map(|photo| {
+            (
+                photo.state.current_version(),
+                photo.state.version_names().len(),
+            )
+        })
+    }
+
+    fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
+        match action {
+            Action::Open(path) => self.open_photo(path),
+            Action::CancelLoad => self.cancel_load(now),
+            Action::Edit(edit) => {
+                let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
+                self.change(now, |state| state.edit(edit));
+                self.remember_film(before);
+            }
+            Action::Undo | Action::Redo => {
+                let undo = matches!(action, Action::Undo);
+                let mut refused = false;
+                self.change(now, |state| {
+                    let step = match undo {
+                        true => state.undo(),
+                        false => state.redo(),
+                    };
+                    refused = step.is_err();
+                });
+                if refused {
+                    self.refusal = Some(Refusal::TooLarge);
+                }
+            }
+            Action::AddVersion(name) => {
+                let fits = self.open.as_ref().is_none_or(|photo| {
+                    photo.state.would_fit(|sidecar| {
+                        sidecar.add_version(&name);
+                    })
+                });
+                match fits {
+                    true => self.change(now, |state| state.add_version(&name)),
+                    false => self.refusal = Some(Refusal::TooLarge),
+                }
+            }
+            Action::RenameVersion(i, name) => {
+                self.change(now, |state| state.rename_version(i, &name));
+            }
+            Action::DeleteVersion(i) => self.change(now, |state| state.delete_version(i)),
+            Action::SwitchVersion(i) => {
+                self.change(now, |state| state.switch_version(i));
+                // Leaving a version is a moment to save.
+                self.submit_now();
+            }
+            Action::SetExportMeta(meta) => self.change(now, |state| state.set_export_meta(meta)),
+            Action::ChooseProfileFile(path) => match &mut self.open {
+                Some(photo) if !photo.frozen => {
+                    photo.profile_error = None;
+                    let token = self.next_profile_request;
+                    self.next_profile_request += 1;
+                    // Replaces any earlier choice still being read.
+                    photo.profile_request = Some(ProfileRequest {
+                        token,
+                        version: photo.state.current_version(),
+                        profile_before: photo.state.doc().input_profile.clone(),
+                    });
+                    self.worker.submit(Job::ReadProfile {
+                        photo: photo.state.photo,
+                        request: token,
+                        path,
+                    });
+                }
+                Some(_) => self.refusal = Some(Refusal::Frozen),
+                None => self.refusal = Some(Refusal::NotNow),
+            },
+            Action::Resolve(resolution) => {
+                let from_the_user = matches!(
+                    resolution,
+                    Resolution::KeepEdits
+                        | Resolution::StartAgain
+                        | Resolution::UseOrphan
+                        | Resolution::IgnoreOrphan
+                );
+                match from_the_user {
+                    true => self.change(now, |state| state.resolve(resolution)),
+                    false => self.refusal = Some(Refusal::NotNow),
+                }
+            }
+            Action::DiscardUnsaved => self.discard(now),
+            Action::Reload => self.reload(),
+            Action::RetryFailedSaves => self.queue.retry_failed(),
+            Action::RetryRebuild => {
+                if let Some(photo) = &mut self.open {
+                    photo.rebuild.retry();
+                    photo.rebuild_error = None;
+                    self.after_change(now);
+                }
+            }
+            Action::RequestClose => {
+                self.closing.get_or_insert(false);
+            }
+            Action::CloseAnyway => {
+                if self.closing.is_some() {
+                    self.closing = Some(true);
+                    // Exactly three things are given up: the open photo's
+                    // unsaved changes, carried edits, and snapshots held
+                    // after failing. Healthy saves are still written. The
+                    // last two go only when the window really closes, so
+                    // thinking better of it gives nothing up (IH-6).
+                    if let Some(photo) = &mut self.open {
+                        photo.abandoned = true;
+                    }
+                }
+            }
+            Action::Export(request) => self.export(request, now),
+            Action::CancelExports => {
+                self.exports.waiting.clear();
+                self.worker.cancel_export();
+            }
+            Action::DismissExportResult => self.exports.last = None,
+            Action::CancelClose => {
+                self.closing = None;
+                self.close_step = None;
+                if let Some(photo) = &mut self.open {
+                    photo.abandoned = false;
+                }
+            }
+        }
+        vec![Effect::Repaint]
+    }
+
+    /// Call every frame: takes in what the worker and the save queue have
+    /// finished, fires the autosave, and advances a pending close.
+    pub fn pump(&mut self, now: Instant) -> Vec<Effect> {
+        let mut changed = false;
+        for done in self.worker.poll() {
+            changed = true;
+            self.worker_done(done, now);
+        }
+        for ack in self.queue.poll() {
+            changed = true;
+            self.save_done(&ack, now);
+        }
+        if let Some(photo) = &mut self.open
+            && !photo.frozen
+            && photo.debounce.due(now)
+        {
+            changed = true;
+            self.submit_now();
+        }
+        if let Some(path) = self.pending_open.clone()
+            && self.leave() != Leave::WaitForCheck
+        {
+            changed = true;
+            self.open_photo(path);
+        }
+        let mut effects: Vec<Effect> = self
+            .display_reads
+            .drain(..)
+            .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
+            .collect();
+        if self.advance_close() {
+            effects.push(Effect::CloseWindow);
+        }
+        if changed {
+            effects.push(Effect::Repaint);
+        }
+        effects
+    }
+
+    /// Everything the window draws from.
+    pub fn view(&self) -> SessionView<'_> {
+        let queue = self.queue.status();
+        let mut banners = Vec::new();
+        if let Some(why) = &self.load_error {
+            banners.push(Banner::LoadFailed(why.clone()));
+        }
+        if let Some(Carried {
+            held_because: Some(why),
+            ..
+        }) = &self.carried
+        {
+            banners.push(Banner::CarriedHeld(why.clone()));
+        }
+        if let Some(photo) = &self.open {
+            match &photo.outcome {
+                OpenOutcome::NewerApp => banners.push(Banner::ReadOnly(
+                    pe_sidecar::SidecarError::TooNew.to_string(),
+                )),
+                OpenOutcome::Unreadable(why) => banners.push(Banner::ReadOnly(why.clone())),
+                OpenOutcome::RecoveredFromBackup => banners.push(Banner::RecoveredFromBackup),
+                _ => {}
+            }
+            if let ScanMatch::Unconfirmed(doubt) = photo.state.scan_match {
+                banners.push(Banner::Doubt(doubt));
+            }
+            if photo.state.other_edits_ignored {
+                banners.push(Banner::OtherEditsIgnored);
+            }
+            let fell_back = photo
+                .renderer
+                .effective_input_profile(photo.state.doc())
+                .is_ok_and(|(_, fell_back)| fell_back);
+            if fell_back {
+                banners.push(Banner::StoredProfileUnusable);
+            }
+            if photo.saved_in_fallback {
+                banners.push(Banner::SavedInFallback);
+            }
+            if let Some(why) = &photo.rebuild_error {
+                banners.push(Banner::RebuildFailed(why.clone()));
+            }
+            if let Some(why) = &photo.profile_error {
+                banners.push(Banner::ProfileRefused(why.clone()));
+            }
+        }
+        if !queue.failed.is_empty() {
+            banners.push(Banner::SaveFailed);
+        }
+        SessionView {
+            photo: self.open.as_ref().map(|photo| PhotoView {
+                state: &photo.state,
+                scan: &photo.scan,
+                renderer: &photo.renderer,
+                outcome: &photo.outcome,
+                frozen: photo.frozen,
+                rebuilding: photo.rebuild.requested.is_some(),
+                generation: photo.generation,
+                notice: photo.notice,
+                autosave_armed: photo.debounce.pending(),
+                remembered: &photo.remembered,
+            }),
+            loading: self
+                .loading
+                .as_ref()
+                .map(|loading| (loading.path.as_path(), loading.fraction)),
+            banners,
+            close: self.close_step,
+            refusal: self.refusal.clone(),
+            queue,
+            waiting_for_check: self.pending_open.is_some()
+                || self.close_step == Some(CloseStep::Wait) && self.leave() == Leave::WaitForCheck,
+            exports: ExportStatus {
+                running: self.exports.running.as_ref().map(|r| r.progress),
+                queued: self.exports.waiting.len(),
+                last: self.exports.last.clone(),
+            },
+        }
+    }
+
+    /// Queues an export of the open photo, or says why not (Task 16).
+    fn export(&mut self, request: ExportRequest, now: Instant) {
+        if let Err(why) = self.may_export() {
+            self.exports.last = Some(Err(why));
+            return;
+        }
+        let Some(photo) = self.open.as_mut() else {
+            return;
+        };
+        if photo.frozen {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
+        let id = photo.state.photo;
+        let running = self.exports.running.as_ref().map(|r| r.photo);
+        match queue_answer(running, self.exports.waiting.len(), id) {
+            QueueAnswer::Refuse(why) => {
+                self.exports.last = Some(Err(why.text().into()));
+                return;
+            }
+            QueueAnswer::Start | QueueAnswer::Queue => {}
+        }
+        // Checked now as well as when it runs (R2-M3).
+        let doc = Arc::clone(photo.state.doc());
+        let level = &photo.scan.level0;
+        let (w, h) = doc.geometry.output_size(level.width, level.height);
+        if let Err(err) = resolve_export(&request.spec, w, h, level.channels) {
+            self.exports.last = Some(Err(err.to_string()));
+            return;
+        }
+        // The details are kept with the photo and its folder, with the
+        // folder exported to.
+        photo.state.set_export_meta(request.details.clone());
+        photo.remembered.meta = request.details.clone();
+        photo.remembered.last_export_folder = request.dest.parent().map(Path::to_path_buf);
+        if let Some(folder) = photo.state.scan_path.parent() {
+            self.next_folder_write += 1;
+            self.worker.submit(Job::RememberFolder {
+                folder: folder.to_path_buf(),
+                memory: photo.remembered.clone(),
+                seq: self.next_folder_write,
+            });
+        }
+        // Level 0 only, shared, never copied (R2-B4).
+        let scan = photo.scan.level0_only();
+        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&self.cache)));
+        self.exports.next_id += 1;
+        let job = Job::Export {
+            id: self.exports.next_id,
+            renderer,
+            scan,
+            doc,
+            spec: request.spec,
+            meta: request.include_details.then_some(request.details),
+            dest: request.dest,
+        };
+        self.exports.waiting.push_back((id, job));
+        if self.exports.running.is_none() {
+            self.start_next_export();
+        }
+        self.after_change(now);
+    }
+
+    fn start_next_export(&mut self) {
+        let Some((photo, job)) = self.exports.waiting.pop_front() else {
+            return;
+        };
+        let Job::Export { id, .. } = &job else {
+            return;
+        };
+        self.exports.running = Some(RunningExport {
+            id: *id,
+            photo,
+            progress: 0.0,
+        });
+        self.worker.submit(job);
+    }
+
+    /// Whether the open photo may be exported, and if not, why.
+    pub fn may_export(&self) -> Result<(), String> {
+        match &self.open {
+            None => Err("No photo is open.".into()),
+            Some(photo) if photo.state.read_only => {
+                Err("This photo's edits file can't be used, so it can't be exported.".into())
+            }
+            Some(photo) => match photo.state.scan_match {
+                ScanMatch::Trusted => Ok(()),
+                ScanMatch::Checking => Err("Checking this scan…".into()),
+                ScanMatch::Unconfirmed(doubt) => Err(Banner::Doubt(doubt).text()),
+            },
+        }
+    }
+
+    /// The app's own folders.
+    pub fn dirs(&self) -> &AppDirs {
+        &self.dirs
+    }
+
+    /// The ledger every whole-image buffer is counted by.
+    pub fn memory(&self) -> &Arc<ScanMemory> {
+        &self.mem
+    }
+
+    /// The worker, for the viewer's tile requests.
+    pub fn worker(&self) -> &Worker {
+        &self.worker
+    }
+
+    /// Whether unsaved changes are being held over a reload.
+    pub fn carried_held(&self) -> bool {
+        self.carried.is_some()
+    }
+
+    /// Tests: `Some(None)` saves without a preview; `Some(Some(profile))`
+    /// makes the preview with that profile.
+    #[doc(hidden)]
+    pub fn override_preview(&mut self, with: Option<Option<IccProfile>>) {
+        self.preview_override = with;
+    }
+
+    // ------------------------------------------------------------ changes
+
+    /// A change to the open photo's edits, unless it is frozen.
+    /// After an edit: when the film or "souped" has changed, the scan's
+    /// folder remembers it, as the starting point for its other scans.
+    /// Written by the worker, so nothing is written on the UI thread.
+    fn remember_film(&mut self, before: Option<FilmSetup>) {
+        let (Some(photo), Some(before)) = (&mut self.open, before) else {
+            return;
+        };
+        let film = &photo.state.doc().film;
+        let changed = before.film != film.film || before.souped != film.souped;
+        let folder = photo.state.scan_path.parent();
+        let (Some(folder), true) = (folder, changed) else {
+            return;
+        };
+        photo.remembered.film = Some(film.clone());
+        self.next_folder_write += 1;
+        self.worker.submit(Job::RememberFolder {
+            folder: folder.to_path_buf(),
+            memory: photo.remembered.clone(),
+            seq: self.next_folder_write,
+        });
+    }
+
+    fn change(&mut self, now: Instant, change: impl FnOnce(&mut PhotoState)) {
+        match &mut self.open {
+            Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
+            Some(photo) => {
+                change(&mut photo.state);
+                self.after_change(now);
+            }
+            None => self.refusal = Some(Refusal::NotNow),
+        }
+    }
+
+    /// After every change of the open photo's state: arm the autosave,
+    /// see whether the reduced levels still fit the document, and start a
+    /// check if the change calls for one.
+    fn after_change(&mut self, now: Instant) {
+        let Some(photo) = &mut self.open else {
+            return;
+        };
+        photo.update_notice();
+        // The wait starts again only for a new edit. Anything else (a job
+        // finishing, a check answered) only arms it if it is not already
+        // waiting, so it cannot keep pushing a due save back.
+        let revision = photo.state.revision;
+        if photo.state.dirty()
+            && revision != photo.submitted
+            && (revision != photo.armed || !photo.debounce.pending())
+        {
+            photo.debounce.touch(now);
+            photo.armed = revision;
+        }
+        if photo.state.needs_check() && !photo.checking {
+            photo.checking = true;
+            self.worker.submit(Job::VerifyScan {
+                photo: photo.state.photo,
+                path: photo.state.scan_path.clone(),
+                expected: photo.state.source,
+            });
+        }
+        match photo.rebuild.action(&photo.state.rebuild_key()) {
+            RebuildAction::Nothing => {}
+            RebuildAction::CancelRequested => self.worker.cancel_rebuild(),
+            RebuildAction::Start(key) => {
+                let Some((id, _)) = photo.rebuild.requested.clone() else {
+                    return;
+                };
+                match shown_profile(&photo.renderer, photo.state.doc()) {
+                    Ok(profile) => self.worker.submit(Job::Rebuild {
+                        photo: photo.state.photo,
+                        id,
+                        scan: photo.scan.clone(),
+                        profile,
+                        key,
+                    }),
+                    Err(why) => {
+                        photo.rebuild.finished(id, false);
+                        photo.rebuild_error = Some(why);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hands the open photo's edits to the save queue, if they may be
+    /// saved and the queue does not already have them.
+    fn submit_now(&mut self) {
+        let Some(photo) = &mut self.open else {
+            return;
+        };
+        let state = &photo.state;
+        if !state.may_persist() || !state.dirty() || state.revision == photo.submitted {
+            return;
+        }
+        let input = match &self.preview_override {
+            Some(with) => with.clone(),
+            None => shown_profile(&photo.renderer, state.doc()).ok(),
+        };
+        let preview = input.map(|input| PreviewSource {
+            level: photo.scan.smallest_level(),
+            input,
+        });
+        let request = state.snapshot(preview, &self.dirs.data);
+        photo.state.handed_out(&request);
+        photo.submitted = photo.state.revision;
+        self.queue.submit(request);
+        photo.debounce.clear();
+    }
+
+    fn discard(&mut self, now: Instant) {
+        // A reload carrying a copy of the held changes is loading: letting
+        // them go here would not stop that copy landing (IH-7). Refused, as
+        // any action on a photo being reloaded is.
+        let carried_reload =
+            self.carried.is_some() && self.loading.as_ref().is_some_and(|loading| loading.reload);
+        if carried_reload {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
+        // "Discard them", where carried changes are being held and are not
+        // part of the photo on screen.
+        let held_apart =
+            self.carried.is_some() && self.open.as_ref().is_none_or(|photo| photo.state.read_only);
+        if held_apart {
+            self.carried = None;
+            return;
+        }
+        match &mut self.open {
+            Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
+            Some(photo) => {
+                // Back to what the queue holds from this opening, or the
+                // disk: nothing to submit afterwards (decision 24).
+                photo.state.discard_unsaved();
+                photo.debounce.clear();
+                self.after_change(now);
+            }
+            None => self.refusal = Some(Refusal::NotNow),
+        }
+    }
+
+    // ------------------------------------------------- opening and leaving
+
+    /// The gate's answer for the open photo. Edits the save queue already
+    /// has are not "unsaved" here: the queue owns them.
+    fn leave(&self) -> Leave {
+        match &self.open {
+            Some(photo) if !photo.abandoned => {
+                let unsent = photo.state.dirty() && photo.state.revision != photo.submitted;
+                may_leave(unsent, photo.state.scan_match, photo.state.read_only)
+            }
+            _ => Leave::Yes,
+        }
+    }
+
+    fn open_photo(&mut self, path: PathBuf) {
+        self.pending_open = None;
+        if self.carried.is_some() {
+            // Carried changes are never dropped as a side effect.
+            self.refusal = Some(Refusal::CarriedHeld);
+            return;
+        }
+        // A photo that is frozen has already passed the gate.
+        let frozen = self.open.as_ref().is_some_and(|photo| photo.frozen);
+        if !frozen {
+            match self.leave() {
+                Leave::Yes => {}
+                Leave::SubmitThenYes => self.submit_now(),
+                Leave::WaitForCheck => {
+                    self.pending_open = Some(path);
+                    return;
+                }
+                Leave::NeedsDecision => {
+                    self.refusal = Some(Refusal::NeedsDecision);
+                    return;
+                }
+            }
+        }
+        let released = self.loading.take().and_then(|loading| loading.released);
+        self.start_load(path, false, false, released);
+    }
+
+    fn start_load(
+        &mut self,
+        path: PathBuf,
+        reload: bool,
+        reopening_previous: bool,
+        released: Option<PathBuf>,
+    ) {
+        let token = self.next_token;
+        self.next_token += 1;
+        if let Some(photo) = &mut self.open {
+            photo.frozen = true;
+            photo.debounce.clear();
+        }
+        self.load_error = None;
+        // Edits that exist only in memory: those carried over a reload, or
+        // else the save queue's newest unwritten snapshot, so that a
+        // reopened photo never shows stale disk state.
+        let unsaved = match (&self.carried, reload) {
+            (Some(carried), true) => Some(Unsaved {
+                sidecar: carried.sidecar.clone(),
+                carried: true,
+                over: self
+                    .queue
+                    .latest_unsaved(&path)
+                    .map(|queued| Box::new(queued.sidecar)),
+            }),
+            _ => self.queue.latest_unsaved(&path),
+        };
+        self.worker.submit(Job::Load {
+            token,
+            path: path.clone(),
+            unsaved,
+        });
+        self.loading = Some(Loading {
+            token,
+            path,
+            reload,
+            reopening_previous,
+            released,
+            fraction: 0.0,
+        });
+    }
+
+    fn reload(&mut self) {
+        let path = match (&self.open, &self.carried) {
+            (Some(photo), _) if photo.frozen => {
+                self.refusal = Some(Refusal::Frozen);
+                return;
+            }
+            (Some(photo), _) => photo.state.scan_path.clone(),
+            (None, Some(carried)) => carried.scan.clone(),
+            (None, None) => {
+                self.refusal = Some(Refusal::NotNow);
+                return;
+            }
+        };
+        // Reload drops nothing, so it does not go through the gate: unsaved
+        // changes are copied here first. Changes made to a read-only photo
+        // are not kept, as its banner has said from the start.
+        if let Some(photo) = &self.open
+            && self.carried.is_none()
+            && photo.state.dirty()
+            && !photo.state.read_only
+        {
+            self.carried = Some(Carried {
+                scan: path.clone(),
+                sidecar: photo.state.current_sidecar(),
+                held_because: None,
+                in_open_photo: true,
+            });
+        }
+        if let Some(carried) = &mut self.carried {
+            carried.held_because = None;
+        }
+        let reload = self.carried.is_some();
+        self.start_load(path, reload, false, None);
+    }
+
+    fn cancel_load(&mut self, now: Instant) {
+        let Some(loading) = self.loading.take() else {
+            return;
+        };
+        self.worker.cancel_load();
+        self.pending_open = None;
+        self.load_did_not_land(loading, None, now);
+    }
+
+    /// The open photo, if it is still there, is editable again.
+    fn unfreeze(&mut self, now: Instant) {
+        if let Some(photo) = &mut self.open {
+            photo.frozen = false;
+        }
+        self.reclaim_held(true, now);
+        self.after_change(now);
+    }
+
+    /// A snapshot for the open photo's scan is being held after failing:
+    /// the photo has the same edits, so it takes them back, and the queue
+    /// forgets the snapshot. A held snapshot can therefore never sit beside
+    /// an open photo of the same scan with nothing to click.
+    fn reclaim_held(&mut self, source_may_have_changed: bool, now: Instant) {
+        let Some(photo) = &mut self.open else {
+            return;
+        };
+        if photo.frozen {
+            // About to be dropped: it can no longer be answered for.
+            return;
+        }
+        let Some(failure) = self.queue.held_failure(&photo.state.scan_path) else {
+            return;
+        };
+        self.queue.take_failed(&photo.state.scan_path);
+        if photo.state.dirty() {
+            // Its own snapshot came back: nothing is in the queue any more.
+            photo.submitted = photo.state.saved_revision;
+            photo.state.own_snapshot_returned();
+        } else {
+            // It was opened from that snapshot and believed the queue
+            // would write it.
+            photo.state.take_back();
+        }
+        if failure == SaveFailure::SourceChanged && source_may_have_changed {
+            photo.state.resolve(Resolution::SourceChanged);
+        }
+        if photo.state.dirty() {
+            photo.debounce.touch(now);
+            photo.armed = photo.state.revision;
+        }
+    }
+
+    // --------------------------------------------------------- the worker
+
+    fn worker_done(&mut self, done: Done, now: Instant) {
+        match done {
+            Done::ExportProgress { id, fraction } => {
+                if let Some(running) = self.exports.running.as_mut().filter(|r| r.id == id) {
+                    running.progress = fraction;
+                }
+            }
+            Done::Exported { id, result } => {
+                if self.exports.running.as_ref().is_some_and(|r| r.id == id) {
+                    self.exports.running = None;
+                    self.exports.last = Some(result);
+                    self.start_next_export();
+                }
+            }
+            Done::DisplayProfile { monitor, profile } => {
+                self.display_reads.push((monitor, profile));
+            }
+            Done::LoadProgress { token, fraction } => {
+                if let Some(loading) = &mut self.loading
+                    && loading.token == token
+                {
+                    loading.fraction = fraction;
+                }
+            }
+            Done::NeedsMemory { token, .. } => {
+                // The load is waiting on the ledger itself. The photo on
+                // screen has passed the gate and has not changed since, so
+                // it can go at once.
+                if let Some(loading) = &mut self.loading
+                    && loading.token == token
+                    && let Some(photo) = self.open.take()
+                {
+                    loading.released = Some(photo.state.scan_path.clone());
+                    if let Some(carried) = &mut self.carried {
+                        carried.in_open_photo = false;
+                    }
+                    self.worker.cancel_verify();
+                    self.worker.cancel_rebuild();
+                    drop(photo);
+                }
+            }
+            Done::Loaded { token, result } => {
+                let Some(loading) = self.loading.take_if(|loading| loading.token == token) else {
+                    return;
+                };
+                match result {
+                    Ok(photo) => self.install(*photo, &loading, now),
+                    Err(why) => self.load_did_not_land(loading, Some(why), now),
+                }
+            }
+            Done::ScanVerified { photo, result } => {
+                let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+                    return;
+                };
+                open.checking = false;
+                if !open.state.needs_check() {
+                    return;
+                }
+                // Every possible result leaves `Checking`.
+                let resolution = match result {
+                    Ok(hash) if open.state.stored_hash() == Some(hash.as_str()) => {
+                        Resolution::CheckEqual {
+                            stamp: open.state.source,
+                        }
+                    }
+                    Ok(hash) => Resolution::CheckDiffers { full_hash: hash },
+                    Err(VerifyFailure::SourceChanged) => Resolution::SourceChanged,
+                    Err(VerifyFailure::Other(_)) => Resolution::CheckFailed,
+                };
+                open.state.resolve(resolution);
+                self.after_change(now);
+            }
+            Done::Rebuilt {
+                photo, id, result, ..
+            } => {
+                let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+                    return;
+                };
+                // Any result but the one being waited for is dropped with
+                // no effect at all. A current one never touches the
+                // document, the histories or the revisions.
+                if !open.rebuild.finished(id, result.is_ok()) {
+                    return;
+                }
+                match result {
+                    Ok(rebuilt) => {
+                        open.scan = rebuilt.scan;
+                        open.renderer = rebuilt.renderer;
+                        open.generation = self.next_generation;
+                        self.next_generation += 1;
+                        open.rebuild_error = None;
+                    }
+                    Err(why) => open.rebuild_error = Some(why),
+                }
+                self.after_change(now);
+            }
+            Done::ProfileRead {
+                photo,
+                request,
+                result,
+                ..
+            } => {
+                self.profile_results += 1;
+                let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+                    return;
+                };
+                if open.frozen {
+                    return;
+                }
+                // Only the newest choice counts, and only while nothing has
+                // overtaken it: another choice, undo, a version switch.
+                let still_wanted = open.profile_request.as_ref().is_some_and(|wanted| {
+                    wanted.token == request
+                        && wanted.version == open.state.current_version()
+                        && wanted.profile_before == open.state.doc().input_profile
+                });
+                if !still_wanted {
+                    return;
+                }
+                open.profile_request = None;
+                // An unusable choice is refused before it becomes an edit.
+                let usable = result.and_then(|choice| {
+                    let with_it = EditDoc {
+                        input_profile: choice.clone(),
+                        ..(**open.state.doc()).clone()
+                    };
+                    profile_for(&open.scan, &with_it).map(|_| choice)
+                });
+                // As is one that would make the edits too large to save.
+                let usable = usable.and_then(|choice| {
+                    let fits = open.state.would_fit(|sidecar| {
+                        let current = sidecar.current.min(sidecar.versions.len() - 1);
+                        sidecar.versions[current].doc.input_profile = choice.clone();
+                    });
+                    match fits {
+                        true => Ok(choice),
+                        false => Err("This profile is too large to keep with this photo's \
+                             edits, so it was not used."
+                            .to_string()),
+                    }
+                });
+                match usable {
+                    Ok(choice) => {
+                        open.state.edit(|doc| doc.input_profile = choice);
+                        self.after_change(now);
+                    }
+                    Err(why) => open.profile_error = Some(why),
+                }
+            }
+        }
+    }
+
+    /// A finished load becomes the open photo.
+    fn install(&mut self, loaded: LoadedPhoto, loading: &Loading, now: Instant) {
+        // The old photo goes, and with it any work that was for it.
+        if self.open.take().is_some() {
+            self.worker.cancel_verify();
+            self.worker.cancel_rebuild();
+        }
+        // From here on, late work for the old photo cannot refill the
+        // cache.
+        self.cache.set_scan(loaded.scan.id);
+
+        if let Some(carried) = &mut self.carried {
+            if loaded.outcome == OpenOutcome::Carried {
+                // They live in the new photo now.
+                self.carried = None;
+            } else {
+                // The photo is read-only at the moment: they stay here.
+                carried.in_open_photo = false;
+                let reason = match &loaded.outcome {
+                    OpenOutcome::NewerApp => pe_sidecar::SidecarError::TooNew.to_string(),
+                    OpenOutcome::Unreadable(why) => why.clone(),
+                    _ => "it could not be read".into(),
+                };
+                carried.held_because = Some(format!(
+                    "Your unsaved changes are being held, but this photo's edits file can't \
+                     be used right now ({reason})."
+                ));
+            }
+        }
+
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let LoadedPhoto {
+            scan,
+            renderer,
+            state,
+            outcome,
+            notice,
+            remembered,
+            ..
+        } = loaded;
+        let notice_for = notice_key(&state);
+        self.open = Some(OpenPhoto {
+            rebuild: RebuildState::new(state.rebuild_key()),
+            rebuild_error: None,
+            debounce: Debounce::new(AUTOSAVE_DELAY),
+            armed: state.saved_revision,
+            frozen: false,
+            submitted: state.saved_revision,
+            checking: false,
+            saved_in_fallback: false,
+            profile_error: None,
+            profile_request: None,
+            abandoned: false,
+            generation,
+            scan,
+            renderer,
+            state,
+            outcome,
+            notice_for,
+            notice,
+            remembered,
+        });
+        let _ = loading;
+        // A snapshot held for this scan after a failure is taken over by
+        // the photo that has just been opened from it. The file has just
+        // been read afresh, so a "scan changed" failure is not a doubt
+        // about this opening.
+        self.reclaim_held(false, now);
+        self.after_change(now);
+    }
+
+    /// A load failed or was cancelled.
+    fn load_did_not_land(&mut self, loading: Loading, why: Option<String>, now: Instant) {
+        let name = name_of(&loading.path);
+        if self.open.is_some() {
+            // The photo that was open is still there, still holding
+            // whatever it had: it is simply editable again. Changes held
+            // apart from it (it is read-only) stay held: they are the only
+            // copy.
+            match &mut self.carried {
+                Some(carried) if loading.reload && carried.in_open_photo => self.carried = None,
+                Some(carried) => {
+                    carried.held_because = Some(match &why {
+                        Some(why) => format!(
+                            "Couldn't reopen {name} ({why}). Your unsaved changes are being held."
+                        ),
+                        None => "Your unsaved changes are being held, but this photo's edits \
+                                 file can't be used right now."
+                            .into(),
+                    });
+                }
+                None => {}
+            }
+            if let Some(why) = why {
+                self.load_error = Some(couldnt_open(&name, &why));
+            }
+            self.unfreeze(now);
+            return;
+        }
+        if loading.reload {
+            // The old photo had to be let go for memory. Its unsaved
+            // changes are still in the slot, and stay there.
+            let why = why.unwrap_or_else(|| "it was cancelled".into());
+            if let Some(carried) = &mut self.carried {
+                carried.held_because = Some(format!(
+                    "Couldn't reopen {name} ({why}). Your unsaved changes are being held."
+                ));
+            }
+            return;
+        }
+        match loading.released {
+            // The photo that was let go had passed the gate, so everything
+            // of its own is in the save queue or on disk: open it again.
+            Some(previous) if !loading.reopening_previous => {
+                self.start_load(previous, false, true, None);
+                if let Some(why) = why {
+                    self.load_error = Some(couldnt_open(&name, &why));
+                }
+            }
+            _ => {
+                if let Some(why) = why {
+                    self.load_error = Some(couldnt_open(&name, &why));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------ the save queue
+
+    fn save_done(&mut self, ack: &SaveAck, now: Instant) {
+        let Some(photo) = self
+            .open
+            .as_mut()
+            .filter(|photo| photo.state.scan_path == ack.scan)
+        else {
+            // Not open: a failure stays held and is listed.
+            return;
+        };
+        match &ack.result {
+            Ok(saved) => {
+                // Scoped to one opening: ignored if it is for another.
+                photo.state.acknowledge(ack);
+                if ack.photo == photo.state.photo {
+                    photo.saved_in_fallback = saved.in_fallback;
+                }
+            }
+            // A frozen photo counts as not open: the snapshot stays held.
+            Err(_) if photo.frozen => {}
+            Err(SaveFailure::SourceChanged) => self.reclaim_held(true, now),
+            // Held, listed, and offered again with *Try again*.
+            Err(SaveFailure::Other(_)) => {}
+        }
+    }
+
+    // ------------------------------------------------------------- closing
+
+    /// Advances a pending close. True when the window should close.
+    fn advance_close(&mut self) -> bool {
+        let Some(anyway) = self.closing else {
+            self.close_step = None;
+            return false;
+        };
+        if !anyway && self.leave() == Leave::SubmitThenYes {
+            self.submit_now();
+        }
+        let step = close_step(
+            self.leave(),
+            self.carried.is_some(),
+            &self.queue.status(),
+            self.exports.active(),
+            anyway,
+        );
+        self.close_step = Some(step);
+        if step == CloseStep::CloseNow {
+            if anyway {
+                self.carried = None;
+                self.queue.discard_failed();
+            }
+            self.closing = None;
+            return true;
+        }
+        false
+    }
+
+    /// The open photo's id, for tests and the window's own bookkeeping.
+    pub fn open_photo_id(&self) -> Option<PhotoId> {
+        self.open.as_ref().map(|photo| photo.state.photo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(busy: bool, failed: bool) -> QueueStatus {
+        QueueStatus {
+            busy,
+            failed: match failed {
+                true => vec![(PathBuf::from("a.tif"), "The disk is full.".into())],
+                false => Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn close_step_table() {
+        use CloseStep::*;
+        let idle = status(false, false);
+
+        // 1. The open photo.
+        assert_eq!(
+            close_step(Leave::WaitForCheck, false, &idle, false, false),
+            Wait
+        );
+        assert_eq!(
+            close_step(Leave::NeedsDecision, false, &idle, false, false),
+            AskUnsaved
+        );
+        assert_eq!(
+            close_step(Leave::Yes, true, &idle, false, false),
+            AskUnsaved
+        );
+        // A check comes before the question about carried edits.
+        assert_eq!(
+            close_step(Leave::WaitForCheck, true, &idle, false, false),
+            Wait
+        );
+        // 2. Exports.
+        assert_eq!(
+            close_step(Leave::Yes, false, &idle, true, false),
+            AskExports
+        );
+        assert_eq!(
+            close_step(Leave::Yes, false, &status(true, true), true, false),
+            AskExports
+        );
+        // 3. Saves on their way.
+        assert_eq!(
+            close_step(Leave::Yes, false, &status(true, false), false, false),
+            Wait
+        );
+        assert_eq!(
+            close_step(
+                Leave::SubmitThenYes,
+                false,
+                &status(true, true),
+                false,
+                false
+            ),
+            Wait
+        );
+        // 4. Saves that failed.
+        assert_eq!(
+            close_step(Leave::Yes, false, &status(false, true), false, false),
+            AskUnsaved
+        );
+        // 5. Nothing left.
+        assert_eq!(close_step(Leave::Yes, false, &idle, false, false), CloseNow);
+        assert_eq!(
+            close_step(Leave::SubmitThenYes, false, &idle, false, false),
+            CloseNow
+        );
+
+        // Close without saving gives up what cannot be saved…
+        assert_eq!(
+            close_step(
+                Leave::NeedsDecision,
+                true,
+                &status(false, true),
+                false,
+                true
+            ),
+            CloseNow
+        );
+        // …but still waits for a healthy request, then closes.
+        assert_eq!(
+            close_step(
+                Leave::NeedsDecision,
+                true,
+                &status(true, false),
+                false,
+                true
+            ),
+            Wait
+        );
+        assert_eq!(
+            close_step(Leave::NeedsDecision, true, &idle, false, true),
+            CloseNow
+        );
+    }
+
+    #[test]
+    fn every_banner_has_something_to_say() {
+        let doubts = [
+            Doubt::FingerprintDiffers,
+            Doubt::HashDiffers,
+            Doubt::NoBaseline,
+            Doubt::CouldNotCheck,
+            Doubt::EditsDamaged,
+            Doubt::OrphanOffered,
+            Doubt::SourceChangedSinceOpen,
+            Doubt::CarriedOver,
+        ];
+        for doubt in doubts {
+            assert!(Banner::Doubt(doubt).text().ends_with('.'));
+        }
+        assert!(Banner::ReadOnly("held".into()).text().contains("held"));
+        assert!(
+            Banner::RebuildFailed("no room".into())
+                .text()
+                .contains("no room")
+        );
+    }
+}

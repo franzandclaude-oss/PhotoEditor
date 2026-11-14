@@ -1,0 +1,590 @@
+//! The edit document: film setup from a scan's metadata, the input profile
+//! it resolves to, quarter-turn geometry, and its stored form.
+
+#![allow(clippy::unwrap_used)]
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use pe_color::{ColorError, IccProfile};
+use pe_engine::{
+    EditDoc, EngineError, FilmKind, FilmSetup, Geometry, InputProfileChoice, Notice, ScanType,
+    classify, resolve_input_profile,
+};
+use pe_io::{Channels, ScanMeta, SilverFastInfo};
+
+fn meta(icc: Option<&IccProfile>, silverfast: Option<SilverFastInfo>) -> ScanMeta {
+    ScanMeta {
+        icc: icc.map(|profile| profile.bytes().to_vec()),
+        xmp: None,
+        silverfast,
+        dpi: None,
+        software: None,
+    }
+}
+
+fn silverfast(negative: Option<bool>, gamma: Option<f32>, hdr: Option<bool>) -> SilverFastInfo {
+    SilverFastInfo {
+        negative,
+        gamma,
+        hdr_scan: hdr,
+        film_type: None,
+    }
+}
+
+fn setup(scan_type: ScanType, film: FilmKind, souped: bool) -> FilmSetup {
+    FilmSetup {
+        scan_type,
+        film,
+        souped,
+    }
+}
+
+fn doc(scan_type: ScanType, film: FilmKind, input_profile: InputProfileChoice) -> EditDoc {
+    EditDoc {
+        film: setup(scan_type, film, false),
+        input_profile,
+        geometry: Geometry::default(),
+    }
+}
+
+#[test]
+fn classify_table() {
+    let raw_negative = meta(None, Some(silverfast(Some(true), Some(1.0), Some(true))));
+    assert_eq!(
+        classify(&raw_negative, Channels::Rgb, None),
+        setup(ScanType::RawNegative, FilmKind::ColourNegative, false)
+    );
+    assert_eq!(
+        classify(&raw_negative, Channels::Gray, None),
+        setup(ScanType::RawNegative, FilmKind::BwNegative, false)
+    );
+
+    let raw_positive = meta(None, Some(silverfast(Some(false), Some(1.0), Some(true))));
+    assert_eq!(
+        classify(&raw_positive, Channels::Rgb, None),
+        setup(ScanType::RawPositive, FilmKind::Slide, false)
+    );
+
+    let plain = meta(None, None);
+    assert_eq!(
+        classify(&plain, Channels::Gray, None),
+        setup(ScanType::DevelopedPositive, FilmKind::BwNegative, false)
+    );
+    assert_eq!(
+        classify(&plain, Channels::Rgb, None),
+        setup(ScanType::DevelopedPositive, FilmKind::ColourNegative, false)
+    );
+
+    let folder = setup(ScanType::DevelopedPositive, FilmKind::Slide, true);
+    assert_eq!(
+        classify(&plain, Channels::Rgb, Some(&folder)),
+        setup(ScanType::DevelopedPositive, FilmKind::Slide, true)
+    );
+
+    // What the scan itself says wins over the folder's film; only `souped`
+    // is taken from the folder.
+    assert_eq!(
+        classify(&raw_negative, Channels::Rgb, Some(&folder)),
+        setup(ScanType::RawNegative, FilmKind::ColourNegative, true)
+    );
+
+    // A finished SilverFast scan says only `HDRScan="No"`.
+    let finished = meta(None, Some(silverfast(None, None, Some(false))));
+    assert_eq!(
+        classify(&finished, Channels::Rgb, None),
+        setup(ScanType::DevelopedPositive, FilmKind::ColourNegative, false)
+    );
+    // Gamma 1 alone is not a raw scan, and a negative needs gamma 1.
+    let gamma_only = meta(None, Some(silverfast(None, Some(1.0), None)));
+    assert_eq!(
+        classify(&gamma_only, Channels::Rgb, None).scan_type,
+        ScanType::DevelopedPositive
+    );
+    let negative_only = meta(None, Some(silverfast(Some(true), Some(2.2), Some(true))));
+    assert_eq!(
+        classify(&negative_only, Channels::Rgb, None).scan_type,
+        ScanType::DevelopedPositive
+    );
+}
+
+#[test]
+fn resolve_table() {
+    use Channels::{Gray, Rgb};
+    use InputProfileChoice as Choice;
+    use ScanType::{DevelopedPositive, RawNegative, RawPositive};
+
+    let none = meta(None, None);
+    let custom = |profile: &IccProfile| Choice::Custom {
+        name: "picked.icc".to_string(),
+        icc_base64: STANDARD.encode(profile.bytes()).into(),
+    };
+
+    // (what the scan carries, channels, scan type, choice) → (profile, notice)
+    let cases: Vec<(
+        ScanMeta,
+        Channels,
+        ScanType,
+        Choice,
+        IccProfile,
+        Option<Notice>,
+    )> = vec![
+        // Auto: an embedded profile is used as it is, whatever the scan type.
+        (
+            meta(Some(&IccProfile::prophoto()), None),
+            Rgb,
+            DevelopedPositive,
+            Choice::Auto,
+            IccProfile::prophoto(),
+            None,
+        ),
+        (
+            meta(Some(&IccProfile::adobe_rgb()), None),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::adobe_rgb(),
+            None,
+        ),
+        (
+            meta(Some(&IccProfile::linear_gray()), None),
+            Gray,
+            DevelopedPositive,
+            Choice::Auto,
+            IccProfile::linear_gray(),
+            None,
+        ),
+        // Auto, no profile: raw negative.
+        (
+            none.clone(),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotConverted),
+        ),
+        (
+            none.clone(),
+            Gray,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_gray(),
+            Some(Notice::RawNegativeNotConverted),
+        ),
+        // Auto, no profile: raw positive.
+        (
+            none.clone(),
+            Rgb,
+            RawPositive,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::AssumedLinearAdobeRgb),
+        ),
+        (
+            none.clone(),
+            Gray,
+            RawPositive,
+            Choice::Auto,
+            IccProfile::linear_gray(),
+            Some(Notice::AssumedLinearAdobeRgb),
+        ),
+        // Auto, no profile: developed.
+        (
+            none.clone(),
+            Rgb,
+            DevelopedPositive,
+            Choice::Auto,
+            IccProfile::srgb(),
+            Some(Notice::AssumedSrgb),
+        ),
+        (
+            none.clone(),
+            Gray,
+            DevelopedPositive,
+            Choice::Auto,
+            IccProfile::gray_gamma22(),
+            Some(Notice::AssumedGrayGamma22),
+        ),
+        // An explicit choice is used as it is, with no notice.
+        (
+            none.clone(),
+            Rgb,
+            DevelopedPositive,
+            Choice::Srgb,
+            IccProfile::srgb(),
+            None,
+        ),
+        (
+            none.clone(),
+            Rgb,
+            DevelopedPositive,
+            Choice::AdobeRgb,
+            IccProfile::adobe_rgb(),
+            None,
+        ),
+        (
+            none.clone(),
+            Gray,
+            DevelopedPositive,
+            Choice::GrayGamma22,
+            IccProfile::gray_gamma22(),
+            None,
+        ),
+        (
+            none.clone(),
+            Rgb,
+            DevelopedPositive,
+            Choice::LinearAdobeRgb,
+            IccProfile::linear_adobe_rgb(),
+            None,
+        ),
+        (
+            none.clone(),
+            Rgb,
+            DevelopedPositive,
+            custom(&IccProfile::display_p3()),
+            IccProfile::display_p3(),
+            None,
+        ),
+        // It wins over an embedded profile and over the raw rules.
+        (
+            meta(Some(&IccProfile::prophoto()), None),
+            Rgb,
+            DevelopedPositive,
+            Choice::Srgb,
+            IccProfile::srgb(),
+            None,
+        ),
+        (
+            none.clone(),
+            Rgb,
+            RawNegative,
+            Choice::AdobeRgb,
+            IccProfile::adobe_rgb(),
+            None,
+        ),
+        (
+            none.clone(),
+            Gray,
+            RawPositive,
+            custom(&IccProfile::gray_gamma22()),
+            IccProfile::gray_gamma22(),
+            None,
+        ),
+    ];
+
+    for (index, (meta, channels, scan_type, choice, want, want_notice)) in
+        cases.into_iter().enumerate()
+    {
+        let film = match channels {
+            Rgb => FilmKind::ColourNegative,
+            Gray => FilmKind::BwNegative,
+        };
+        let doc = doc(scan_type, film, choice);
+        let (profile, notice) = resolve_input_profile(&meta, channels, &doc).unwrap();
+        assert_eq!(profile.description(), want.description(), "case {index}");
+        assert_eq!(profile.bytes(), want.bytes(), "case {index}");
+        assert_eq!(notice, want_notice, "case {index}");
+    }
+
+    // The descriptions told apart above really are different.
+    let names = [
+        IccProfile::srgb(),
+        IccProfile::adobe_rgb(),
+        IccProfile::prophoto(),
+        IccProfile::display_p3(),
+        IccProfile::gray_gamma22(),
+        IccProfile::linear_adobe_rgb(),
+        IccProfile::linear_gray(),
+    ]
+    .map(|profile| profile.description().to_string());
+    for (i, a) in names.iter().enumerate() {
+        assert!(!a.is_empty());
+        for b in &names[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
+}
+
+#[test]
+fn mismatched_profile_is_error() {
+    let none = meta(None, None);
+    let developed = |choice| doc(ScanType::DevelopedPositive, FilmKind::BwNegative, choice);
+    let mismatch = |result: Result<(IccProfile, Option<Notice>), EngineError>| {
+        matches!(result, Err(EngineError::Color(ColorError::Mismatch(_))))
+    };
+
+    // Grey scan, RGB choices.
+    for choice in [
+        InputProfileChoice::AdobeRgb,
+        InputProfileChoice::Srgb,
+        InputProfileChoice::LinearAdobeRgb,
+        InputProfileChoice::Custom {
+            name: "p3.icc".to_string(),
+            icc_base64: STANDARD.encode(IccProfile::display_p3().bytes()).into(),
+        },
+    ] {
+        let result = resolve_input_profile(&none, Channels::Gray, &developed(choice.clone()));
+        assert!(mismatch(result), "{choice:?}");
+    }
+
+    // RGB scan, grey choices.
+    for choice in [
+        InputProfileChoice::GrayGamma22,
+        InputProfileChoice::Custom {
+            name: "grey.icc".to_string(),
+            icc_base64: STANDARD.encode(IccProfile::linear_gray().bytes()).into(),
+        },
+    ] {
+        let result = resolve_input_profile(&none, Channels::Rgb, &developed(choice.clone()));
+        assert!(mismatch(result), "{choice:?}");
+    }
+
+    // An embedded profile of the wrong kind is refused too, not swapped.
+    let embedded = meta(Some(&IccProfile::srgb()), None);
+    let result = resolve_input_profile(
+        &embedded,
+        Channels::Gray,
+        &developed(InputProfileChoice::Auto),
+    );
+    assert!(mismatch(result));
+}
+
+#[test]
+fn unreadable_profile_is_error() {
+    let none = meta(None, None);
+    let bad = |result: Result<(IccProfile, Option<Notice>), EngineError>| {
+        matches!(result, Err(EngineError::Color(ColorError::BadProfile)))
+    };
+    let with = |choice| {
+        doc(
+            ScanType::DevelopedPositive,
+            FilmKind::ColourNegative,
+            choice,
+        )
+    };
+
+    for icc_base64 in ["not base64 at all!", "", "AAAA"] {
+        let choice = InputProfileChoice::Custom {
+            name: "broken.icc".to_string(),
+            icc_base64: icc_base64.into(),
+        };
+        assert!(
+            bad(resolve_input_profile(&none, Channels::Rgb, &with(choice))),
+            "{icc_base64:?}"
+        );
+    }
+
+    let mut embedded = meta(None, None);
+    embedded.icc = Some(vec![7; 200]);
+    assert!(bad(resolve_input_profile(
+        &embedded,
+        Channels::Rgb,
+        &with(InputProfileChoice::Auto)
+    )));
+    // An explicit choice does not look at the embedded profile.
+    let (profile, notice) =
+        resolve_input_profile(&embedded, Channels::Rgb, &with(InputProfileChoice::Srgb)).unwrap();
+    assert_eq!(profile.description(), IccProfile::srgb().description());
+    assert_eq!(notice, None);
+}
+
+#[test]
+fn rotation_maps_corners() {
+    let turned = Geometry::default().rotate_cw();
+    assert_eq!(turned.quarter_turns, 1);
+    assert_eq!(turned.output_size(2, 3), (3, 2));
+    assert_eq!(turned.source_of(0, 0, 2, 3), (0, 2));
+    assert_eq!(turned.source_of(2, 0, 2, 3), (0, 0));
+    assert_eq!(turned.source_of(2, 1, 2, 3), (1, 0));
+}
+
+#[test]
+fn every_turn_is_a_bijection() {
+    let (w, h) = (2u32, 3u32);
+    let mut geometry = Geometry::default();
+    assert_eq!(geometry.output_size(w, h), (w, h));
+    assert_eq!(geometry.source_of(1, 2, w, h), (1, 2));
+
+    for turns in 0..4u8 {
+        assert_eq!(geometry.quarter_turns, turns);
+        let (ow, oh) = geometry.output_size(w, h);
+        let mut seen = Vec::new();
+        for y in 0..oh {
+            for x in 0..ow {
+                let (sx, sy) = geometry.source_of(x, y, w, h);
+                assert!(
+                    sx < w && sy < h,
+                    "turns {turns}: ({x}, {y}) -> ({sx}, {sy})"
+                );
+                seen.push((sx, sy));
+            }
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), (w * h) as usize, "turns {turns}");
+        geometry = geometry.rotate_cw();
+    }
+
+    // Half a turn, and a turn the other way.
+    let half = Geometry { quarter_turns: 2 };
+    assert_eq!(half.output_size(w, h), (2, 3));
+    assert_eq!(half.source_of(0, 0, w, h), (1, 2));
+    let ccw = Geometry::default().rotate_ccw();
+    assert_eq!(ccw.output_size(w, h), (3, 2));
+    assert_eq!(ccw.source_of(0, 0, w, h), (1, 0));
+    assert_eq!(ccw.source_of(2, 1, w, h), (0, 2));
+
+    // A value from a damaged file counts as its remainder and never panics.
+    let odd = Geometry { quarter_turns: 5 };
+    assert_eq!(odd.output_size(w, h), (3, 2));
+    assert_eq!(odd.source_of(0, 0, w, h), (0, 2));
+    assert_eq!(odd.rotate_cw().quarter_turns, 2);
+    assert_eq!(Geometry { quarter_turns: 255 }.rotate_cw().quarter_turns, 0);
+    // An empty source has no pixels; asking anyway must not overflow.
+    assert_eq!(Geometry { quarter_turns: 1 }.source_of(0, 0, 0, 0), (0, 0));
+}
+
+#[test]
+fn four_turns_is_identity() {
+    let start = Geometry::default();
+    assert_eq!(start.quarter_turns, 0);
+    let mut geometry = start.clone();
+    for _ in 0..4 {
+        geometry = geometry.rotate_cw();
+    }
+    assert_eq!(geometry.quarter_turns, 0);
+    assert_eq!(geometry, start);
+
+    assert_eq!(start.rotate_ccw().quarter_turns, 3);
+    assert_eq!(start.rotate_cw().rotate_ccw(), start);
+}
+
+#[test]
+fn doc_serde_roundtrip() {
+    let docs = [
+        EditDoc {
+            film: setup(ScanType::RawNegative, FilmKind::ColourNegative, true),
+            input_profile: InputProfileChoice::Custom {
+                name: "Scanner – Portra 400.icc".to_string(),
+                icc_base64: STANDARD.encode(IccProfile::adobe_rgb().bytes()).into(),
+            },
+            geometry: Geometry { quarter_turns: 3 },
+        },
+        doc(
+            ScanType::DevelopedPositive,
+            FilmKind::BwNegative,
+            InputProfileChoice::Auto,
+        ),
+        doc(
+            ScanType::RawPositive,
+            FilmKind::Slide,
+            InputProfileChoice::Srgb,
+        ),
+        doc(
+            ScanType::RawPositive,
+            FilmKind::Slide,
+            InputProfileChoice::AdobeRgb,
+        ),
+        doc(
+            ScanType::RawPositive,
+            FilmKind::Slide,
+            InputProfileChoice::GrayGamma22,
+        ),
+        doc(
+            ScanType::RawPositive,
+            FilmKind::Slide,
+            InputProfileChoice::LinearAdobeRgb,
+        ),
+    ];
+    for doc in docs {
+        let json = serde_json::to_string(&doc).unwrap();
+        let back: EditDoc = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, doc, "{json}");
+    }
+}
+
+/// The stored form is read back by later versions and on the other computer,
+/// so its names are pinned here. Changing this test means changing the file
+/// format.
+#[test]
+fn doc_json_shape_is_pinned() {
+    let doc = EditDoc {
+        film: setup(ScanType::RawNegative, FilmKind::BwNegative, false),
+        input_profile: InputProfileChoice::Custom {
+            name: "a.icc".to_string(),
+            icc_base64: "QUJD".into(),
+        },
+        geometry: Geometry { quarter_turns: 1 },
+    };
+    let want = serde_json::json!({
+        "film": { "scan_type": "RawNegative", "film": "BwNegative", "souped": false },
+        "input_profile": { "Custom": { "name": "a.icc", "icc_base64": "QUJD" } },
+        "geometry": { "quarter_turns": 1 }
+    });
+    assert_eq!(serde_json::to_value(&doc).unwrap(), want);
+
+    let auto = serde_json::to_value(InputProfileChoice::Auto).unwrap();
+    assert_eq!(auto, serde_json::json!("Auto"));
+    for (kind, name) in [
+        (FilmKind::ColourNegative, "ColourNegative"),
+        (FilmKind::BwNegative, "BwNegative"),
+        (FilmKind::Slide, "Slide"),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(name));
+    }
+    for (scan_type, name) in [
+        (ScanType::DevelopedPositive, "DevelopedPositive"),
+        (ScanType::RawNegative, "RawNegative"),
+        (ScanType::RawPositive, "RawPositive"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(scan_type).unwrap(),
+            serde_json::json!(name)
+        );
+    }
+}
+
+#[test]
+fn doc_reads_older_and_newer_files() {
+    // Fields this version does not know are ignored.
+    let newer = r#"{
+        "film": { "scan_type": "RawPositive", "film": "Slide", "souped": true, "stock": "E100" },
+        "input_profile": "AdobeRgb",
+        "geometry": { "quarter_turns": 2, "flip": true },
+        "crop": [0, 0, 10, 10]
+    }"#;
+    let doc: EditDoc = serde_json::from_str(newer).unwrap();
+    assert_eq!(
+        doc,
+        EditDoc {
+            film: setup(ScanType::RawPositive, FilmKind::Slide, true),
+            input_profile: InputProfileChoice::AdobeRgb,
+            geometry: Geometry { quarter_turns: 2 },
+        }
+    );
+
+    // Fields that are missing take their defaults.
+    let empty: EditDoc = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, EditDoc::default());
+    assert_eq!(
+        empty,
+        EditDoc {
+            film: setup(ScanType::DevelopedPositive, FilmKind::ColourNegative, false),
+            input_profile: InputProfileChoice::Auto,
+            geometry: Geometry { quarter_turns: 0 },
+        }
+    );
+    let partial: EditDoc =
+        serde_json::from_str(r#"{ "film": { "film": "Slide" }, "geometry": {} }"#).unwrap();
+    assert_eq!(
+        partial.film,
+        setup(ScanType::DevelopedPositive, FilmKind::Slide, false)
+    );
+    assert_eq!(partial.geometry, Geometry::default());
+
+    // A value this version does not know is an error, not a guess.
+    assert!(serde_json::from_str::<EditDoc>(r#"{ "input_profile": "Cmyk" }"#).is_err());
+    assert!(
+        serde_json::from_str::<EditDoc>(r#"{ "geometry": { "quarter_turns": 300 } }"#).is_err()
+    );
+}

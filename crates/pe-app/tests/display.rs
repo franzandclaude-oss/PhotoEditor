@@ -1,0 +1,111 @@
+//! What the window is told about the screen and the scan (Task 13c).
+#![allow(clippy::unwrap_used)]
+mod common;
+use common::*;
+use pe_app::display_profile::{MonitorId, ProfileSource};
+use pe_app::session::Action;
+use pe_app::session::Effect;
+use pe_app::worker::Job;
+use pe_color::IccProfile;
+use pe_engine::{InputProfileChoice, Notice, ScanType};
+use std::time::{Duration, Instant};
+
+#[test]
+fn a_display_profile_read_reaches_the_window() {
+    let mut w = World::new();
+    let p3 = IccProfile::display_p3();
+    w.session.worker().submit(Job::DisplayProfile {
+        monitor: MonitorId(3),
+        source: ProfileSource::Bytes(p3.bytes().to_vec()),
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let effects = w.session.pump(w.now);
+        let read = effects.into_iter().find_map(|e| match e {
+            Effect::DisplayProfileRead { monitor, profile } => Some((monitor, profile)),
+            _ => None,
+        });
+        if let Some((monitor, profile)) = read {
+            assert_eq!(monitor, MonitorId(3));
+            assert_eq!(profile, p3);
+            return;
+        }
+        assert!(Instant::now() < deadline, "no display profile came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_assumed_profile_is_a_notice_not_a_banner() {
+    let mut w = World::new();
+    // Written with no colour profile, so sRGB is assumed.
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let view = w.session.view();
+    assert_eq!(
+        view.photo.as_ref().unwrap().notice,
+        Some(Notice::AssumedSrgb)
+    );
+    assert!(view.banners.is_empty(), "{:?}", view.banners);
+}
+
+fn notice(w: &World) -> Option<Notice> {
+    w.session.view().photo.as_ref().unwrap().notice
+}
+
+#[test]
+fn the_notice_follows_the_choices_made() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
+
+    // A profile chosen by the user is not "assumed".
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::AdobeRgb;
+    })));
+    assert_eq!(notice(&w), None);
+
+    // Back to Auto, and told it is a raw negative.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::Auto;
+        doc.film.scan_type = ScanType::RawNegative;
+    })));
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotConverted));
+
+    w.act(Action::Undo);
+    assert_eq!(notice(&w), None);
+    w.act(Action::Undo);
+    assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
+}
+
+fn armed(w: &World) -> bool {
+    w.session.view().photo.as_ref().unwrap().autosave_armed
+}
+
+#[test]
+fn the_window_need_only_look_again_while_an_autosave_waits() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    assert!(!armed(&w));
+    w.rotate();
+    assert!(armed(&w));
+    w.save();
+    assert!(!armed(&w));
+}
+
+#[test]
+fn a_photo_that_cannot_save_does_not_keep_the_window_busy() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    let mut no_baseline = edits_for(&scan, 1);
+    no_baseline.scan_full_hash = None;
+    store_beside(&scan, &no_baseline);
+    w.open(&scan);
+    w.rotate();
+    // The wait runs out; nothing can be saved while the doubt stands.
+    w.advance(600);
+    assert!(w.state().dirty());
+    assert!(!armed(&w));
+}

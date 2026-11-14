@@ -1,0 +1,548 @@
+//! The renderer: a scan and an edit document in, finished 8-bit tiles (for
+//! the screen) or working-space rows (for an export) out. All on the CPU.
+//!
+//! Float data exists only per tile or per row band, never for a whole image.
+
+use crate::cache::{CacheKey, TILE, TileCache, TileId};
+use crate::doc::{EditDoc, InputProfileChoice, ScanType};
+use crate::geometry::Geometry;
+use crate::input_profile::resolve_effective_input_profile;
+use crate::{EngineError, Raster, Scan};
+use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
+use pe_io::{Channels, Samples};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Width of the border of neighbouring pixels around a display tile.
+pub const GUTTER: u32 = 1;
+
+/// How many resolved input profiles a renderer remembers.
+const REMEMBERED_PROFILES: usize = 4;
+
+/// Counters for tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderStats {
+    /// Working tiles computed (cache misses).
+    pub working_tiles_made: u64,
+    /// Colour transforms built for tiles and rows.
+    pub transforms_built: u64,
+}
+
+/// A finished tile for the screen: RGBA, 8 bits, in the display profile.
+///
+/// `width` × `height` is the tile's own area. `rgba` holds
+/// (`width` + 2·`GUTTER`) × (`height` + 2·`GUTTER`) pixels: the tile plus a
+/// one-pixel border of the real neighbouring pixels, each byte-identical to
+/// the same pixel in the neighbouring tile. At the edge of the image the
+/// border repeats the edge pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayTile {
+    pub id: TileId,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The input profile a document's settings came to, so that it is worked
+/// out once and not for every tile.
+#[derive(Debug)]
+struct Resolved {
+    choice: InputProfileChoice,
+    scan_type: ScanType,
+    profile: IccProfile,
+    /// The choice could not be used with this scan; `Auto` was.
+    fell_back: bool,
+}
+
+/// Draws one scan. Shares the scan's buffers and the app-wide tile cache,
+/// and keeps its colour transforms: one per input profile and one per
+/// display profile, built on first use, never per tile.
+///
+/// Tile bodies run on the caller's thread; callers draw several tiles at
+/// once by calling from several threads.
+pub struct Renderer {
+    scan: Scan,
+    cache: Arc<TileCache>,
+    resolved: Mutex<Vec<Resolved>>,
+    to_working: Mutex<HashMap<u64, Arc<ToWorking>>>,
+    from_working: Mutex<HashMap<u64, Arc<FromWorking>>>,
+    working_tiles_made: AtomicU64,
+    transforms_built: AtomicU64,
+}
+
+impl fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Renderer")
+            .field("scan", &self.scan.id)
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // These maps are only ever added to, one whole entry at a time, so they
+    // are sound even if a thread panicked while holding the lock.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn ch_of_count(channels: u8) -> Ch {
+    if channels == 1 { Ch::Gray } else { Ch::Rgb }
+}
+
+/// Where tile (`tx`, `ty`) lies in a `width` × `height` image: left, top,
+/// width, height. `None` if the image has no such tile.
+fn tile_rect(width: u32, height: u32, tx: u32, ty: u32) -> Option<(u32, u32, u32, u32)> {
+    let x0 = tx.checked_mul(TILE).filter(|&x0| x0 < width)?;
+    let y0 = ty.checked_mul(TILE).filter(|&y0| y0 < height)?;
+    Some((x0, y0, TILE.min(width - x0), TILE.min(height - y0)))
+}
+
+impl Renderer {
+    /// The cache is app-wide and shared, so switching photo never holds two
+    /// caches. Which scan the cache stores is the caller's decision
+    /// ([`TileCache::set_scan`]); making a renderer does not change it.
+    pub fn new(scan: Scan, cache: Arc<TileCache>) -> Self {
+        Renderer {
+            scan,
+            cache,
+            resolved: Mutex::new(Vec::new()),
+            to_working: Mutex::new(HashMap::new()),
+            from_working: Mutex::new(HashMap::new()),
+            working_tiles_made: AtomicU64::new(0),
+            transforms_built: AtomicU64::new(0),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn stats(&self) -> RenderStats {
+        RenderStats {
+            working_tiles_made: self.working_tiles_made.load(Ordering::Relaxed),
+            transforms_built: self.transforms_built.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Samples per pixel of the working data: 1 for grey, 3 for RGB.
+    pub fn channels(&self) -> u8 {
+        self.scan.level0.channels
+    }
+
+    fn level(&self, level: u8) -> Result<&Raster, EngineError> {
+        if level < self.scan.level_count() {
+            Ok(self.scan.level(level))
+        } else {
+            Err(EngineError::OutOfRange)
+        }
+    }
+
+    /// Size of the image after geometry, at `level`; (0, 0) for a level the
+    /// scan does not have.
+    pub fn output_size(&self, doc: &EditDoc, level: u8) -> (u32, u32) {
+        match self.level(level) {
+            Ok(raster) => doc.geometry.output_size(raster.width, raster.height),
+            Err(_) => (0, 0),
+        }
+    }
+
+    /// The tiles of the output grid at `level` that the rectangle from
+    /// (`x0`, `y0`) up to but not including (`x1`, `y1`) touches, row by
+    /// row.
+    pub fn tiles_in(
+        &self,
+        doc: &EditDoc,
+        level: u8,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) -> Vec<TileId> {
+        let (out_w, out_h) = self.output_size(doc, level);
+        let (x1, y1) = (x1.min(out_w), y1.min(out_h));
+        if x0 >= x1 || y0 >= y1 {
+            return Vec::new();
+        }
+        let across = x0 / TILE..=(x1 - 1) / TILE;
+        (y0 / TILE..=(y1 - 1) / TILE)
+            .flat_map(|ty| across.clone().map(move |tx| TileId { level, tx, ty }))
+            .collect()
+    }
+
+    /// The profile the scan's samples are read with under `doc`.
+    fn input_profile(&self, doc: &EditDoc) -> Result<IccProfile, EngineError> {
+        self.effective_input_profile(doc)
+            .map(|(profile, _)| profile)
+    }
+
+    /// The profile the scan's samples are read with under `doc`, by
+    /// [`resolve_effective_input_profile`], and whether a stored choice this
+    /// scan cannot use gave way to `Auto`. Everything that draws from this
+    /// scan (tiles, rebuilds, previews, exports) goes through here, so they
+    /// all agree with what opening used.
+    pub fn effective_input_profile(
+        &self,
+        doc: &EditDoc,
+    ) -> Result<(IccProfile, bool), EngineError> {
+        let mut resolved = lock(&self.resolved);
+        let known = resolved
+            .iter()
+            .find(|r| r.choice == doc.input_profile && r.scan_type == doc.film.scan_type);
+        if let Some(known) = known {
+            return Ok((known.profile.clone(), known.fell_back));
+        }
+        let channels = match self.channels() {
+            1 => Channels::Gray,
+            _ => Channels::Rgb,
+        };
+        let (profile, _, fell_back) =
+            resolve_effective_input_profile(&self.scan.meta, channels, doc)?;
+        if resolved.len() >= REMEMBERED_PROFILES {
+            resolved.remove(0);
+        }
+        resolved.push(Resolved {
+            choice: doc.input_profile.clone(),
+            scan_type: doc.film.scan_type,
+            profile: profile.clone(),
+            fell_back,
+        });
+        Ok((profile, fell_back))
+    }
+
+    /// The transform from `profile`, built the first time it is wanted.
+    fn to_working(&self, profile: &IccProfile) -> Result<Arc<ToWorking>, EngineError> {
+        // Built under the lock: a second thread wanting the same transform
+        // waits for the first instead of building its own.
+        let mut transforms = lock(&self.to_working);
+        if let Some(transform) = transforms.get(&profile.hash()) {
+            return Ok(Arc::clone(transform));
+        }
+        let transform = Arc::new(ToWorking::new(profile, ch_of_count(self.channels()))?);
+        self.transforms_built.fetch_add(1, Ordering::Relaxed);
+        transforms.insert(profile.hash(), Arc::clone(&transform));
+        Ok(transform)
+    }
+
+    /// The transform to `display` (always RGB out), built the first time.
+    fn display_transform(&self, display: &IccProfile) -> Result<Arc<FromWorking>, EngineError> {
+        let mut transforms = lock(&self.from_working);
+        if let Some(transform) = transforms.get(&display.hash()) {
+            return Ok(Arc::clone(transform));
+        }
+        let transform = Arc::new(FromWorking::new(
+            display,
+            ch_of_count(self.channels()),
+            Ch::Rgb,
+        )?);
+        self.transforms_built.fetch_add(1, Ordering::Relaxed);
+        transforms.insert(display.hash(), Arc::clone(&transform));
+        Ok(transform)
+    }
+
+    /// Working-space tile in *source* orientation: `id` addresses the grid
+    /// of the unturned level. Cached under the full [`CacheKey`] (scan,
+    /// input profile, reduced levels, tile).
+    pub fn working_tile(&self, doc: &EditDoc, id: TileId) -> Result<Arc<[f32]>, EngineError> {
+        let profile = self.input_profile(doc)?;
+        self.working_tile_in(&profile, id)
+    }
+
+    fn working_tile_in(&self, profile: &IccProfile, id: TileId) -> Result<Arc<[f32]>, EngineError> {
+        let level = self.level(id.level)?;
+        let (x0, y0, w, h) =
+            tile_rect(level.width, level.height, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
+        let key = CacheKey {
+            scan: self.scan.id,
+            input: profile.hash(),
+            reduced: match id.level {
+                0 => 0,
+                _ => self.scan.reduced.built_for,
+            },
+            id,
+        };
+        self.cache.get_or_insert(key, || {
+            let to_working = self.to_working(profile)?;
+            self.working_tiles_made.fetch_add(1, Ordering::Relaxed);
+            let ch = usize::from(level.channels);
+            let row_len = w as usize * ch;
+            let mut tile = vec![0.0f32; row_len * h as usize];
+            let source_row = |y: usize| {
+                let at = ((y0 as usize + y) * level.width as usize + x0 as usize) * ch;
+                at..at + row_len
+            };
+            for (y, out) in tile.chunks_exact_mut(row_len).enumerate() {
+                match &level.samples {
+                    Samples::U8(s) => to_working.apply_u8(&s[source_row(y)], out),
+                    Samples::U16(s) => to_working.apply_u16(&s[source_row(y)], out),
+                }
+            }
+            Ok(Arc::from(tile))
+        })
+    }
+
+    /// Finished 8-bit tile in *output* orientation, in the display profile,
+    /// dithered. `id` addresses the grid of the turned image. The source
+    /// pixels come from one or more cached working tiles.
+    pub fn display_tile(
+        &self,
+        doc: &EditDoc,
+        id: TileId,
+        display: &IccProfile,
+    ) -> Result<DisplayTile, EngineError> {
+        let level = self.level(id.level)?;
+        let (src_w, src_h) = (level.width, level.height);
+        let geometry = &doc.geometry;
+        let (out_w, out_h) = geometry.output_size(src_w, src_h);
+        let (x0, y0, w, h) =
+            tile_rect(out_w, out_h, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
+        let profile = self.input_profile(doc)?;
+        let from_working = self.display_transform(display)?;
+
+        // The tile and those of its neighbours' pixels that exist.
+        let (rx0, ry0) = (x0.saturating_sub(GUTTER), y0.saturating_sub(GUTTER));
+        let rx1 = (x0 + w).saturating_add(GUTTER).min(out_w);
+        let ry1 = (y0 + h).saturating_add(GUTTER).min(out_h);
+        let (rw, rh) = ((rx1 - rx0) as usize, (ry1 - ry0) as usize);
+
+        // The working tiles that area comes from. A turn maps a rectangle
+        // to a rectangle, so two opposite corners bound it.
+        let (ax, ay) = geometry.source_of(rx0, ry0, src_w, src_h);
+        let (bx, by) = geometry.source_of(rx1 - 1, ry1 - 1, src_w, src_h);
+        let (tx_lo, tx_hi) = (ax.min(bx) / TILE, ax.max(bx) / TILE);
+        let (ty_lo, ty_hi) = (ay.min(by) / TILE, ay.max(by) / TILE);
+        let across = (tx_hi - tx_lo + 1) as usize;
+        let mut tiles = Vec::with_capacity(across * (ty_hi - ty_lo + 1) as usize);
+        for ty in ty_lo..=ty_hi {
+            for tx in tx_lo..=tx_hi {
+                let level = id.level;
+                tiles.push(self.working_tile_in(&profile, TileId { level, tx, ty })?);
+            }
+        }
+
+        // Each row: gather, convert, dither by position in the output.
+        let ch = usize::from(level.channels);
+        let mut working = vec![0.0f32; rw * ch];
+        let mut encoded = vec![0.0f32; rw * 3];
+        let mut real = vec![0u8; rw * rh * 3];
+        for (oy, rgb) in (ry0..ry1).zip(real.chunks_exact_mut(rw * 3)) {
+            for (ox, px) in (rx0..rx1).zip(working.chunks_exact_mut(ch)) {
+                let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+                let (tx, ty) = (sx / TILE, sy / TILE);
+                let tile = &tiles[(ty - ty_lo) as usize * across + (tx - tx_lo) as usize];
+                let tile_w = TILE.min(src_w - tx * TILE);
+                let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
+                px.copy_from_slice(&tile[at..at + ch]);
+            }
+            from_working.apply(&working, &mut encoded);
+            quantize_u8(&encoded, rgb, rx0, oy, 3);
+        }
+
+        // Lay the result out with its border. Where the image ends, the
+        // border repeats the edge pixel.
+        let (gw, gh) = (w + 2 * GUTTER, h + 2 * GUTTER);
+        let mut rgba = Vec::with_capacity(gw as usize * gh as usize * 4);
+        for gy in 0..gh {
+            let oy = (y0 + gy).saturating_sub(GUTTER).min(out_h - 1);
+            let row = &real[(oy - ry0) as usize * rw * 3..][..rw * 3];
+            for gx in 0..gw {
+                let ox = (x0 + gx).saturating_sub(GUTTER).min(out_w - 1);
+                let at = (ox - rx0) as usize * 3;
+                rgba.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
+            }
+        }
+        Ok(DisplayTile {
+            id,
+            width: w,
+            height: h,
+            rgba,
+        })
+    }
+
+    /// One band of working-space rows in output orientation at level 0, for
+    /// export: rows `y0` to `y0 + rows` of the turned image.
+    /// `out.len() == rows × out_w × channels`.
+    ///
+    /// Reads the source directly and does not touch the tile cache, so an
+    /// export never evicts the viewer's tiles.
+    pub fn working_rows(
+        &self,
+        doc: &EditDoc,
+        y0: u32,
+        rows: u32,
+        out: &mut [f32],
+    ) -> Result<(), EngineError> {
+        let level = &*self.scan.level0;
+        let (out_w, out_h) = doc.geometry.output_size(level.width, level.height);
+        let row_len = out_w as usize * usize::from(level.channels);
+        let in_range = y0.checked_add(rows).is_some_and(|end| end <= out_h);
+        if !in_range || (rows as usize).checked_mul(row_len) != Some(out.len()) {
+            return Err(EngineError::OutOfRange);
+        }
+        let profile = self.input_profile(doc)?;
+        let to_working = self.to_working(&profile)?;
+        turned_rows(level, &doc.geometry, &to_working, y0, out);
+        Ok(())
+    }
+}
+
+/// Fills `out` with whole working-space rows of `level` as it lies after
+/// `geometry`, from row `y0` of the turned image. The caller has checked
+/// that those rows exist.
+fn turned_rows(
+    level: &Raster,
+    geometry: &Geometry,
+    to_working: &ToWorking,
+    y0: u32,
+    out: &mut [f32],
+) {
+    match &level.samples {
+        Samples::U8(s) => turn(s, level, geometry, y0, out, |src, dst| {
+            to_working.apply_u8(src, dst);
+        }),
+        Samples::U16(s) => turn(s, level, geometry, y0, out, |src, dst| {
+            to_working.apply_u16(src, dst);
+        }),
+    }
+}
+
+fn turn<T: Copy + Default>(
+    samples: &[T],
+    level: &Raster,
+    geometry: &Geometry,
+    y0: u32,
+    out: &mut [f32],
+    convert: impl Fn(&[T], &mut [f32]),
+) {
+    let (src_w, src_h) = (level.width, level.height);
+    let ch = usize::from(level.channels);
+    let (out_w, _) = geometry.output_size(src_w, src_h);
+    let row_len = out_w as usize * ch;
+    if row_len == 0 {
+        return;
+    }
+    let unturned = geometry.quarter_turns.is_multiple_of(4);
+    let mut gathered = vec![T::default(); if unturned { 0 } else { row_len }];
+    for (oy, out_row) in (y0..).zip(out.chunks_exact_mut(row_len)) {
+        if unturned {
+            // A row of the output is a row of the source.
+            convert(&samples[oy as usize * row_len..][..row_len], out_row);
+            continue;
+        }
+        for (ox, px) in (0..out_w).zip(gathered.chunks_exact_mut(ch)) {
+            let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+            let at = (sy as usize * src_w as usize + sx as usize) * ch;
+            px.copy_from_slice(&samples[at..at + ch]);
+        }
+        convert(&gathered, out_row);
+    }
+}
+
+/// The small sRGB picture stored in the sidecar, made from one small level.
+/// Needs no `Renderer`, no tile cache and no scan: only the level, the
+/// profile its samples are read with, and the document.
+///
+/// Returns width, height and RGB8 in output orientation. The picture is the
+/// turned level, made smaller (never larger) so that neither side is longer
+/// than `max_edge`; pixels are averaged in linear light.
+pub fn render_preview(
+    level: &Raster,
+    input: &IccProfile,
+    doc: &EditDoc,
+    max_edge: u32,
+) -> Result<(u32, u32, Vec<u8>), EngineError> {
+    let ch = usize::from(level.channels);
+    let layout = ch_of_count(level.channels);
+    let to_working = ToWorking::new(input, layout)?;
+    let to_srgb = FromWorking::new(&IccProfile::srgb(), layout, Ch::Rgb)?;
+
+    let geometry = &doc.geometry;
+    let (full_w, full_h) = geometry.output_size(level.width, level.height);
+    if full_w == 0 || full_h == 0 {
+        return Ok((0, 0, Vec::new()));
+    }
+    let longer = full_w.max(full_h);
+    let max_edge = max_edge.max(1);
+    let fit = |side: u32| -> u32 {
+        if longer <= max_edge {
+            return side;
+        }
+        let scaled =
+            (u64::from(side) * u64::from(max_edge) + u64::from(longer) / 2) / u64::from(longer);
+        // At most `max_edge`, so it fits.
+        (scaled as u32).max(1)
+    };
+    let (w, h) = (fit(full_w), fit(full_h));
+
+    let bytes = u64::from(w) * u64::from(h) * 3;
+    let mut rgb = Vec::new();
+    usize::try_from(bytes)
+        .ok()
+        .and_then(|len| rgb.try_reserve_exact(len).ok())
+        .ok_or_else(|| EngineError::too_large(bytes))?;
+
+    let across = spans(full_w, w);
+    let mut full_row = vec![0.0f32; full_w as usize * ch];
+    let mut sum = vec![0.0f32; w as usize * ch];
+    let mut encoded = vec![0.0f32; w as usize * 3];
+    let mut out_row = vec![0u8; w as usize * 3];
+    for (oy, rows) in (0..h).zip(spans(full_h, h)) {
+        // Average the rows this output row covers, each first averaged
+        // across. One row of floats at a time.
+        sum.fill(0.0);
+        for (row, row_weight) in rows.pieces() {
+            turned_rows(level, geometry, &to_working, row, &mut full_row);
+            for (px, columns) in sum.chunks_exact_mut(ch).zip(&across) {
+                for (column, weight) in columns.pieces() {
+                    let source = &full_row[column as usize * ch..][..ch];
+                    for (total, value) in px.iter_mut().zip(source) {
+                        *total += value * weight * row_weight;
+                    }
+                }
+            }
+        }
+        to_srgb.apply(&sum, &mut encoded);
+        quantize_u8(&encoded, &mut out_row, 0, oy, 3);
+        rgb.extend_from_slice(&out_row);
+    }
+    Ok((w, h, rgb))
+}
+
+/// The stretch of source pixels one output pixel covers when `full` pixels
+/// are averaged down to fewer: from `start` up to but not including `end`,
+/// in source pixels, either of which may fall part-way through a pixel.
+#[derive(Clone, Copy)]
+struct Span {
+    start: f64,
+    end: f64,
+}
+
+impl Span {
+    /// Each source pixel touched, with its share of the whole (the shares
+    /// add up to 1).
+    fn pieces(self) -> impl Iterator<Item = (u32, f32)> {
+        let Span { start, end } = self;
+        let first = start.floor() as u32;
+        let last = end.ceil() as u32;
+        (first..last).filter_map(move |i| {
+            let covered = (f64::from(i) + 1.0).min(end) - f64::from(i).max(start);
+            (covered > 0.0).then(|| (i, (covered / (end - start)) as f32))
+        })
+    }
+}
+
+/// The span of each of `fewer` output pixels over `full` source pixels
+/// (`1 ≤ fewer ≤ full`).
+fn spans(full: u32, fewer: u32) -> Vec<Span> {
+    let step = f64::from(full) / f64::from(fewer);
+    (0..fewer)
+        .map(|i| Span {
+            start: f64::from(i) * step,
+            // The last ends exactly at the edge, whatever the rounding.
+            end: if i + 1 == fewer {
+                f64::from(full)
+            } else {
+                f64::from(i + 1) * step
+            },
+        })
+        .collect()
+}

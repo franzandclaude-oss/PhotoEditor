@@ -1,0 +1,2050 @@
+//! Background work: loading a photo, and drawing the tiles the viewer wants.
+//!
+//! Throwing away a stale *result* is not enough: stale work must not run,
+//! and must not hold memory while it waits. So:
+//!
+//! - **One load at a time.** A new load cancels the one in progress and
+//!   starts only after that one has returned and dropped its buffers.
+//! - **Memory is granted before anything is allocated.** A load asks the
+//!   ledger ([`ScanMemory`]) for everything it needs at once. If it is
+//!   refused, it says so ([`Done::NeedsMemory`]) and waits on the ledger
+//!   itself: memory is free when the buffers have really been dropped, not
+//!   when somebody says they will be.
+//! - **Tiles are wanted, not queued.** There is one wanted list, replaced
+//!   whole by every [`Worker::want_tiles`]. A tile is checked again when it
+//!   starts, and at most [`MAX_TILES_IN_FLIGHT`] are being drawn or waiting
+//!   to be taken.
+//! - **Wanting a tile does not keep a photo alive.** Only a tile that is
+//!   being drawn holds the renderer, and only until it has finished.
+
+use crate::dirs::AppDirs;
+use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
+use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
+use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
+use crate::strip::thumbs::{Thumb, make_thumb};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use pe_color::IccProfile;
+use pe_engine::{
+    DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice, Linearizer, LoadHooks,
+    Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp,
+    TileCache, TileId, build_reduced, export, hash_source, load_scan_hooked, reduced_bytes_needed,
+    resolve_effective_input_profile, scan_bytes_needed,
+};
+use pe_io::ExportMeta;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The token of the `Load` that opened a photo. Unique for the life of the
+/// process, so it tells one opening of a scan from the next.
+pub type PhotoId = u64;
+
+/// The most tiles being drawn, plus finished and waiting to be taken.
+pub const MAX_TILES_IN_FLIGHT: usize = 32;
+
+/// How long a load waits for memory another photo still holds.
+const MEMORY_WAIT: Duration = Duration::from_secs(5);
+/// How often it asks again.
+const MEMORY_ASK_EVERY: Duration = Duration::from_millis(50);
+
+const NO_MEMORY_YET: &str = "There isn't enough memory free to open this photo yet. \
+     Try again when the export has finished.";
+
+/// A photo that has been loaded and is ready to show.
+#[derive(Debug)]
+pub struct LoadedPhoto {
+    pub photo: PhotoId,
+    pub scan: Scan,
+    pub renderer: Arc<Renderer>,
+    pub state: PhotoState,
+    /// How the stored edits were found.
+    pub outcome: OpenOutcome,
+    pub notice: Option<Notice>,
+    /// What the app remembers about the scan's folder.
+    pub remembered: FolderMemory,
+}
+
+/// Work for the background.
+#[derive(Debug)]
+pub enum Job {
+    /// Open the scan at `path`. Cancels a load in progress.
+    ///
+    /// `unsaved`: edits for this scan that exist only in memory, if any:
+    /// the save queue's newest unwritten snapshot, or changes being carried
+    /// over a reload.
+    Load {
+        token: u64,
+        path: PathBuf,
+        unsaved: Option<Unsaved>,
+    },
+    /// Hash the whole scan, if it is still the file `expected` describes,
+    /// to settle whether stored edits belong to it. Replaces a check that
+    /// is running.
+    VerifyScan {
+        photo: PhotoId,
+        path: PathBuf,
+        expected: SourceStamp,
+    },
+    /// Build the reduced levels of `scan` again, averaged through
+    /// `profile`. Reads no file. Replaces a rebuild that is running.
+    Rebuild {
+        photo: PhotoId,
+        id: RebuildId,
+        scan: Scan,
+        profile: IccProfile,
+        key: RebuildKey,
+    },
+    /// Read a colour profile the user picked from a file. `request` is
+    /// handed back with the result, so that only the newest choice counts.
+    ReadProfile {
+        photo: PhotoId,
+        request: u64,
+        path: PathBuf,
+    },
+    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`. The
+    /// session runs one at a time.
+    Export {
+        id: u64,
+        renderer: Arc<Renderer>,
+        scan: Scan,
+        doc: Arc<EditDoc>,
+        spec: ExportSpec,
+        meta: Option<ExportMeta>,
+        dest: PathBuf,
+    },
+    /// Remember `memory` for the folder of scans `folder`. `seq` orders the
+    /// writes: one that has been overtaken by a newer one for the same
+    /// folder writes nothing.
+    RememberFolder {
+        folder: PathBuf,
+        memory: FolderMemory,
+        seq: u64,
+    },
+    /// Read and parse the colour profile of the screen the window is on,
+    /// so that no file is read on the UI thread.
+    DisplayProfile {
+        monitor: MonitorId,
+        source: ProfileSource,
+    },
+}
+
+/// Why a scan could not be checked against its stored hash.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VerifyFailure {
+    /// The file is no longer the one that was loaded.
+    SourceChanged,
+    Other(String),
+}
+
+/// A scan with new reduced levels, and the renderer that draws from them.
+#[derive(Debug)]
+pub struct Rebuilt {
+    pub scan: Scan,
+    pub renderer: Arc<Renderer>,
+}
+
+/// What the viewer wants drawn. Holds the renderer weakly: wanting a tile
+/// never keeps a photo alive.
+#[derive(Clone, Debug)]
+pub struct TileRequest {
+    pub generation: u64,
+    pub renderer: Weak<Renderer>,
+    pub doc: Arc<EditDoc>,
+    pub display: IccProfile,
+}
+
+/// Something the background has to report.
+#[derive(Debug)]
+pub enum Done {
+    LoadProgress {
+        token: u64,
+        fraction: f32,
+    },
+    Loaded {
+        token: u64,
+        /// Boxed: a loaded photo is far larger than the other reports.
+        result: Result<Box<LoadedPhoto>, String>,
+    },
+    /// The memory ledger has refused this load. The load is waiting on the
+    /// ledger, not on a reply to this message.
+    NeedsMemory {
+        token: u64,
+        needed_bytes: u64,
+    },
+    /// The whole-file hash of the scan, or why there is none.
+    ScanVerified {
+        photo: PhotoId,
+        result: Result<String, VerifyFailure>,
+    },
+    Rebuilt {
+        photo: PhotoId,
+        id: RebuildId,
+        key: RebuildKey,
+        result: Result<Box<Rebuilt>, String>,
+    },
+    /// The profile read from `path`, as a choice the document can hold.
+    ProfileRead {
+        photo: PhotoId,
+        request: u64,
+        path: PathBuf,
+        result: Result<InputProfileChoice, String>,
+    },
+    ExportProgress {
+        id: u64,
+        fraction: f32,
+    },
+    /// Where the export went, or why it didn't.
+    Exported {
+        id: u64,
+        result: Result<PathBuf, String>,
+    },
+    /// The colour profile of `monitor`'s screen (sRGB when it has none).
+    DisplayProfile {
+        monitor: MonitorId,
+        profile: IccProfile,
+    },
+}
+
+/// The kinds of job, for test hooks.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Load,
+    VerifyScan,
+    Rebuild,
+    ReadProfile,
+    Export,
+}
+
+type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
+
+/// Counters for tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WorkerStats {
+    /// Tiles drawn.
+    pub tiles_rendered: u64,
+    /// Tiles that were started but found stale, and so were not drawn.
+    pub tiles_skipped: u64,
+}
+
+/// How many tiles are where. For tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct TileCounts {
+    pub wanted: usize,
+    pub rendering: usize,
+    pub finished: usize,
+}
+
+/// A point in a load that a test can watch or hold.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadEvent {
+    Started(u64),
+    /// Rows read so far.
+    Band(u64, u32),
+    /// The load has returned and its own buffers, if it failed, are gone.
+    Finished(u64),
+}
+
+/// Places where a test can step into the worker. Not for use by the app.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct WorkerHooks {
+    /// Called on the load thread. May block.
+    pub on_load: Option<Arc<dyn Fn(LoadEvent) + Send + Sync>>,
+    /// Called on a pool thread just before a tile is drawn. May block.
+    pub before_tile: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
+    /// Replaces the five seconds a load waits for memory.
+    pub memory_wait: Option<Duration>,
+    /// Called as a job begins, on the thread that runs it, with the job's
+    /// token or photo. May block. `Err` makes the job fail with that text.
+    pub before_job: Option<Arc<JobHook>>,
+}
+
+impl fmt::Debug for WorkerHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerHooks")
+            .field("memory_wait", &self.memory_wait)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a tile drawn for `result_generation` is still wanted.
+pub fn is_current(result_generation: u64, current: u64) -> bool {
+    result_generation == current
+}
+
+/// Whether the result of the load `result_token` is the one being waited
+/// for.
+pub fn accept_load(result_token: u64, current_token: u64) -> bool {
+    result_token == current_token
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Every change made under these locks is whole before anything that
+    // could panic, so the contents are usable even after a panic elsewhere.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct LoadSlot {
+    /// The load to run next. A newer one replaces it.
+    pending: Option<(u64, PathBuf, Option<Unsaved>)>,
+    /// The load running now, and how to stop it.
+    running: Option<Arc<AtomicBool>>,
+    shutdown: bool,
+}
+
+#[derive(Default)]
+struct Tiles {
+    generation: u64,
+    request: Option<TileRequest>,
+    /// Not yet started, nearest the centre first.
+    wanted: VecDeque<TileId>,
+    /// Being drawn, with the generation each was started for.
+    rendering: HashSet<(u64, TileId)>,
+    /// Drawn for the current generation and not yet taken.
+    finished: Vec<(u64, DisplayTile)>,
+    paused: bool,
+}
+
+impl Tiles {
+    fn in_flight(&self) -> usize {
+        self.rendering.len() + self.finished.len()
+    }
+}
+
+/// At most this many thumbnails are made at once (plan, Task 15).
+const MAX_THUMB_JOBS: usize = 2;
+
+/// A thumbnail that found the strip gate held is tried again no sooner
+/// than this (R3-M1).
+const THUMB_RETRY: Duration = Duration::from_millis(250);
+
+/// The strip's thumbnails: the same rule as tiles (B6). The wanted list is
+/// replaced as the strip scrolls, and a path no longer wanted is dropped
+/// before it is made.
+#[derive(Default)]
+struct Thumbs {
+    /// Not yet started, most wanted first.
+    wanted: VecDeque<PathBuf>,
+    /// Being made.
+    making: HashSet<PathBuf>,
+    /// Made and not yet taken.
+    finished: Vec<(PathBuf, Thumb)>,
+    /// Found the strip gate held: not to be tried again before then.
+    retry_at: HashMap<PathBuf, Instant>,
+    paused: bool,
+}
+
+struct Shared {
+    cache: Arc<TileCache>,
+    mem: Arc<ScanMemory>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    hooks: WorkerHooks,
+    store: Arc<dyn EditsStore>,
+    dirs: AppDirs,
+    /// How to stop the scan check that is running.
+    verify: Mutex<Option<Arc<AtomicBool>>>,
+    /// How to stop the rebuild that is running.
+    rebuild: Mutex<Option<Arc<AtomicBool>>>,
+    /// How to stop the export that is running.
+    export: Mutex<Option<Arc<AtomicBool>>>,
+    pool: rayon::ThreadPool,
+    done: Mutex<Vec<Done>>,
+    load: Mutex<LoadSlot>,
+    load_wanted: Condvar,
+    tiles: Mutex<Tiles>,
+    thumbs: Mutex<Thumbs>,
+    tiles_rendered: AtomicU64,
+    tiles_skipped: AtomicU64,
+    /// The newest folder-memory write made for each folder. Held while
+    /// writing, so the writes to one folder happen in order.
+    folder_writes: Mutex<HashMap<PathBuf, u64>>,
+}
+
+impl Shared {
+    fn send(&self, done: Done) {
+        lock(&self.done).push(done);
+        (self.wake)();
+    }
+
+    fn load_event(&self, event: LoadEvent) {
+        if let Some(on_load) = &self.hooks.on_load {
+            on_load(event);
+        }
+    }
+}
+
+/// The background of the app: one thread that loads photos and a pool that
+/// draws tiles. Results are collected with [`Worker::poll`] and
+/// [`Worker::take_tiles`]; `wake` is called whenever there is something to
+/// collect.
+pub struct Worker {
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for Worker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Worker")
+            .field("stats", &self.stats())
+            .field("tiles", &self.tile_counts())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Worker {
+    /// `cache` is the app-wide tile cache, `mem` the ledger every
+    /// whole-image buffer is counted by, `store` is where stored edits are
+    /// read from when a photo is opened, `dirs` the app's own folders, and
+    /// `wake` asks for a repaint.
+    pub fn new(
+        cache: Arc<TileCache>,
+        mem: Arc<ScanMemory>,
+        store: Arc<dyn EditsStore>,
+        dirs: AppDirs,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_hooks(cache, mem, store, dirs, wake, WorkerHooks::default())
+    }
+
+    /// `new`, with test hooks.
+    #[doc(hidden)]
+    pub fn with_hooks(
+        cache: Arc<TileCache>,
+        mem: Arc<ScanMemory>,
+        store: Arc<dyn EditsStore>,
+        dirs: AppDirs,
+        wake: impl Fn() + Send + Sync + 'static,
+        hooks: WorkerHooks,
+    ) -> Self {
+        // One core is left for the window.
+        let threads = thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .saturating_sub(1)
+            .max(1);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("tiles-{i}"))
+            .build()
+            // Only fails if threads cannot be started at all; then one
+            // thread per task, made by rayon on demand, is the best left.
+            .unwrap_or_else(|_| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .unwrap_or_else(|err| panic!("no background threads can be started: {err}"))
+            });
+        let shared = Arc::new(Shared {
+            cache,
+            mem,
+            wake: Box::new(wake),
+            hooks,
+            store,
+            dirs,
+            verify: Mutex::new(None),
+            rebuild: Mutex::new(None),
+            export: Mutex::new(None),
+            pool,
+            done: Mutex::new(Vec::new()),
+            load: Mutex::new(LoadSlot::default()),
+            load_wanted: Condvar::new(),
+            tiles: Mutex::new(Tiles::default()),
+            thumbs: Mutex::new(Thumbs::default()),
+            tiles_rendered: AtomicU64::new(0),
+            tiles_skipped: AtomicU64::new(0),
+            folder_writes: Mutex::new(HashMap::new()),
+        });
+        let for_loads = Arc::clone(&shared);
+        // If the thread cannot be started, loads are never answered; the
+        // window still opens and says nothing is loaded.
+        let _ = thread::Builder::new()
+            .name("loads".into())
+            .spawn(move || load_loop(&for_loads));
+        Worker { shared }
+    }
+
+    /// Hands over a job. A `Load` cancels the load in progress, and starts
+    /// only after that one has returned and dropped its buffers.
+    pub fn submit(&self, job: Job) {
+        match job {
+            Job::Load {
+                token,
+                path,
+                unsaved,
+            } => {
+                let mut slot = lock(&self.shared.load);
+                if let Some(cancel) = &slot.running {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                slot.pending = Some((token, path, unsaved));
+                self.shared.load_wanted.notify_all();
+            }
+            Job::VerifyScan {
+                photo,
+                path,
+                expected,
+            } => {
+                let cancel = replace_running(&self.shared.verify);
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = verify_scan(&shared, photo, &path, expected, &cancel);
+                    if let (Some(result), false) = (result, cancel.load(Ordering::SeqCst)) {
+                        shared.send(Done::ScanVerified { photo, result });
+                    }
+                });
+            }
+            Job::Rebuild {
+                photo,
+                id,
+                scan,
+                profile,
+                key,
+            } => {
+                let cancel = replace_running(&self.shared.rebuild);
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = rebuild(&shared, photo, &scan, &profile, &cancel);
+                    // Level 0 is let go before anything is reported.
+                    drop(scan);
+                    if !cancel.load(Ordering::SeqCst) {
+                        let result = result.map(Box::new);
+                        shared.send(Done::Rebuilt {
+                            photo,
+                            id,
+                            key,
+                            result,
+                        });
+                    }
+                });
+            }
+            Job::ReadProfile {
+                photo,
+                request,
+                path,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::ReadProfile, photo)
+                        .and_then(|()| read_profile(&path));
+                    shared.send(Done::ProfileRead {
+                        photo,
+                        request,
+                        path,
+                        result,
+                    });
+                });
+            }
+            Job::Export {
+                id,
+                renderer,
+                scan,
+                doc,
+                spec,
+                meta,
+                dest,
+            } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                *lock(&self.shared.export) = Some(Arc::clone(&cancel));
+                let shared = Arc::clone(&self.shared);
+                // Its own thread: an export takes minutes, and must not
+                // hold a pool thread that tiles need. It renders its bands
+                // on the pool itself.
+                let spawned = thread::Builder::new().name("export".into()).spawn(move || {
+                    let result = shared.before_job(JobKind::Export, id).and_then(|()| {
+                        let report = |fraction: f32| {
+                            shared.send(Done::ExportProgress { id, fraction });
+                        };
+                        let p = Progress {
+                            report: &report,
+                            cancel: &cancel,
+                        };
+                        let meta = meta.as_ref();
+                        export(&renderer, &scan, &doc, &spec, meta, &dest, &shared.mem, &p)
+                            .map(|()| dest.clone())
+                            .map_err(|err| err.to_string())
+                    });
+                    // Level 0 is let go before the result is reported.
+                    drop((renderer, scan, doc));
+                    *lock(&shared.export) = None;
+                    shared.send(Done::Exported { id, result });
+                });
+                if spawned.is_err() {
+                    *lock(&self.shared.export) = None;
+                    self.shared.send(Done::Exported {
+                        id,
+                        result: Err("Couldn't start the export.".into()),
+                    });
+                }
+            }
+            Job::RememberFolder {
+                folder,
+                memory,
+                seq,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let mut written = lock(&shared.folder_writes);
+                    let newest = written.get(&folder).copied();
+                    if newest.is_some_and(|newest| newest >= seq) {
+                        return;
+                    }
+                    // Not being remembered is no reason to bother the
+                    // user: the folder simply starts from the defaults.
+                    if save_folder_memory(&shared.dirs.config, &folder, &memory).is_ok() {
+                        written.insert(folder, seq);
+                    }
+                });
+            }
+            Job::DisplayProfile { monitor, source } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let profile = read_display_profile(source);
+                    shared.send(Done::DisplayProfile { monitor, profile });
+                });
+            }
+        }
+    }
+
+    /// Stops the scan check that is running. Nothing is reported for it.
+    pub fn cancel_verify(&self) {
+        if let Some(cancel) = lock(&self.shared.verify).take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Stops the rebuild that is running. Nothing is reported for it.
+    /// Stops the export that is running: it reports `Cancelled`, and its
+    /// temporary file is deleted.
+    pub fn cancel_export(&self) {
+        if let Some(cancel) = lock(&self.shared.export).as_ref() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn cancel_rebuild(&self) {
+        if let Some(cancel) = lock(&self.shared.rebuild).take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// How many results are waiting for the next `poll`. A checkpoint for
+    /// tests that need a result to arrive in a particular pump.
+    #[doc(hidden)]
+    pub fn results_waiting(&self) -> usize {
+        lock(&self.shared.done).len()
+    }
+
+    /// Everything reported since the last call.
+    pub fn poll(&self) -> Vec<Done> {
+        std::mem::take(&mut *lock(&self.shared.done))
+    }
+
+    /// Stops the load in progress and forgets one that is waiting. Nothing
+    /// is reported for either.
+    pub fn cancel_load(&self) {
+        let mut slot = lock(&self.shared.load);
+        if let Some(cancel) = &slot.running {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        slot.pending = None;
+    }
+
+    /// Replaces the whole wanted list. Tiles no longer wanted are dropped
+    /// before they run; a tile already being drawn, or finished and
+    /// waiting, for the same generation is not started again.
+    pub fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
+        {
+            let mut tiles = lock(&self.shared.tiles);
+            if tiles.request.is_none() || tiles.generation != request.generation {
+                tiles.generation = request.generation;
+                // Finished tiles of an older generation will never be
+                // taken: they must not go on counting as in flight.
+                tiles.finished.clear();
+            }
+            tiles.request = Some(request.clone());
+            let generation = tiles.generation;
+            let wanted = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !tiles.rendering.contains(&(generation, *id))
+                        && !tiles.finished.iter().any(|(_, tile)| tile.id == *id)
+                })
+                .collect();
+            tiles.wanted = wanted;
+        }
+        dispatch(&self.shared);
+    }
+
+    /// Up to `max` finished tiles, with their generation. Tiles not taken
+    /// stay counted against [`MAX_TILES_IN_FLIGHT`].
+    pub fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
+        let taken: Vec<_> = {
+            let mut tiles = lock(&self.shared.tiles);
+            let count = max.min(tiles.finished.len());
+            tiles.finished.drain(..count).collect()
+        };
+        if !taken.is_empty() {
+            dispatch(&self.shared);
+        }
+        taken
+    }
+
+    #[doc(hidden)]
+    pub fn stats(&self) -> WorkerStats {
+        WorkerStats {
+            tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
+            tiles_skipped: self.shared.tiles_skipped.load(Ordering::SeqCst),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn tile_counts(&self) -> TileCounts {
+        let tiles = lock(&self.shared.tiles);
+        TileCounts {
+            wanted: tiles.wanted.len(),
+            rendering: tiles.rendering.len(),
+            finished: tiles.finished.len(),
+        }
+    }
+
+    /// While paused no tile is started. For tests.
+    #[doc(hidden)]
+    /// The thumbnails the strip wants, most wanted first: those in view,
+    /// then a screenful either side. Replaces the last list.
+    pub fn want_thumbs(&self, paths: &[PathBuf]) {
+        {
+            let mut thumbs = lock(&self.shared.thumbs);
+            let wanted: VecDeque<PathBuf> = paths
+                .iter()
+                .filter(|p| {
+                    !thumbs.making.contains(*p) && !thumbs.finished.iter().any(|(f, _)| f == *p)
+                })
+                .cloned()
+                .collect();
+            // A busy path that is no longer wanted is forgotten.
+            thumbs.retry_at.retain(|p, _| wanted.contains(p));
+            thumbs.wanted = wanted;
+        }
+        dispatch_thumbs(&self.shared);
+    }
+
+    /// The thumbnails made since last asked.
+    pub fn take_thumbs(&self) -> Vec<(PathBuf, Thumb)> {
+        std::mem::take(&mut lock(&self.shared.thumbs).finished)
+    }
+
+    /// Some wanted thumbnail is waiting to be tried again, because another
+    /// large file was being read: the strip should ask again shortly.
+    pub fn thumbs_waiting(&self) -> bool {
+        !lock(&self.shared.thumbs).retry_at.is_empty()
+    }
+
+    /// Tests: stops new thumbnails from being started.
+    #[doc(hidden)]
+    pub fn pause_thumbs(&self, paused: bool) {
+        lock(&self.shared.thumbs).paused = paused;
+        if !paused {
+            dispatch_thumbs(&self.shared);
+        }
+    }
+
+    pub fn pause_tiles(&self, paused: bool) {
+        lock(&self.shared.tiles).paused = paused;
+        if !paused {
+            dispatch(&self.shared);
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.shared.load);
+        slot.shutdown = true;
+        slot.pending = None;
+        if let Some(cancel) = &slot.running {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.shared.load_wanted.notify_all();
+        drop(slot);
+        // Nothing more will be wanted.
+        let mut tiles = lock(&self.shared.tiles);
+        tiles.wanted.clear();
+        tiles.request = None;
+    }
+}
+
+// ------------------------------------------------------------------ loads
+
+fn load_loop(shared: &Arc<Shared>) {
+    loop {
+        let (token, path, unsaved, cancel) = {
+            let mut slot = lock(&shared.load);
+            loop {
+                if slot.shutdown {
+                    return;
+                }
+                if let Some((token, path, unsaved)) = slot.pending.take() {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    slot.running = Some(Arc::clone(&cancel));
+                    break (token, path, unsaved, cancel);
+                }
+                slot = shared
+                    .load_wanted
+                    .wait(slot)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        shared.load_event(LoadEvent::Started(token));
+        let result = run_load(shared, token, &path, unsaved, &cancel).map(Box::new);
+        // A load that was told to stop is never reported, and whatever it
+        // had loaded goes before the next one starts.
+        let result = (!cancel.load(Ordering::SeqCst)).then_some(result);
+        shared.load_event(LoadEvent::Finished(token));
+        lock(&shared.load).running = None;
+        if let Some(result) = result {
+            shared.send(Done::Loaded { token, result });
+        }
+    }
+}
+
+/// The open sequence, through one handle on the file.
+fn run_load(
+    shared: &Shared,
+    token: u64,
+    path: &Path,
+    unsaved: Option<Unsaved>,
+    cancel: &AtomicBool,
+) -> Result<LoadedPhoto, String> {
+    shared.before_job(JobKind::Load, token)?;
+    let text = |err: EngineError| err.to_string();
+    let mut src = SourceFile::open(path).map_err(text)?;
+    let opened = src.stamp().map_err(|err| text(err.into()))?;
+    let header = src.header().map_err(text)?;
+    let channels = header.image.channels;
+    let fingerprint = src
+        .fingerprint(header.image.width, header.image.height)
+        .map_err(|err| text(err.into()))?;
+
+    // The stored edits come first: they decide the input profile, and so
+    // how the reduced levels are averaged.
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let remembered = load_folder_memory(&shared.dirs.config, folder);
+    let (state, outcome) = PhotoState::open(
+        token,
+        path,
+        &header,
+        fingerprint,
+        opened,
+        unsaved,
+        shared.store.as_ref(),
+        &shared.dirs.data,
+        remembered.film.as_ref(),
+    );
+    // Stored edits that name a profile this scan cannot use (they may have
+    // been made for another file) must not stop the photo opening. The
+    // renderer applies the same rule, so what opens can also be drawn.
+    let (profile, notice, _) =
+        resolve_effective_input_profile(&header.meta, channels, state.doc()).map_err(text)?;
+    let lin = Linearizer::from_profile(&profile);
+
+    // Everything the load will allocate is granted here, before the first
+    // buffer, so it can never be refused part-way through.
+    let grant = grant_memory(shared, token, &header, cancel)?;
+
+    let last_percent = AtomicU32::new(0);
+    let report = |fraction: f32| {
+        let percent = (fraction.clamp(0.0, 1.0) * 100.0) as u32;
+        let went_up = last_percent.fetch_max(percent, Ordering::SeqCst) < percent;
+        if went_up && !cancel.load(Ordering::SeqCst) {
+            shared.send(Done::LoadProgress { token, fraction });
+        }
+    };
+    let progress = Progress {
+        report: &report,
+        cancel,
+    };
+    let after_band = |rows: u32| shared.load_event(LoadEvent::Band(token, rows));
+    let hooks = LoadHooks {
+        after_band: Some(&after_band),
+        ..LoadHooks::default()
+    };
+    let scan = load_scan_hooked(
+        &mut src,
+        opened,
+        &lin,
+        profile.hash(),
+        grant,
+        &progress,
+        &hooks,
+    )
+    .map_err(text)?;
+    // The worker does not touch the tile cache: the session names the scan
+    // there when it installs the photo, so a load that fails or is
+    // cancelled has thrown nothing away.
+    let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&shared.cache)));
+    Ok(LoadedPhoto {
+        photo: token,
+        scan,
+        renderer,
+        state,
+        outcome,
+        notice,
+        remembered,
+    })
+}
+
+// ------------------------------------------------------------- other jobs
+
+impl Shared {
+    fn before_job(&self, kind: JobKind, id: u64) -> Result<(), String> {
+        match &self.hooks.before_job {
+            Some(before_job) => before_job(kind, id),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Makes a new stop flag the running one, and stops the one it replaces.
+fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(old) = lock(slot).replace(Arc::clone(&cancel)) {
+        old.store(true, Ordering::SeqCst);
+    }
+    cancel
+}
+
+/// The scan's whole-file hash. `None` if the check was stopped.
+fn verify_scan(
+    shared: &Shared,
+    photo: PhotoId,
+    path: &Path,
+    expected: SourceStamp,
+    cancel: &AtomicBool,
+) -> Option<Result<String, VerifyFailure>> {
+    if let Err(why) = shared.before_job(JobKind::VerifyScan, photo) {
+        return Some(Err(VerifyFailure::Other(why)));
+    }
+    match hash_source(path, expected, cancel) {
+        Ok(Some(hash)) => Some(Ok(hash)),
+        Ok(None) => None,
+        Err(EngineError::SourceChanged) => Some(Err(VerifyFailure::SourceChanged)),
+        Err(err) => Some(Err(VerifyFailure::Other(err.to_string()))),
+    }
+}
+
+/// New reduced levels for `scan`, from level 0 in memory.
+fn rebuild(
+    shared: &Shared,
+    photo: PhotoId,
+    scan: &Scan,
+    profile: &IccProfile,
+    cancel: &AtomicBool,
+) -> Result<Rebuilt, String> {
+    shared.before_job(JobKind::Rebuild, photo)?;
+    let level0 = &scan.level0;
+    let too_large = |bytes: u64| {
+        EngineError::TooLarge {
+            needed_mb: bytes.div_ceil(1 << 20),
+        }
+        .to_string()
+    };
+    let needed = reduced_bytes_needed(level0.width, level0.height, level0.channels, level0.depth())
+        .ok_or_else(|| too_large(u64::MAX))?;
+    // The old levels stay on screen until the new ones are ready, so for a
+    // moment both exist; the ledger has to have room for that.
+    let grant = shared
+        .mem
+        .reserve(needed)
+        .ok_or_else(|| too_large(needed))?;
+    let lin = Linearizer::from_profile(profile);
+    let progress = Progress {
+        report: &|_| {},
+        cancel,
+    };
+    let reduced = build_reduced(level0, &lin, profile.hash(), grant, &progress)
+        .map_err(|err| err.to_string())?;
+    let scan = scan.with_reduced(reduced);
+    let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&shared.cache)));
+    Ok(Rebuilt { scan, renderer })
+}
+
+/// A colour profile from a file, as a choice the document can hold.
+fn read_profile(path: &Path) -> Result<InputProfileChoice, String> {
+    /// The most a stored profile may be (the sidecar's own limit).
+    const MAX_BYTES: u64 = 16 << 20;
+    let unreadable = |err: std::io::Error| format!("Couldn't read that profile ({err}).");
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("That file is too large to be a colour profile.".into());
+    }
+    let profile = IccProfile::from_bytes(&bytes).map_err(|err| err.to_string())?;
+    let name = match profile.description().trim() {
+        "" => path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Custom profile".into()),
+        description => description.to_string(),
+    };
+    Ok(InputProfileChoice::Custom {
+        name,
+        icc_base64: STANDARD.encode(&bytes).into(),
+    })
+}
+
+/// The whole of what loading this scan needs, from the ledger.
+///
+/// Bigger than the whole budget: fails at once. Refused for now: says so
+/// with [`Done::NeedsMemory`], then asks again every 50 ms for up to five
+/// seconds, allocating nothing meanwhile.
+fn grant_memory(
+    shared: &Shared,
+    token: u64,
+    header: &ScanHeader,
+    cancel: &AtomicBool,
+) -> Result<Reservation, String> {
+    let too_large = |bytes: u64| {
+        EngineError::TooLarge {
+            needed_mb: bytes.div_ceil(1 << 20),
+        }
+        .to_string()
+    };
+    let needed = scan_bytes_needed(header).ok_or_else(|| too_large(u64::MAX))?;
+    if !shared.mem.could_ever_fit(needed) {
+        return Err(too_large(needed));
+    }
+    if let Some(grant) = shared.mem.reserve(needed) {
+        return Ok(grant);
+    }
+    shared.send(Done::NeedsMemory {
+        token,
+        needed_bytes: needed,
+    });
+    let deadline = Instant::now() + shared.hooks.memory_wait.unwrap_or(MEMORY_WAIT);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(MEMORY_ASK_EVERY.min(left));
+        if cancel.load(Ordering::SeqCst) {
+            return Err(EngineError::Cancelled.to_string());
+        }
+        if let Some(grant) = shared.mem.reserve(needed) {
+            return Ok(grant);
+        }
+        if Instant::now() >= deadline {
+            return Err(NO_MEMORY_YET.into());
+        }
+    }
+}
+
+// ------------------------------------------------------------------ tiles
+
+/// Starts wanted tiles while there is room for them.
+/// Starts wanted thumbnails, up to [`MAX_THUMB_JOBS`] at once, skipping
+/// any whose retry time has not come.
+fn dispatch_thumbs(shared: &Arc<Shared>) {
+    loop {
+        let path = {
+            let mut thumbs = lock(&shared.thumbs);
+            if thumbs.paused || thumbs.making.len() >= MAX_THUMB_JOBS {
+                return;
+            }
+            let now = Instant::now();
+            let due =
+                |thumbs: &Thumbs, p: &PathBuf| thumbs.retry_at.get(p).is_none_or(|at| *at <= now);
+            let Some(at) = thumbs.wanted.iter().position(|p| due(&thumbs, p)) else {
+                return;
+            };
+            let Some(path) = thumbs.wanted.remove(at) else {
+                return;
+            };
+            thumbs.making.insert(path.clone());
+            path
+        };
+        let shared_for_job = Arc::clone(shared);
+        shared
+            .pool
+            .spawn(move || make_one_thumb(&shared_for_job, path));
+    }
+}
+
+/// Makes one thumbnail. A busy one goes back on the wanted list, if it is
+/// still wanted, to be tried again later; nothing of it is kept.
+fn make_one_thumb(shared: &Arc<Shared>, path: PathBuf) {
+    let thumb = make_thumb(&path, &shared.dirs.cache);
+    {
+        let mut thumbs = lock(&shared.thumbs);
+        thumbs.making.remove(&path);
+        if thumb == Thumb::Busy {
+            thumbs
+                .retry_at
+                .insert(path.clone(), Instant::now() + THUMB_RETRY);
+            thumbs.wanted.push_back(path);
+        } else {
+            thumbs.retry_at.remove(&path);
+            thumbs.finished.push((path, thumb));
+        }
+    }
+    (shared.wake)();
+    dispatch_thumbs(shared);
+}
+
+fn dispatch(shared: &Arc<Shared>) {
+    loop {
+        let (generation, id) = {
+            let mut tiles = lock(&shared.tiles);
+            if tiles.paused || tiles.in_flight() >= MAX_TILES_IN_FLIGHT {
+                return;
+            }
+            let Some(id) = tiles.wanted.pop_front() else {
+                return;
+            };
+            let generation = tiles.generation;
+            tiles.rendering.insert((generation, id));
+            (generation, id)
+        };
+        let for_tile = Arc::clone(shared);
+        shared
+            .pool
+            .spawn(move || render_tile(&for_tile, generation, id));
+    }
+}
+
+/// Draws one tile, unless it has gone stale since it was handed to the
+/// pool: then it returns at once, and is never drawn and thrown away.
+fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
+    let request = {
+        let tiles = lock(&shared.tiles);
+        (tiles.generation == generation)
+            .then(|| tiles.request.clone())
+            .flatten()
+    };
+    // Only from here until the tile is drawn is the photo held.
+    let renderer = request
+        .as_ref()
+        .and_then(|request| request.renderer.upgrade());
+    let tile = match (&request, renderer) {
+        (Some(request), Some(renderer)) => {
+            if let Some(before_tile) = &shared.hooks.before_tile {
+                before_tile(id);
+            }
+            shared.tiles_rendered.fetch_add(1, Ordering::SeqCst);
+            renderer
+                .display_tile(&request.doc, id, &request.display)
+                .ok()
+        }
+        _ => {
+            shared.tiles_skipped.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    };
+    {
+        let mut tiles = lock(&shared.tiles);
+        tiles.rendering.remove(&(generation, id));
+        if let Some(tile) = tile
+            && tiles.generation == generation
+        {
+            tiles.finished.push((generation, tile));
+        }
+    }
+    dispatch(shared);
+    (shared.wake)();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Gate;
+    use pe_testkit::{Chan, Depth, Endian, PageSpec, write_tiff};
+    use std::fs;
+    use std::sync::atomic::AtomicUsize;
+
+    const MIB: u64 = 1 << 20;
+
+    struct Harness {
+        worker: Worker,
+        cache: Arc<TileCache>,
+        mem: Arc<ScanMemory>,
+        seen: Vec<Done>,
+        /// The app's own folders, for the life of the test.
+        home: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn new(budget: u64) -> Self {
+            Self::with_hooks(budget, WorkerHooks::default())
+        }
+
+        fn with_hooks(budget: u64, hooks: WorkerHooks) -> Self {
+            let cache = Arc::new(TileCache::new(256 * MIB));
+            let mem = ScanMemory::new(budget);
+            let home = tempfile::tempdir().unwrap();
+            let dirs = AppDirs {
+                config: home.path().join("config"),
+                cache: home.path().join("cache"),
+                data: home.path().join("data"),
+                documents: home.path().join("documents"),
+            };
+            let worker = Worker::with_hooks(
+                Arc::clone(&cache),
+                Arc::clone(&mem),
+                Arc::new(crate::photo_state::DiskStore),
+                dirs,
+                || {},
+                hooks,
+            );
+            Harness {
+                worker,
+                cache,
+                mem,
+                seen: Vec::new(),
+                home,
+            }
+        }
+
+        fn pump(&mut self) {
+            self.seen.extend(self.worker.poll());
+        }
+
+        fn wait(&mut self, what: &str, mut ready: impl FnMut(&Harness) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.pump();
+                if ready(self) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn has_loaded(&self, token: u64) -> bool {
+            self.seen
+                .iter()
+                .any(|done| matches!(done, Done::Loaded { token: t, .. } if *t == token))
+        }
+
+        fn needs_memory(&self, token: u64) -> bool {
+            self.seen
+                .iter()
+                .any(|done| matches!(done, Done::NeedsMemory { token: t, .. } if *t == token))
+        }
+
+        fn progress_seen(&self, token: u64) -> bool {
+            self.seen
+                .iter()
+                .any(|done| matches!(done, Done::LoadProgress { token: t, .. } if *t == token))
+        }
+
+        /// Waits for the result of load `token` and takes it.
+        fn loaded(&mut self, token: u64) -> Result<LoadedPhoto, String> {
+            self.wait("a load to finish", |h| h.has_loaded(token));
+            let at = self
+                .seen
+                .iter()
+                .position(|done| matches!(done, Done::Loaded { token: t, .. } if *t == token))
+                .unwrap();
+            match self.seen.remove(at) {
+                Done::Loaded { result, .. } => result.map(|photo| *photo),
+                _ => unreachable!(),
+            }
+        }
+
+        fn load(&mut self, token: u64, path: &Path) {
+            self.worker.submit(Job::Load {
+                token,
+                path: path.to_path_buf(),
+                unsaved: None,
+            });
+        }
+
+        fn open(&mut self, token: u64, path: &Path) -> LoadedPhoto {
+            self.load(token, path);
+            self.loaded(token).unwrap()
+        }
+
+        fn wait_for_tiles_to_settle(&mut self, finished: usize) {
+            self.wait("the tiles to settle", |h| {
+                let counts = h.worker.tile_counts();
+                counts.rendering == 0 && counts.finished == finished
+            });
+        }
+    }
+
+    fn fixture(dir: &Path, name: &str, width: u32, height: u32, chan: Chan) -> PathBuf {
+        let path = dir.join(name);
+        let page = PageSpec::new(width, height, Depth::U8, chan);
+        fs::write(&path, write_tiff(&[page], Endian::Little)).unwrap();
+        path
+    }
+
+    fn rgb(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
+        fixture(dir, name, width, height, Chan::Rgb)
+    }
+
+    /// A grey strip one tile high and `tiles` tiles wide.
+    fn strip_of_tiles(dir: &Path, tiles: u32) -> PathBuf {
+        fixture(
+            dir,
+            "strip.tif",
+            tiles * pe_engine::TILE,
+            pe_engine::TILE,
+            Chan::Gray,
+        )
+    }
+
+    /// What the ledger must grant to load the scan at `path`.
+    fn needed(path: &Path) -> u64 {
+        let header = SourceFile::open(path).unwrap().header().unwrap();
+        scan_bytes_needed(&header).unwrap()
+    }
+
+    fn request(photo: &LoadedPhoto, generation: u64) -> TileRequest {
+        TileRequest {
+            generation,
+            renderer: Arc::downgrade(&photo.renderer),
+            doc: Arc::clone(photo.state.doc()),
+            display: IccProfile::srgb(),
+        }
+    }
+
+    fn all_tiles(photo: &LoadedPhoto) -> Vec<TileId> {
+        let (width, height) = photo.renderer.output_size(photo.state.doc(), 0);
+        photo
+            .renderer
+            .tiles_in(photo.state.doc(), 0, 0, 0, width, height)
+    }
+
+    #[test]
+    fn stale_generation_is_dropped() {
+        assert!(!is_current(3, 4));
+        assert!(is_current(4, 4));
+    }
+
+    #[test]
+    fn stale_load_token_is_dropped() {
+        assert!(!accept_load(1, 2));
+        assert!(accept_load(2, 2));
+    }
+
+    #[test]
+    fn load_job_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let mut h = Harness::new(64 * MIB);
+
+        let photo = h.open(1, &path);
+
+        assert_eq!(photo.photo, 1);
+        assert_eq!(photo.notice, Some(Notice::AssumedSrgb));
+        assert_eq!(
+            (photo.scan.level0.width, photo.scan.level0.height),
+            (600, 400)
+        );
+        assert!(h.progress_seen(1), "no progress was reported");
+    }
+
+    #[test]
+    fn load_of_garbage_reports_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.tif");
+        fs::write(&path, "This is not a picture at all.").unwrap();
+        let expected = SourceFile::open(&path)
+            .unwrap()
+            .header()
+            .unwrap_err()
+            .to_string();
+        let mut h = Harness::new(64 * MIB);
+
+        h.load(1, &path);
+
+        assert_eq!(h.loaded(1).unwrap_err(), expected);
+        assert_eq!(h.mem.used(), 0);
+    }
+
+    #[test]
+    fn stale_tile_requests_are_skipped_not_rendered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(ids.len(), 40);
+
+        h.worker.pause_tiles(true);
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..4]);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(4);
+
+        assert_eq!(h.worker.stats().tiles_rendered, 4);
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert_eq!(taken.len(), 4);
+        assert!(taken.iter().all(|(generation, _)| *generation == 2));
+    }
+
+    #[test]
+    fn a_tile_started_for_an_old_generation_is_not_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_tile: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        // Generation 1 fills the pool and the cap; some of its tiles are
+        // dispatched but have not started when generation 2 arrives.
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait("a tile to start", |_| gate.arrived() > 0);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..2]);
+        gate.open();
+        h.wait_for_tiles_to_settle(2);
+
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert!(taken.iter().all(|(generation, _)| *generation == 2));
+        let stats = h.worker.stats();
+        // Whatever had been handed to the pool for generation 1 and had not
+        // begun was skipped, not drawn.
+        assert_eq!(
+            stats.tiles_rendered + stats.tiles_skipped,
+            MAX_TILES_IN_FLIGHT as u64 + 2
+        );
+        assert!(stats.tiles_skipped > 0, "{stats:?}");
+    }
+
+    #[test]
+    fn duplicate_wants_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_tile: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        let wanted = request(&photo, 1);
+
+        for _ in 0..10 {
+            h.worker.want_tiles(&wanted, &ids[..4]);
+            thread::sleep(Duration::from_millis(2));
+        }
+        gate.open();
+        h.wait_for_tiles_to_settle(4);
+        // Finished and waiting: still not started again.
+        for _ in 0..10 {
+            h.worker.want_tiles(&wanted, &ids[..4]);
+        }
+        h.wait_for_tiles_to_settle(4);
+
+        assert_eq!(h.worker.stats().tiles_rendered, 4);
+    }
+
+    #[test]
+    fn in_flight_cap_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(ids.len(), 64);
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(h.worker.stats().tiles_rendered, MAX_TILES_IN_FLIGHT as u64);
+
+        assert_eq!(h.worker.take_tiles(8).len(), 8);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            h.worker.stats().tiles_rendered,
+            MAX_TILES_IN_FLIGHT as u64 + 8
+        );
+    }
+
+    #[test]
+    fn dropping_a_photo_frees_its_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        assert_eq!(h.mem.used(), needed(&path));
+        let wanted = request(&photo, 1);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&wanted, &ids);
+        drop(photo);
+        h.wait("the pool to go idle", |h| {
+            h.worker.tile_counts().rendering == 0
+        });
+
+        // The wanted list was never cleared, and still frees nothing.
+        assert_eq!(h.mem.used(), 0);
+    }
+
+    #[test]
+    fn second_load_waits_for_the_first_to_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 600, 400);
+        let b = rgb(dir.path(), "b.tif", 500, 300);
+        let gate = Arc::new(Gate::default());
+        let live = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let hooks = WorkerHooks {
+            on_load: Some({
+                let (gate, live, most) = (Arc::clone(&gate), Arc::clone(&live), Arc::clone(&most));
+                Arc::new(move |event| match event {
+                    LoadEvent::Started(_) => {
+                        let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                    }
+                    // Hold the first load part-way through its rows.
+                    LoadEvent::Band(1, _) => gate.pass(),
+                    LoadEvent::Band(..) => {}
+                    LoadEvent::Finished(_) => {
+                        live.fetch_sub(1, Ordering::SeqCst);
+                    }
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+
+        h.load(1, &a);
+        h.wait("the first load to be part-way", |_| gate.arrived() > 0);
+        h.load(2, &b);
+        thread::sleep(Duration::from_millis(100));
+        h.pump();
+        // The second has not begun while the first still holds its buffers.
+        assert_eq!(h.mem.used(), needed(&a));
+        assert!(!h.progress_seen(2));
+        gate.open();
+
+        let photo = h.loaded(2).unwrap();
+        assert_eq!(photo.scan.level0.width, 500);
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+        assert!(!h.has_loaded(1), "the cancelled load was reported");
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+        assert_eq!(h.mem.used(), needed(&b));
+    }
+
+    #[test]
+    fn load_waits_until_memory_is_really_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 600, 400);
+        let b = rgb(dir.path(), "b.tif", 600, 400);
+        // Room for one of them, not two.
+        let mut h = Harness::new(needed(&a) * 3 / 2);
+        let photo = h.open(1, &a);
+
+        h.load(2, &b);
+        h.wait("the load to ask for memory", |h| h.needs_memory(2));
+        // Nobody reacts for a while: the load holds nothing and has
+        // allocated nothing.
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            h.pump();
+            assert_eq!(h.mem.used(), needed(&a));
+            assert!(!h.progress_seen(2));
+            assert!(!h.has_loaded(2));
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(photo);
+
+        let photo = h.loaded(2).unwrap();
+        assert_eq!(photo.photo, 2);
+        assert_eq!(h.mem.used(), needed(&b));
+    }
+
+    #[test]
+    fn scan_bigger_than_the_budget_fails_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 100, 100);
+        let big = rgb(dir.path(), "big.tif", 600, 400);
+        let mut h = Harness::new(needed(&big) - 1);
+        let photo = h.open(1, &a);
+
+        h.load(2, &big);
+        let message = h.loaded(2).unwrap_err();
+
+        assert!(message.contains("enough memory"), "{message}");
+        assert!(!h.needs_memory(2));
+        // The open photo is untouched.
+        assert_eq!(h.mem.used(), needed(&a));
+        assert_eq!(photo.scan.level0.width, 100);
+    }
+
+    #[test]
+    fn failed_load_does_not_empty_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 1100, 700);
+        let garbage = dir.path().join("garbage.tif");
+        fs::write(&garbage, [7u8; 300]).unwrap();
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &a);
+        // What the session does when it installs a photo.
+        h.cache.set_scan(photo.scan.id);
+        let display = IccProfile::srgb();
+        let draw = |photo: &LoadedPhoto| {
+            for id in all_tiles(photo) {
+                photo
+                    .renderer
+                    .display_tile(photo.state.doc(), id, &display)
+                    .unwrap();
+            }
+        };
+        draw(&photo);
+        let made = photo.renderer.stats().working_tiles_made;
+        assert!(made > 0);
+
+        h.load(2, &garbage);
+        assert!(h.loaded(2).is_err());
+
+        draw(&photo);
+        assert_eq!(photo.renderer.stats().working_tiles_made, made);
+    }
+
+    #[test]
+    fn load_gives_up_if_memory_is_never_freed() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 600, 400);
+        let b = rgb(dir.path(), "b.tif", 600, 400);
+        let hooks = WorkerHooks {
+            memory_wait: Some(Duration::from_millis(200)),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(needed(&a) * 3 / 2, hooks);
+        let photo = h.open(1, &a);
+
+        h.load(2, &b);
+        let message = h.loaded(2).unwrap_err();
+
+        assert_eq!(message, NO_MEMORY_YET);
+        assert!(h.needs_memory(2));
+        assert_eq!(h.mem.used(), needed(&a));
+        drop(photo);
+    }
+
+    #[test]
+    fn tile_in_flight_delays_release_not_correctness() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 600, 400);
+        let b = rgb(dir.path(), "b.tif", 600, 400);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_tile: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(needed(&a) * 3 / 2, hooks);
+        let photo = h.open(1, &a);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&request(&photo, 1), &ids[..1]);
+        h.wait("the tile to start", |_| gate.arrived() > 0);
+        drop(photo);
+        h.load(2, &b);
+        h.wait("the load to ask for memory", |h| h.needs_memory(2));
+        thread::sleep(Duration::from_millis(200));
+        h.pump();
+        // The tile being drawn still holds the scan, so the load waits.
+        assert_eq!(h.mem.used(), needed(&a));
+        assert!(!h.has_loaded(2));
+
+        gate.open();
+        let photo = h.loaded(2).unwrap();
+        assert_eq!(photo.photo, 2);
+        assert_eq!(h.mem.used(), needed(&b));
+    }
+
+    impl Harness {
+        /// Waits for a report that `pick` accepts and takes it.
+        fn take(&mut self, what: &str, pick: impl Fn(&Done) -> bool) -> Done {
+            self.wait(what, |h| h.seen.iter().any(&pick));
+            let at = self.seen.iter().position(&pick).unwrap();
+            self.seen.remove(at)
+        }
+
+        fn verified(&mut self) -> Result<String, VerifyFailure> {
+            match self.take("the scan check", |d| matches!(d, Done::ScanVerified { .. })) {
+                Done::ScanVerified { result, .. } => result,
+                _ => unreachable!(),
+            }
+        }
+
+        fn rebuilt(&mut self) -> (RebuildId, Result<Box<Rebuilt>, String>) {
+            match self.take("the rebuild", |d| matches!(d, Done::Rebuilt { .. })) {
+                Done::Rebuilt { id, result, .. } => (id, result),
+                _ => unreachable!(),
+            }
+        }
+
+        fn profile_read(&mut self) -> Result<InputProfileChoice, String> {
+            match self.take("the profile", |d| matches!(d, Done::ProfileRead { .. })) {
+                Done::ProfileRead { result, .. } => result,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn rebuild_job(photo: &LoadedPhoto, id: u64, profile: &IccProfile) -> Job {
+        Job::Rebuild {
+            photo: photo.photo,
+            id: RebuildId(id),
+            scan: photo.scan.clone(),
+            profile: profile.clone(),
+            key: photo.state.rebuild_key(),
+        }
+    }
+
+    #[test]
+    fn load_reads_the_stored_edits() {
+        use crate::photo_state::ScanMatch;
+        use crate::save_queue::SidecarWriter;
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let mut h = Harness::new(64 * MIB);
+
+        let LoadedPhoto {
+            mut state, outcome, ..
+        } = h.open(1, &path);
+        assert_eq!(outcome, OpenOutcome::Fresh);
+        assert_eq!(state.photo, 1);
+
+        // Edits saved the way the app saves them.
+        state.edit(|doc| doc.geometry = doc.geometry.rotate_cw());
+        let request = state.snapshot(None, &h.home.path().join("data"));
+        crate::disk_writer::DiskWriter::new()
+            .write(&request)
+            .unwrap();
+        let photo = h.open(2, &path);
+        assert_eq!(photo.outcome, OpenOutcome::Loaded);
+        assert_eq!(photo.state.doc().geometry.quarter_turns, 1);
+        assert_eq!(photo.state.scan_match, ScanMatch::Trusted);
+        drop(photo);
+
+        // Edits that exist only in memory are used instead of the disk.
+        let mut newer = request.sidecar.clone();
+        newer.versions[0].doc.geometry.quarter_turns = 3;
+        h.worker.submit(Job::Load {
+            token: 3,
+            path: path.clone(),
+            unsaved: Some(Unsaved {
+                sidecar: newer,
+                carried: false,
+                over: None,
+            }),
+        });
+        let photo = h.loaded(3).unwrap();
+        assert_eq!(photo.outcome, OpenOutcome::FromQueue);
+        assert_eq!(photo.state.doc().geometry.quarter_turns, 3);
+    }
+
+    #[test]
+    fn verify_reports_the_hash_or_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &path);
+        let expected = photo.scan.source;
+        let check = |h: &Harness| {
+            h.worker.submit(Job::VerifyScan {
+                photo: 1,
+                path: path.clone(),
+                expected,
+            })
+        };
+
+        check(&h);
+        let hash = hash_source(&path, expected, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.verified(), Ok(hash));
+
+        // The file is no longer the one that was loaded.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"more");
+        fs::write(&path, bytes).unwrap();
+        check(&h);
+        assert_eq!(h.verified(), Err(VerifyFailure::SourceChanged));
+
+        // The file has gone.
+        fs::remove_file(&path).unwrap();
+        check(&h);
+        assert!(matches!(h.verified(), Err(VerifyFailure::Other(_))));
+    }
+
+    #[test]
+    fn a_stopped_check_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::VerifyScan {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker.submit(Job::VerifyScan {
+            photo: 1,
+            path: path.clone(),
+            expected: photo.scan.source,
+        });
+        h.wait("the check to start", |_| gate.arrived() > 0);
+        h.worker.cancel_verify();
+        gate.open();
+        thread::sleep(Duration::from_millis(100));
+        h.pump();
+
+        assert!(
+            !h.seen
+                .iter()
+                .any(|done| matches!(done, Done::ScanVerified { .. }))
+        );
+    }
+
+    #[test]
+    fn rebuild_makes_new_levels_for_the_same_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &path);
+        let adobe = IccProfile::adobe_rgb();
+        let reduced_bytes: u64 = 3 * (550 * 350 + 275 * 175);
+
+        h.worker.submit(rebuild_job(&photo, 5, &adobe));
+        let (id, result) = h.rebuilt();
+        let rebuilt = result.unwrap();
+
+        assert_eq!(id, RebuildId(5));
+        assert_eq!(rebuilt.scan.id, photo.scan.id);
+        assert!(Arc::ptr_eq(&rebuilt.scan.level0, &photo.scan.level0));
+        assert_eq!(rebuilt.scan.reduced.built_for, adobe.hash());
+        assert_ne!(photo.scan.reduced.built_for, adobe.hash());
+        assert_eq!(rebuilt.scan.level_count(), photo.scan.level_count());
+        // Old and new levels both exist until the old photo is let go.
+        assert_eq!(h.mem.used(), needed(&path) + reduced_bytes);
+        drop(photo);
+        assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    #[test]
+    fn a_rebuild_that_is_replaced_or_stopped_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::Rebuild {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker
+            .submit(rebuild_job(&photo, 1, &IccProfile::adobe_rgb()));
+        h.wait("the first rebuild to start", |_| gate.arrived() == 1);
+        h.worker
+            .submit(rebuild_job(&photo, 2, &IccProfile::prophoto()));
+        gate.open();
+        let (id, result) = h.rebuilt();
+        assert_eq!(id, RebuildId(2));
+        assert!(result.is_ok());
+
+        gate.close();
+        h.worker
+            .submit(rebuild_job(&photo, 3, &IccProfile::adobe_rgb()));
+        h.wait("the third rebuild to start", |_| gate.arrived() == 3);
+        h.worker.cancel_rebuild();
+        gate.open();
+        // Everything it held is let go, and nothing is said.
+        drop(result);
+        h.wait("the rebuild to let go", |h| h.mem.used() == needed(&path));
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+        assert!(
+            !h.seen
+                .iter()
+                .any(|done| matches!(done, Done::Rebuilt { .. }))
+        );
+    }
+
+    #[test]
+    fn a_rebuild_with_no_memory_fails_and_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let mut h = Harness::new(needed(&path));
+        let photo = h.open(1, &path);
+
+        h.worker
+            .submit(rebuild_job(&photo, 1, &IccProfile::adobe_rgb()));
+        let (_, result) = h.rebuilt();
+
+        let message = result.unwrap_err();
+        assert!(message.contains("enough memory"), "{message}");
+        assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    #[test]
+    fn read_profile_gives_a_choice_the_document_can_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let adobe = IccProfile::adobe_rgb();
+        let good = dir.path().join("adobe.icc");
+        fs::write(&good, adobe.bytes()).unwrap();
+        let garbage = dir.path().join("garbage.icc");
+        fs::write(&garbage, [3u8; 500]).unwrap();
+        let mut h = Harness::new(MIB);
+        let read = |h: &Harness, path: &Path| {
+            h.worker.submit(Job::ReadProfile {
+                photo: 1,
+                request: 1,
+                path: path.to_path_buf(),
+            })
+        };
+
+        read(&h, &good);
+        match h.profile_read().unwrap() {
+            InputProfileChoice::Custom { name, icc_base64 } => {
+                assert!(name.contains("Adobe RGB"), "{name}");
+                assert_eq!(STANDARD.decode(&*icc_base64).unwrap(), adobe.bytes());
+            }
+            other => panic!("{other:?}"),
+        }
+
+        read(&h, &garbage);
+        assert!(h.profile_read().is_err());
+        read(&h, &dir.path().join("missing.icc"));
+        let message = h.profile_read().unwrap_err();
+        assert!(
+            message.starts_with("Couldn't read that profile"),
+            "{message}"
+        );
+    }
+
+    /// Takes finished thumbnails until `want` paths have one.
+    fn thumbs_for(h: &mut Harness, want: usize) -> Vec<(PathBuf, Thumb)> {
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while got.len() < want {
+            got.extend(h.worker.take_thumbs());
+            assert!(Instant::now() < deadline, "only {} thumbnails", got.len());
+            thread::sleep(Duration::from_millis(2));
+        }
+        got
+    }
+
+    #[test]
+    fn thumb_wanted_list_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (1..=40)
+            .map(|i| rgb(dir.path(), &format!("s{i}.tif"), 64, 48))
+            .collect();
+        let mut h = Harness::new(MIB);
+        h.worker.pause_thumbs(true);
+        h.worker.want_thumbs(&paths[0..20]);
+        h.worker.want_thumbs(&paths[29..40]);
+        h.worker.pause_thumbs(false);
+        let got = thumbs_for(&mut h, 11);
+        thread::sleep(Duration::from_millis(50));
+        let late = h.worker.take_thumbs();
+        assert!(late.is_empty(), "{} more", late.len());
+        let mut made: Vec<&PathBuf> = got.iter().map(|(p, _)| p).collect();
+        made.sort();
+        let mut wanted: Vec<&PathBuf> = paths[29..40].iter().collect();
+        wanted.sort();
+        assert_eq!(made, wanted);
+        assert!(got.iter().all(|(_, t)| matches!(t, Thumb::Ready { .. })));
+    }
+
+    #[test]
+    fn display_profile_is_read_off_the_ui_thread() {
+        let mut h = Harness::new(MIB);
+        let p3 = IccProfile::display_p3();
+        h.worker.submit(Job::DisplayProfile {
+            monitor: MonitorId(7),
+            source: ProfileSource::Bytes(p3.bytes().to_vec()),
+        });
+        match h.take("the display profile", |d| {
+            matches!(d, Done::DisplayProfile { .. })
+        }) {
+            Done::DisplayProfile { monitor, profile } => {
+                assert_eq!(monitor, MonitorId(7));
+                assert_eq!(profile, p3);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn cancel_load_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = rgb(dir.path(), "a.tif", 600, 400);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            on_load: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |event| {
+                    if matches!(event, LoadEvent::Band(..)) {
+                        gate.pass();
+                    }
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+
+        h.load(1, &a);
+        h.wait("the load to be part-way", |_| gate.arrived() > 0);
+        h.worker.cancel_load();
+        gate.open();
+        h.wait("the load to let go", |h| h.mem.used() == 0);
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+
+        assert!(!h.has_loaded(1));
+    }
+}

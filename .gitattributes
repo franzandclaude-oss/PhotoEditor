@@ -1,0 +1,4 @@
+*.tif binary
+*.tiff binary
+*.xmp -text
+*.pedit binary

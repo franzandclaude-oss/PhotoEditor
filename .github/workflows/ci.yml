@@ -1,0 +1,44 @@
+name: CI
+
+# Run only when asked (Actions tab → CI → Run workflow, or
+# `gh workflow run CI --ref <branch>`), and only on Windows. This is a
+# private repository with a monthly allowance of minutes: every push used
+# to run Windows and macOS, and used most of it in two days. The Mac gates
+# run locally before every commit; this checks Windows, at milestones and
+# before a hand check on the PC.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup reads rust-toolchain.toml and installs the toolchain with
+      # rustfmt and clippy.
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Licences
+        run: cargo deny check licenses
