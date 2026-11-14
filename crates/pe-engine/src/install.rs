@@ -180,6 +180,23 @@ mod tests {
         }
     }
 
+    /// Run by hand with `PE_SMALL_DISK` on a disk with under 8 MB free:
+    /// a copy that runs out of space empties its own file and leaves it,
+    /// and its source.
+    #[test]
+    #[ignore = "needs PE_SMALL_DISK"]
+    fn a_failed_copy_leaves_its_own_file_empty() {
+        let small = std::env::var_os("PE_SMALL_DISK").expect("PE_SMALL_DISK");
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("big");
+        fs::write(&from, vec![7u8; 8 << 20]).unwrap();
+        let to = Path::new(&small).join("copy");
+        let got = copy_into_new(&from, &to);
+        assert!(got.is_err(), "the copy fitted");
+        assert_eq!(fs::read(&from).unwrap().len(), 8 << 20);
+        assert_eq!(fs::metadata(&to).unwrap().len(), 0);
+    }
+
     #[test]
     fn a_free_name_is_moved_to() {
         let dir = tempfile::tempdir().unwrap();

@@ -847,10 +847,12 @@ fn replace_keeps_the_old_file_as_replaced() {
     assert_eq!(leftovers(f.dir.path()).len(), 2);
 }
 
-/// Run by hand with `TMPDIR` on an exFAT or FAT disk (on the Mac, a USB
-/// drive formatted for Windows), where no file can be moved without the
-/// risk of replacing one: `TMPDIR=/Volumes/X/ cargo test -p pe-engine
-/// --test export on_a_disk_that -- --ignored`.
+/// macOS, run by hand with `TMPDIR` on an exFAT or FAT disk (a USB drive
+/// formatted for Windows), where no file can be moved without the risk of
+/// replacing one: `TMPDIR=/Volumes/X/ cargo test -p pe-engine --test
+/// export on_a_disk_that -- --ignored`. (Windows moves without replacing
+/// on every disk.)
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs TMPDIR on an exFAT or FAT disk"]
 fn on_a_disk_that_cannot_move_safely_replace_is_refused_first() {

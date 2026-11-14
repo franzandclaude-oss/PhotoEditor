@@ -143,7 +143,7 @@ impl ExportWindow {
 
     fn replace_question(&mut self, ui: &mut egui::Ui) -> Option<ExportWindowResult> {
         ui.label(format!(
-            "Replace {}? The file there now is kept beside the new one, its name ending in .replaced.",
+            "Replace {}? The file there now is kept beside the new one, with .replaced added to its name.",
             self.file_name.trim()
         ));
         let mut result = None;
