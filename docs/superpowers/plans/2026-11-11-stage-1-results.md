@@ -206,6 +206,27 @@ The whole screen was captured with GDI (`Graphics.CopyFromScreen`) from a per-mo
 
 One thing to know when repeating it: the spike sizes its window for `pixels_per_point` 2, so at 150 % the window is too small and cuts off the last three grey steps and the bottom of the ramp. The first capture failed only for that reason (the cut-off pixels were the terminal behind). The window was enlarged and the check repeated.
 
+## Task 13c: screen colour profile and notices, checks on Windows
+
+### In plain English
+
+On the Windows laptop the notices are right, the app finds the screen's colour profile (sRGB), and a colour scan looks the same as in Photoshop: at 100% every pixel is within one step in 255 of Photoshop's, and nearly half are identical. Zoomed out the two apps differ slightly, because the app blends neighbouring pixels the way light mixes and Photoshop does not; that is intended.
+
+### Windows
+
+Same laptop as Task 13b (AMD Radeon integrated graphics, Vulkan, 1920×1080 at 150 %), Windows 11 Home, 2026-11-14, commit `77205db`, `cargo run -p pe-app`. Photoshop 2027 for the comparison.
+
+| Check | Result |
+|---|---|
+| `35mm-bw/OK.tif` | Greyscale badge shown (checked by Ste) |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` | Raw-negative badge shown (checked by Ste) |
+| Screen profile at start-up | `Screen colour profile: sRGB IEC61966-2.1` |
+| `120-colour/EDITED.tif` against Photoshop, both at 100% | Every pixel within 1 step in every channel; 45.5% identical (278,880 pixels) |
+
+How the comparison was made: both windows side by side, a GDI screen capture from a per-monitor DPI-aware process (physical pixels, the values sent to the display), the two 100% views aligned by searching for the offset that best matched a 160 × 160 patch, then every overlapping pixel compared. Means: app R 42.50, G 56.50, B 49.21; Photoshop R 42.42, G 56.41, B 49.14. The one-step differences are the app's dither.
+
+At fit (app 14%, Photoshop 5.76%) the averages differ (app R 197, G 185, B 134; Photoshop R 194, G 181, B 123 over an 8 × 10 grid). This is the reduced levels averaging in linear light (as the design asks, and as R5-M1 relies on) where Photoshop's zoomed-out preview averages encoded values, which darkens fine grain; the grain is strongest in the blue layer. Not a colour error.
+
 ## Task 13b: window and tiled viewer, checks by hand
 
 ### In plain English
