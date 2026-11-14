@@ -477,6 +477,16 @@ Smoothness is judged by the numbers here (60 frames a second with no gap over 29
 
 **One question for the Mac:** "tiles skipped" stayed at **0** through every switching run, while the plan expects it to be large during the key-hold. Tiles drawn rose normally (104 to 116 over a run). Memory and timings are fine, so it looks like the one-load-at-a-time design means no tiles are ever requested for a photo that is about to be left, rather than a fault; worth confirming and, if so, changing the plan's expectation.
 
+**Answered on the Mac (14 November), from the code:** 0 is what this design gives. It is not a fault. `tiles_skipped` counts one thing only: a tile already handed to the tile pool that finds, when it starts, that its photo has gone or its generation is old (`render_tile` in `pe-app/src/worker.rs`). Stale work is mostly stopped earlier, and those cases are not counted:
+
+- `want_tiles` replaces the whole wanted list when the generation changes, so tiles only wanted, and not yet handed to the pool, are dropped uncounted.
+- A new photo's tiles are only asked for once it has loaded, and only one load runs at a time.
+- At most 32 tiles are in flight, each drawn in a few milliseconds. By the time the next photo has loaded (0.25 s or more for these files), the previous photo's tiles in the pool have long finished.
+
+So a tile is almost never in the pool's queue at the moment the generation changes, and there is nothing for the counter to count. The memory figures above show that nothing piles up. The check on starting is proved separately by `a_tile_started_for_an_old_generation_is_not_drawn`, which pauses the pool so that queued tiles do go stale, and finds `tiles_skipped > 0`.
+
+The plan's expectation ("`tiles_skipped` should be large") was wrong. It should have said that tiles drawn stay small and memory stays bounded, which is what was measured. The plan's step 4 now says so. This was not re-run by hand on the Mac, where key presses can't be sent to the app; it rests on the code, the unit test and the laptop's figures.
+
 **Seen on the way, not faults:** the made-up file's thumbnail is a flat grey box once it has an edits file. Its fine stripes average to grey when shrunk (the edits file's own preview is the same grey); before it had an edits file the strip showed the TIFF's own small page instead. And with a long folder path the export window is wider, so its controls move; the automation's mis-click above came from that.
 
 **Cyanoneg (step 5):** `Lots.tif` exported with *For cyanoneg*: 2835×1882, 16-bit, uncompressed, sRGB, 360 ppi. `python -m cyanoneg.pipeline <export> --profile linear` (in `Desktop\Claude\Cyanotype`, its own `.venv`): "1 of 1 negatives written", no colour-space error; the negative is 2835×1882, 16-bit, the same size as the export. **Pass.** (Done at `592c807`; the speed-up leaves the files byte for byte the same.)
