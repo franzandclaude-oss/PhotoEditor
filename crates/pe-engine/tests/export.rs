@@ -701,6 +701,9 @@ fn a_renamed_scan_is_still_refused_as_the_destination() {
     assert!(parts(f.dir.path()).is_empty());
 }
 
+// On Windows the export holds the scan without delete sharing, so the
+// rename itself is refused; the companion test below checks that.
+#[cfg(unix)]
 #[test]
 fn a_scan_renamed_onto_the_destination_during_export_is_refused() {
     let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
@@ -717,6 +720,25 @@ fn a_scan_renamed_onto_the_destination_during_export_is_refused() {
         "{got:?}"
     );
     assert_eq!(fs::read(&dest).unwrap(), before);
+    assert!(parts(f.dir.path()).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_held_scan_cannot_be_renamed_onto_the_destination_during_export() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    let dest = f.out("dest.tif");
+    let renamed = std::cell::Cell::new(None);
+    let rename = || renamed.set(Some(fs::rename(&f.scan.path, &dest).is_ok()));
+    let hooks = ExportHooks {
+        before_second_check: Some(&rename),
+        ..ExportHooks::default()
+    };
+    hooked(&f, &dest, &hooks).unwrap();
+    assert_eq!(renamed.get(), Some(false), "the rename was not refused");
+    assert_eq!(fs::read(&f.scan.path).unwrap(), before);
+    assert_eq!(read_tiff(&dest).1.len(), 40 * 30 * 3);
     assert!(parts(f.dir.path()).is_empty());
 }
 

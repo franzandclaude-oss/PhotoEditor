@@ -5,14 +5,15 @@
 
 **Commits:**
 - `977ac83`: R6-B1, R6-M1 and R6-M2, with the review's tests;
-- `6c9e114`: R6-B1 fails safe where a file's identity is unknown.
+- `6c9e114`: R6-B1 fails safe where a file's identity is unknown;
+- the next commit: the mid-export rename test split by platform (below).
 
 Handover decision 34.
 
 **Regressions:**
 - The review's `crates/pe-engine/tests/review_round6.rs` and `crates/pe-app/tests/review_round6.rs`, unchanged.
 - Our own tests:
-  - four in `crates/pe-engine/tests/export.rs`;
+  - five in `crates/pe-engine/tests/export.rs`, one of them Mac only and one Windows only;
   - two in `pe-app` `display_profile.rs`;
   - two in `pe-app` `debug.rs`.
 
@@ -23,7 +24,7 @@ All three findings are accepted and **all three are fixed in this milestone**, a
 - the screen-profile test returned `Color(Mismatch("a colour image needs an RGB profile"))`;
 - the gap readout returned 0 ns against 1.5 s.
 
-All three now pass. Each of our own tests was also seen to fail first. The aged-out gap test was first written so that it passed before the fix. It was rewritten to read the gap after the last frame, so that it fails, and was then shown to catch the fix's filter being removed.
+All three now pass, including with the review's exact command (`--locked`). Each of our own tests was also seen to fail first. The aged-out gap test was first written so that it passed before the fix. It was rewritten to read the gap after the last frame, so that it fails, and was then shown to catch the fix's filter being removed.
 
 **What remains for the review's sign-off package:** the Windows run of the new tests (R6-B1 asks for both platforms) and the laptop re-measurement with the corrected readout (R6-M2). Both are for the PC; see Next.
 
@@ -33,7 +34,7 @@ The closures of R5-M3, IH-14 and IH-9 are noted, and nothing in them was changed
 
 | ID | Decision | Fixed in | Tests |
 |---|---|---|---|
-| R6-B1 | Accepted, fixed | `977ac83`, `6c9e114` | the review's `export_keeps_the_loaded_original_safe_after_it_is_renamed`; `a_renamed_scan_is_still_refused_as_the_destination`, `a_scan_renamed_onto_the_destination_during_export_is_refused`, `without_the_scans_identity_an_existing_file_is_never_replaced`, `a_renamed_scan_still_exports_elsewhere` |
+| R6-B1 | Accepted, fixed | `977ac83`, `6c9e114` | the review's `export_keeps_the_loaded_original_safe_after_it_is_renamed`; `a_renamed_scan_is_still_refused_as_the_destination`, `a_scan_renamed_onto_the_destination_during_export_is_refused` (macOS), `the_held_scan_cannot_be_renamed_onto_the_destination_during_export` (Windows), `without_the_scans_identity_an_existing_file_is_never_replaced`, `a_renamed_scan_still_exports_elsewhere` |
 | R6-M1 | Accepted, fixed | `977ac83` | the review's `display_profile_falls_back_when_parsed_profile_cannot_draw_rgb_tiles`; `a_profile_that_cannot_draw_colour_gives_srgb`, `colour_profiles_are_kept_as_they_are` |
 | R6-M2 | Accepted, fixed; the laptop figures are to be measured again | `977ac83` | the review's `frame_gap_readout_reports_a_stall_longer_than_its_one_second_window`; `a_gap_that_began_before_the_second_still_counts`, `a_gap_whose_end_has_aged_out_no_longer_counts` |
 
@@ -47,7 +48,7 @@ It runs at the same two points as before: before anything is created, and again 
 
 **Fails safe (`6c9e114`).** If the opened file's identity was not reported, or the destination's can't be read, an existing destination is refused, because it could be the scan. A new file is still written. This is the review's "required identity/handle checks must fail safely when unavailable".
 
-One consequence: an existing file the app can't open for reading can't be replaced by an export. The message is the same "That would overwrite your original scan". We know of no case where this happens on a local disk on either platform (both always report an identity), and judged a safe refusal better than a guess.
+One consequence: an existing file the app can't open for reading, or a broken link at the destination, can't be replaced by an export. The message is the same "That would overwrite your original scan". We know of no case where this happens on a local disk on either platform (both always report an identity), and judged a safe refusal better than a guess.
 
 **Decision (Ste): a moved scan still exports.** The review's fix text also suggests refusing with a source-changed error when the file at the scan's path no longer matches what was loaded. We have not done that. Export reads the scan's pixels from memory (`level0`), never from the file again. So a scan renamed or moved while open can still be exported safely to any other name. Only the original itself, wherever it now is, is protected. `a_renamed_scan_still_exports_elsewhere` pins this behaviour.
 
@@ -58,7 +59,7 @@ One consequence: an existing file the app can't open for reading can't be replac
 | The review's test passes unchanged | `review_round6.rs` (pe-engine) |
 | Renamed source, old path missing | `a_renamed_scan_is_still_refused_as_the_destination` |
 | Replacement before export | the review's test (a different file at the old name; the moved original is refused) |
-| Replacement before commit | `a_scan_renamed_onto_the_destination_during_export_is_refused` (the original renamed onto the destination after the pixels are written, before the second check) and the existing `scan_swapped_in_before_rename_is_refused` |
+| Replacement before commit | `a_scan_renamed_onto_the_destination_during_export_is_refused` (macOS: the original renamed onto the destination after the pixels are written, before the second check, is refused); on Windows, `the_held_scan_cannot_be_renamed_onto_the_destination_during_export` (the export holds the scan, so the rename itself fails and the export completes with the original in place; first run will be on the PC, as it can't be built on the Mac); and the existing `scan_swapped_in_before_rename_is_refused` |
 | Hard link, symbolic link | existing `link_at_destination_does_not_reach_the_scan`, `scan_swapped_in_before_rename_is_refused` |
 | Cancellation, ordinary success | existing `failed_export_keeps_the_existing_destination`, `cancel_removes_only_its_own_temp`, and the export tests throughout |
 | Identity unavailable | `without_the_scans_identity_an_existing_file_is_never_replaced` |
@@ -90,14 +91,14 @@ As the review asks, the laptop drag and drag-while-exporting checks are to be re
 
 | Where | Commit | Result |
 |---|---|---|
-| Mac, the four gates | `6c9e114` | fmt, clippy, licences pass; `cargo test --workspace` **507 passed, 0 failed, 2 ignored** (496 at the snapshot, plus 11) |
-| Mac, release | `6c9e114` | `cargo test --release -p pe-engine --test golden --test samples`: golden largest difference 0; 21 of 21 samples pass |
-| Windows | | to run (Next); expected **505 passed** (the Mac's 507 less its two Mac-only tests) |
+| Mac, the four gates | the platform-split commit | fmt, clippy, licences pass; `cargo test --workspace` **507 passed, 0 failed, 2 ignored** (496 at the snapshot, plus 11) |
+| Mac, release | `6c9e114` (no engine code changed since) | `cargo test --release -p pe-engine --test golden --test samples`: golden largest difference 0; 21 of 21 samples pass |
+| Windows | | to run (Next); expected **505 passed** (see Next) |
 
 ## Next
 
 1. **On the PC (handover step 9):**
-   - `git pull`, then the four gates (expected 505 passed);
+   - `git pull`, then the four gates (expected 505 passed: the Mac's 507, less its two Mac-only sidecar tests and the Mac-only rename test, plus the Windows-only one);
    - `cargo test -p pe-app -p pe-engine --test review_round6 -- --nocapture`;
    - golden and samples in release;
    - then, with `--debug`, the drag and drag-while-exporting checks on the made-up 120 file, reading the corrected longest gap.
