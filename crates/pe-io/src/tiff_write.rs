@@ -108,7 +108,7 @@ impl TiffWriter {
     pub fn write_rows(&mut self, rows: &Samples) -> Result<(), IoError> {
         let row_samples = self.opts.width as usize * usize::from(self.samples_per_pixel());
         let n = rows.len();
-        if n == 0 || n % row_samples != 0 {
+        if n == 0 || !n.is_multiple_of(row_samples) {
             return Err(write_error("rows must be whole"));
         }
         let count = (n / row_samples) as u64;
