@@ -369,7 +369,7 @@ Three small made-up pictures are now exported by the app and compared, sample by
 
 All 21 sample scans pass the fuller check: each opens, is recognised as the right kind of scan, shows the right notice (or none), draws on screen, exports a small 16-bit TIFF that reads back correctly, and is left byte for byte unchanged.
 
-On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame took about 7.5 seconds, which on the laptop (about three times slower at this kind of work) would have been 21 to 24 seconds against a 30 second target: the closest of all the targets. At Ste's request the export was then sped up: it now shares its work across all the processor's cores, and the same export takes 2.4 seconds on the Mac. The files it writes are byte for byte the same as before. The laptop's figures are the ones that count; they are still to be measured.
+On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame took about 7.5 seconds, which on the laptop (about three times slower at this kind of work) would have been 21 to 24 seconds against a 30 second target: the closest of all the targets. At Ste's request the export was then sped up: it now shares its work across all the processor's cores, and the same export takes 2.4 seconds on the Mac. The files it writes are byte for byte the same as before. The laptop's figures are the ones that count. They are measured (Windows, below): every one is inside its target, and the same 120 export takes 4.8 seconds there.
 
 ### Golden renders (step 0)
 
@@ -434,4 +434,49 @@ The laptop estimate no longer follows from the one-thread ratio: the work is now
 
 ### Windows
 
-To do (handover, PLAIN version, item 10): the golden and sample tests in release; `open_bench --export` on the four files above and the synthetic file; the in-app timings, smoothness and memory (step 4); the cyanoneg run (step 5).
+**In plain English:** every check passes on the laptop, all inside their targets. The PC draws the golden pictures exactly as the Mac does (no difference at all), all 21 samples pass, and cyanoneg takes the app's export without complaint. A full-size 120 export, once the closest to its 30-second target, took 10.5 s before the speed-up and takes 4.8 s after it, and the files are byte for byte the same. Opening is quick (the big made-up file is sharp in about a second), dragging runs at 60 frames a second, still 60 while a big export runs, and memory is about 1.2 GB at worst against 2.5 GB. One step could not be done as written: OneDrive is not running on this PC, so the ten turn-and-close tries were done in an ordinary folder.
+
+14 November, laptop (8 GB, AMD graphics, 1920×1080 at 150%), release builds. Most checks were run at `592c807`; after the export speed-up arrived they were repeated at `269fd9e` for everything the change touches (the four gates, golden and samples, every export timing, the in-app export, dragging and switching during an export). Done by Billy, driving the app (clicks, keys and screenshots); every figure below was read from the app's `--debug` readout, the speed tool or the system.
+
+**Gates at `269fd9e`:** fmt, clippy and licences pass; `cargo test --workspace`: **479 passed, 0 failed, 2 ignored** (477 before the speed-up's two new tests).
+
+**Golden renders (step 0):** `cargo test --release -p pe-engine --test golden`: all three match with a largest difference of **0**, as on the Mac, before and after the speed-up. Windows and macOS render alike.
+
+**Every sample (steps 1, 2 and 6):** `cargo test --release -p pe-engine --test samples -- --nocapture`: **all 21 pass** (26 s), before and after the speed-up; scan types, notices, pages and sizes as on the Mac; "21 samples opened; all are byte for byte as they were".
+
+**Speed and memory (step 3),** `open_bench --export` (16-bit LZW, original size, the scan's own profile). The files had been read recently, so loads are from the system's memory cache (Task 6b has cold figures). Two figures in a cell are before (`592c807`) and after (`269fd9e`) the speed-up; the exported files from the two runs are **identical byte for byte** for all five:
+
+| File | Load | Export, 16-bit TIFF | Peak memory | Photo buffers |
+|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | 0.05 s | 1.0 s → **0.47 s** | 32 → 60 MB | 14 MB |
+| `120-colour/BAD.tif` | 0.87 s | 10.5 s → **4.8 s** | 180 → 246 MB | 146 MB |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` | 0.07 s | 4.7 s → **2.3 s** | 168 → 229 MB | 138 MB |
+| `souped-bw/22 - …_2.tif` | 0.06 s | 9.2 s → **4.1 s** | 140 → 208 MB | 95 MB |
+| synthetic 120 HDRi RAW (`make_hdri_raw`, 318 MB) | 0.19 s | 9.7 s → **4.1 s** | 400 → 464 MB | 367 MB |
+
+The 120 export (target 30 s) was already inside target before the speed-up: 10.5 s, about 1.4 times the Mac's 7.6 s rather than the 3 times forecast. After it, 4.8 s: about twice the Mac's 2.4 s, as the laptop has fewer cores.
+
+**In the app (step 4),** `pe-app --debug`:
+
+| Check | Target | Result |
+|---|---|---|
+| Open to sharp, `Lots.tif` | under 2 s | **0.33 s** (0.23 s on a later opening) |
+| Open to sharp, synthetic 120 HDRi RAW | under 6 s | **1.02 s** on the first opening after start-up; 0.39 to 0.41 s later |
+| Dragging at 100% on the synthetic file (middle button; a serpentine pan across the whole picture, 60 tiles drawn) | 30 frames a second or more | **60 to 63 frames a second**, longest gap 18 to 27 ms |
+| Dragging at 100% while the synthetic file exports (new code; TIFF preset, LZW) | 30 frames a second or more | **61 frames a second**, longest gap 28 ms; new tiles kept being drawn (24 → 36) during the export; the export took **3.6 s** in the app |
+| Memory, synthetic file at 100% after panning across it | under 2.5 GB | peak working set **824 MB**; GPU shared 166 MB + dedicated 122 MB: about **1.1 GB** in all |
+| Rapid switching, as written: right arrow held 20 s in a folder with the synthetic file and the three largest samples (`64_Bit_HDRi_RAW`, `OK_WITH_NEWTON`, `120-colour/EDITED`) | peak under 2.5 GB; 5 s after, within 10% of that photo opened on its own | peak **669 MB** + GPU 288 MB; 5 s after: **395 MB**, the same photo on its own **395 MB**; open to sharp 0.25 s |
+| Rapid switching, harder: the same folder, right and left arrows held alternately for 1 s each over 20 s (the strip stops at its ends, so holding right alone gives only three switches) | as above | peak **679 MB** + GPU 288 MB; 5 s after: **389 MB**, the same photo on its own **388 MB**; open to sharp 0.27 s |
+| The harder run while the synthetic file exports, new code (TIFF preset, LZW) | as above | peak **948 MB** + GPU 288 MB, about **1.2 GB**; 5 s after: **392 MB**; open to sharp 0.25 s; the export finished normally in **3.7 s**. (The same run on the old code: peak 907 MB, 5 s after 390 MB, export 7.5 s uncompressed, the automation's click having unticked LZW) |
+| First save: turn, then time until the `.pedit` exists | report if over 3 s | `Lots.tif` **0.66 s**; synthetic file **0.83 s** (both include the 0.5 s autosave wait and the whole-file hash) |
+| Close at once after a first turn | report if over 3 s | `Lots.tif` **0.22 s**; synthetic file **0.31 s**; the turn was in the edits file both times (`quarter_turns: 1`) |
+| "Checking this scan…": an edited copy with its `.pedit` and a new modified time | record | the check took under 0.6 s on the synthetic file (Export greyed out from the opening at about 0.35 s, available again by 0.65 s, then "Saving…" as the new date was written); too short to catch on `Lots.tif`. The copy had just been made, so the file was in the system's memory cache: a cold read would add the disk's time |
+| Turn and close within the same second, ten times, reopening each time (synthetic file) | right number of turns every time | **10 of 10 right** (1, 2, 3, 0, 1, 2, 3, 0, 1, 2); each close took 0.19 to 0.33 s. **Done in an ordinary folder, not OneDrive:** OneDrive is not running on this PC, so its folder does not sync and would have behaved the same. The OneDrive half of this step is still open |
+
+Smoothness is judged by the numbers here (60 frames a second with no gap over 29 ms, export or not); Ste has not judged it by eye.
+
+**One question for the Mac:** "tiles skipped" stayed at **0** through every switching run, while the plan expects it to be large during the key-hold. Tiles drawn rose normally (104 to 116 over a run). Memory and timings are fine, so it looks like the one-load-at-a-time design means no tiles are ever requested for a photo that is about to be left, rather than a fault; worth confirming and, if so, changing the plan's expectation.
+
+**Seen on the way, not faults:** the made-up file's thumbnail is a flat grey box once it has an edits file. Its fine stripes average to grey when shrunk (the edits file's own preview is the same grey); before it had an edits file the strip showed the TIFF's own small page instead. And with a long folder path the export window is wider, so its controls move; the automation's mis-click above came from that.
+
+**Cyanoneg (step 5):** `Lots.tif` exported with *For cyanoneg*: 2835×1882, 16-bit, uncompressed, sRGB, 360 ppi. `python -m cyanoneg.pipeline <export> --profile linear` (in `Desktop\Claude\Cyanotype`, its own `.venv`): "1 of 1 negatives written", no colour-space error; the negative is 2835×1882, 16-bit, the same size as the export. **Pass.** (Done at `592c807`; the speed-up leaves the files byte for byte the same.)
