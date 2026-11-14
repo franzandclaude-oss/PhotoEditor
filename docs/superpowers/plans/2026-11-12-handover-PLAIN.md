@@ -26,6 +26,8 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    5. Open `35mm-bw/OK.tif` (it has no colour profile, so the top bar says so). Choose *Greyscale, gamma 2.2* as the colour profile: the label goes. *Undo*: it comes back. Then on `Few.tif` (a colour scan) press *From file…* and pick `C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm`: the list now shows it by its name.
    6. Close the app. Beside the scan, delete `Few.tif.pedit.bak` (the backup, if there is one), and replace `Few.tif.pedit` with any text file renamed to that name. Open the scan: a notice says the edits file is damaged, with *Start again* and no *Close*. Press *Start again*: the notice goes.
 
+**A change you asked for (14 November):** when a photo is fitted to the window (on opening, after turning, or with *Fit* or Ctrl+0), it should leave a small margin all round so you can see every edge of the frame. The photo fills 90% of the space. Not built yet; Billy does it on the Mac.
+
 ## Where things stand
 
 The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, and the first editing controls are in. Next is the thumbnail strip (Task 15), then export (Tasks 11 and 16).
