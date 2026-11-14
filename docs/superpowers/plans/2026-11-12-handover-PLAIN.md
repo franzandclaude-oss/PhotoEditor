@@ -5,7 +5,7 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
 ## What to do on the PC
 
 1. **Bring the PC up to date.** Billy downloads the latest work. You copy one small folder across from the Mac by hand: `spikes` (in the PhotoEditor folder). It holds the colour test program, which isn't stored online.
-2. **Check that everything still works.** Billy runs all the automatic tests. 424 should pass on Windows (the Mac has two extra Mac-only tests).
+2. **Check that everything still works.** Billy runs all the automatic tests. 468 should pass on Windows (the Mac has two extra Mac-only tests).
 3. **The colour check. Done on 13 November: the PC passed exactly, like the Mac.** Billy runs a small test program that shows coloured squares with known values. You take a screenshot (PrintScreen, paste into Paint, save it), and Billy checks that every square reached the screen with exactly the value put in. The Mac passed this exactly. Building the viewer depends on it.
 4. **The next independent review. Done 13 November: 7 out of 10, approved on condition.** Nothing serious. Three moderate problems: colours can shift slightly when zoomed out with some colour profiles; a scan replaced by a black-and-white one can open but not display; and a tampered edits file can use too much memory before it is turned away. Billy fixes the first two before the viewer, and the third before other people test the app with their own files.
 4b. **A second, in-house review of the same parts (13 November, on the PC).** Its findings are labelled IH-1, IH-2, … so they don't get mixed up with the independent review's. It found two serious problems the independent review didn't, both ways of losing unsaved edits after an unusual run of events (IH-1, IH-2), plus a group about pressing Discard while a save is still being written, which Billy will check before fixing. Details in `docs/Reviews/2026-11-13-in-house-review-round-5-PLAIN.md`. Billy fixes IH-1 and IH-2 before the viewer, together with the first two independent-review problems.
@@ -40,6 +40,15 @@ The plain-English companion to `2026-11-12-handover.md`. Brought up to date 13 N
    4. Click a small picture: that scan opens.
    5. (From the last check) Open `35mm-bw/OK.tif`, then a turned `Few.tif` with the Open button: it fits at once, centred, with a margin.
 
+9. **Export (14 November).** You can now save a finished photo as a TIFF or a JPEG: the *Export…* button in the top bar, or Ctrl+E. Pick one of three ready-made settings (*TIFF 16-bit (print / archive)*, *JPEG (web / phone)*, *For cyanoneg*) or set the format, size and colour profile yourself, and save your own settings as a preset. You can fill in the film, camera, place and copyright, which go inside the file if you tick the box; the app suggests them from the file name when it can, and remembers them for the folder. The export runs in the background with a progress bar and *Cancel*; when it's done the top bar says where it went, with *Show in folder*. It never touches your original scan, and an existing file is only replaced once the new one is complete. On the Mac, Billy exported `120-colour/BAD.tif` with each preset: the sizes, colour profiles and details were right, and the JPEG looks as the scan does.
+   **Your turn, on the Windows laptop:**
+   1. Open `120-colour/BAD.tif` and press *Export…*. Export it with each of the three presets. Each time the top bar should show progress, then "Exported to …"; *Show in folder* opens the folder with the file selected.
+   2. Open the two TIFFs in the app (from the `Exports` folder beside the scan): they open and look like the scan.
+   3. Open the JPEG in the Photos app: the colours look right.
+   4. Export again with *Film*, *Camera*, *Place* and *Copyright* filled in and the box ticked; in the file's *Properties → Details*, the camera and copyright show.
+   5. Export to the same name again: it asks "Replace …?". Start a TIFF export and press *Cancel*: no file and no `.part` file is left.
+   6. Start an export and close the app at once: it asks "Stop the export and close".
+
 ## Where things stand
 
-The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, and the thumbnail strip steps through a folder. Next is export (Tasks 11 and 16).
+The hidden machinery is built and tested: reading your scans, colour handling, undo, versions, and safe saving and reopening. The viewer works on both computers and uses the screen's own colours, the first editing controls are in, the thumbnail strip steps through a folder, and photos can be exported. What's left of stage 1 is Task 17: checks on all the samples, speed measurements, and the stage's sign-off.
