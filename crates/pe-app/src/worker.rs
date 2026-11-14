@@ -637,6 +637,13 @@ impl Worker {
         }
     }
 
+    /// How many results are waiting for the next `poll`. A checkpoint for
+    /// tests that need a result to arrive in a particular pump.
+    #[doc(hidden)]
+    pub fn results_waiting(&self) -> usize {
+        lock(&self.shared.done).len()
+    }
+
     /// Everything reported since the last call.
     pub fn poll(&self) -> Vec<Done> {
         std::mem::take(&mut *lock(&self.shared.done))

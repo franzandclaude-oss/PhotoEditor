@@ -1784,7 +1784,16 @@ fn a_finished_rebuild_does_not_postpone_the_autosave() {
     // taken in, so its result arrives in the same pump as the autosave.
     w.jobs.fail(JobKind::Rebuild, "there is no room");
     w.jobs.release(JobKind::Rebuild);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Wait, without pumping, until the failure is reported and waiting to
+    // be taken in (IH-8: this was a 300 ms sleep).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while w.session.worker().results_waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the rebuild never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     w.advance(600);
     assert!(has_banner(&w, |b| matches!(b, Banner::RebuildFailed(_))));
     // The clock does not move again: the save must already be on its way.
