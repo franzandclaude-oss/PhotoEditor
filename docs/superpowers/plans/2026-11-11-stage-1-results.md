@@ -338,3 +338,55 @@ Timings, through the `Session` (`sample_first_save_and_reopen_timings`), on copi
 ### macOS
 
 Not yet run by hand. CI's macOS job runs the same 46 tests.
+
+## Task 17: sample checks, golden renders and speed
+
+### In plain English
+
+Three small made-up pictures are now exported by the app and compared, sample by sample, with copies saved in the project. If the Mac and the Windows laptop both match those copies, the two computers draw photos the same way. On the Mac they match exactly.
+
+All 21 sample scans pass the fuller check: each opens, is recognised as the right kind of scan, shows the right notice (or none), draws on screen, exports a small 16-bit TIFF that reads back correctly, and is left byte for byte unchanged.
+
+On the Mac, every photo opens and becomes sharp on screen in under a second, and the made-up 300 MB 120 file uses about 400 MB of memory. Exporting a full-size 120 frame takes about 7.5 seconds. The target is under 30 seconds **on the laptop**, and the laptop is several times slower than the Mac, so this one may be close. The laptop's figures are the ones that count; they are still to be measured.
+
+### Golden renders (step 0)
+
+`crates/pe-engine/tests/golden.rs`, files in `crates/pe-engine/tests/golden/`. Each case is a generated 96×64 scan, opened with the document a first opening starts with (`classify`, `Auto` profile), exported as 16-bit LZW TIFF and compared with the committed file, ±2 of 65535 per sample, plus size, channels, depth and the embedded profile.
+
+| Golden file | Scan | Document | Export | Notice |
+|---|---|---|---|---|
+| `srgb8_to_adobe16.tif` | 8-bit RGB, sRGB embedded | as opened | original size, Adobe RGB | none |
+| `adobe16_cw_resized.tif` | 16-bit RGB, Adobe RGB embedded | one turn clockwise | 72 px long edge (48×72), source profile | none |
+| `gray8_untagged.tif` | 8-bit grey, no profile | as opened | original size, source profile (Gray Gamma 2.2) | Gray Gamma 2.2 assumed |
+
+macOS (M1 Pro), debug and release: all three match with a largest difference of **0**. Windows: to run (`cargo test --release -p pe-engine --test golden`).
+
+The files are replaced only on purpose, in a reviewed commit: `PE_REGEN_GOLDEN=1 cargo test -p pe-engine --test golden`.
+
+### Every sample (steps 1, 2 and 6)
+
+`cargo test --release -p pe-engine --test samples -- --nocapture`. For each file: structure and pages as in Task 6b; scan type from `classify` and the notice from `resolve_input_profile` against the plan's table; a display tile from level 2 drawn for an sRGB screen (not one flat colour); an export from level 0 alone at 512 px on the long edge, 16-bit LZW, read back with the right size, depth, channels and sample count; and every file hashed before and after the whole run.
+
+macOS, 14 November: **all 21 pass** (26 s in release). Every scan type and notice is as the plan's table says: the HDRi RAW is a raw negative with the "not converted" notice; every grey scan has the Gray Gamma 2.2 notice; every colour scan has its own profile and no notice. Windows: to run.
+
+### Speed and memory (step 3)
+
+`cargo run --release -p pe-engine --example open_bench -- <file> --export <out.tif>`; the export is the "TIFF 16-bit (print / archive)" preset (16-bit LZW, original size, the scan's own profile), from level 0 alone. The synthetic 120 HDRi RAW is made with `cargo run --release -p pe-engine --example make_hdri_raw -- <out.tif>` (5400×6800, 318 MB). "Open to sharp" is read from the app's `--debug` readout.
+
+macOS (M1 Pro, 32 GB), 14 November:
+
+| File | Load (open to all levels) | Open to sharp in the app | Export, 16-bit TIFF | Peak memory (`open_bench`) | Photo buffers |
+|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif` (2285×1517, 8-bit) | 0.05 s | 0.38 s | 0.7 s | 31 MB | 14 MB |
+| `120-colour/BAD.tif` (5373×6793, 8-bit LZW) | 0.71 s | 0.91 s | 7.6 s | 180 MB | 146 MB |
+| `35mm-colour/64_Bit_HDRi_RAW.tif` (4569×3018, 16-bit) | 0.03 s | | 3.1 s | 174 MB | 138 MB |
+| `souped-bw/22 - …_2.tif` (23651×3021, grey) | 0.03 s | | 9.5 s | 142 MB | 95 MB |
+| synthetic 120 HDRi RAW (5400×6800, 16-bit) | 0.07 s | 0.31 s | 7.4 s | 406 MB | 367 MB |
+
+Against the targets (design section 13, all **on the laptop**): open a 35mm 8-bit scan to sharp, under 2 s; a 120 HDRi RAW, under 6 s; export a 120 frame as 16-bit TIFF, under 30 s; peak memory with a 120 HDRi RAW open, under 2.5 GB. The Mac is well inside every one. The laptop column is still to be measured.
+
+**The export is the one to watch.** A profile of the `BAD.tif` export on the Mac shows the main thread busy throughout: about half its time converting rows to the output profile (Little CMS float transforms, which evaluate the profile's curves with `pow` for every sample) and about a third compressing strips (LZW); the threads that render bands are mostly waiting for it. A laptop three to four times slower would take 23 to 30 s. If it misses, the remedy is to do the output conversion (and the compression of each strip) in the parallel band work rather than on the one thread. Nothing has been changed for this yet; the laptop's number decides.
+
+### Windows
+
+To do (handover, PLAIN version, item 10): the golden and sample tests in release; `open_bench --export` on the four files above and the synthetic file; the in-app timings, smoothness and memory (step 4); the cyanoneg run (step 5).
