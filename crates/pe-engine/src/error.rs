@@ -16,6 +16,12 @@ pub enum EngineError {
     /// A tile, level or row that the picture does not have was asked for.
     #[error("That part of the picture doesn't exist.")]
     OutOfRange,
+    #[error("That would overwrite your original scan. Choose a different name or folder.")]
+    WouldOverwriteScan,
+    #[error("Couldn't save to {0}. Check the disk has space and the folder can be written to.")]
+    SaveFailed(std::path::PathBuf),
+    #[error("That export size can't be used: {0}.")]
+    BadExportSize(String),
 }
 
 impl From<std::io::Error> for EngineError {
