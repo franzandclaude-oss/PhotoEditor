@@ -78,3 +78,34 @@ fn the_notice_follows_the_choices_made() {
     w.act(Action::Undo);
     assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
 }
+
+fn armed(w: &World) -> bool {
+    w.session.view().photo.as_ref().unwrap().autosave_armed
+}
+
+#[test]
+fn the_window_need_only_look_again_while_an_autosave_waits() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    assert!(!armed(&w));
+    w.rotate();
+    assert!(armed(&w));
+    w.save();
+    assert!(!armed(&w));
+}
+
+#[test]
+fn a_photo_that_cannot_save_does_not_keep_the_window_busy() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    let mut no_baseline = edits_for(&scan, 1);
+    no_baseline.scan_full_hash = None;
+    store_beside(&scan, &no_baseline);
+    w.open(&scan);
+    w.rotate();
+    // The wait runs out; nothing can be saved while the doubt stands.
+    w.advance(600);
+    assert!(w.state().dirty());
+    assert!(!armed(&w));
+}

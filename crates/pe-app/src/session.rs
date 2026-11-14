@@ -268,6 +268,9 @@ pub struct PhotoView<'a> {
     /// Why the scan is shown the way it is, when its profile was assumed
     /// or it is a raw negative. Shown as a badge in the top bar.
     pub notice: Option<Notice>,
+    /// An autosave is waiting to go: the window must look again soon, or
+    /// it will not fire.
+    pub autosave_armed: bool,
 }
 
 /// Everything the window draws from.
@@ -754,6 +757,7 @@ impl Session {
                 rebuilding: photo.rebuild.requested.is_some(),
                 generation: photo.generation,
                 notice: photo.notice,
+                autosave_armed: photo.debounce.pending(),
             }),
             loading: self
                 .loading

@@ -688,7 +688,7 @@ impl eframe::App for PhotoEditorApp {
         let view = self.session.view();
         let busy = view.loading.is_some()
             || view.queue.busy
-            || view.photo.as_ref().is_some_and(|p| p.state.dirty());
+            || view.photo.as_ref().is_some_and(|p| p.autosave_armed);
         drop(view);
         if busy {
             ctx.request_repaint_after(POLL);
