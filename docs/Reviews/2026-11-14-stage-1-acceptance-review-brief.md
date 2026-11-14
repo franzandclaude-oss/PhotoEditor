@@ -1,6 +1,6 @@
 # PhotoEditor: independent review for stage 1 acceptance, round 6 (brief)
 
-**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. It will be the commit that records the PC's last run of the checks, made after the round 5 small items were fixed (`d368b13` or a documentation-only commit after it).
+**Snapshot:** `PhotoEditor-stage-1-foundation.zip`. The archive comment gives the commit on branch `stage-1-foundation`. It is a documentation-only commit after `1dd42e1`, which records the PC's last run of the checks after the round 5 small items were fixed. The code is as at `2306d00`.
 
 **Previous rounds:** round 5 reviewed `e2d902d` (7/10, conditional go); the check of our response to it reviewed `42a7f5b` (8/10, go for the viewer). Both reports and our responses are in the zip, under `docs/Reviews/`.
 
@@ -70,7 +70,7 @@ Everything since `42a7f5b` has **not had an independent review**: about 10,000 l
 
 - `cargo test --workspace`:
   - macOS: **485 passed, 0 failed, 2 ignored**, at `2306d00`, 14 November;
-  - Windows: to be added from the PC's run.
+  - Windows: **483 passed, 0 failed, 2 ignored**, at `2306d00` (recorded in `1dd42e1`), 14 November.
 
   The two ignored tests are hand-run measurements; two sidecar tests are macOS only.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `cargo deny check licenses`: pass.

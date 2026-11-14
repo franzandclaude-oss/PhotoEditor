@@ -26,4 +26,4 @@
 
 **What we want back:** a score, a list of problems (if any) with tests that show each one, and a clear answer: accept stage 1, accept with conditions, or not yet.
 
-**Current state:** all 485 tests pass on the Mac, and the golden pictures and all 21 sample scans pass on both computers. The PC's new count goes in once its results are in.
+**Current state:** all tests pass on both computers (485 on the Mac, 483 on the PC, which can't run two Mac-only tests), and the golden pictures and all 21 sample scans pass on both.
