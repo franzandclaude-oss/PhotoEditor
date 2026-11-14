@@ -64,7 +64,7 @@ One consequence: an existing file the app can't open for reading, or a broken li
 | Cancellation, ordinary success | existing `failed_export_keeps_the_existing_destination`, `cancel_removes_only_its_own_temp`, and the export tests throughout |
 | Identity unavailable | `without_the_scans_identity_an_existing_file_is_never_replaced` |
 | The original and any existing destination survive every refusal; no temporary file left | each refusal test compares bytes and checks that no `.part` file is left |
-| Windows | **to run on the PC** (Next) |
+| Windows | **Run on the PC, 14 November at `d364d81`:** `the_held_scan_cannot_be_renamed_onto_the_destination_during_export` passes on its first run; the review's `export_keeps_the_loaded_original_safe_after_it_is_renamed` and every other export test pass |
 
 **Windows hold.** `hold_scan` still opens the scan by its name when the export starts. So if the original was renamed before the export began, it holds the file now at that name, not the original. The identity checks at both points cover that case. The narrow window after the second check and before the rename into place is unchanged. It is the case behind the open item "the Windows half of `scan_swapped_in_before_rename_is_refused`", which stays open.
 
@@ -93,7 +93,10 @@ As the review asks, the laptop drag and drag-while-exporting checks are to be re
 |---|---|---|
 | Mac, the four gates | the platform-split commit | fmt, clippy, licences pass; `cargo test --workspace` **507 passed, 0 failed, 2 ignored** (496 at the snapshot, plus 11) |
 | Mac, release | `6c9e114` (no engine code changed since) | `cargo test --release -p pe-engine --test golden --test samples`: golden largest difference 0; 21 of 21 samples pass |
-| Windows | | to run (Next); expected **505 passed** (see Next) |
+| Windows, the four gates | `d364d81` | fmt, clippy, licences pass; `cargo test --workspace` **505 passed, 0 failed, 2 ignored**, as expected |
+| Windows, the review's tests | `d364d81` | `cargo test -p pe-app -p pe-engine --test review_round6 -- --nocapture`: all 3 pass (`frame_gap_readout_reports_a_stall_longer_than_its_one_second_window`, `display_profile_falls_back_when_parsed_profile_cannot_draw_rgb_tiles`, `export_keeps_the_loaded_original_safe_after_it_is_renamed`) |
+| Windows, release | `d364d81` | golden largest difference 0; 21 of 21 samples pass, byte for byte unchanged |
+| Windows, R6-M2 drag checks (laptop, `--debug`, corrected readout) | `d364d81` | synthetic 120 HDRi RAW at 100%, middle-button drag: **60 to 61 frames a second, longest gap 18 to 42 ms**. Dragging while it exports (TIFF preset, LZW; the export took 3.2 s): **61 to 62 frames a second, longest gap 26 ms mid-export, 59 to 64 ms in the second around the export's end**. No stall near a second. (Two early readings of 20 and 34 frames a second with a 252 ms gap were the automation's fault: the pointer had reached the screen edge and stopped, so the app idled at the readout's 250 ms repaint; repeated with the pointer kept on screen.) Ste offered the chance to judge it by eye |
 
 ## Next
 

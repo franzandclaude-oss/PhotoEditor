@@ -12,6 +12,8 @@ The plain-English companion to `2026-11-14-pc-stage-1-review.md`. It is the PC's
 
 **Also done (14 November):** the safety fix for edits files from other people (item 1 below) is in. Billy checked it on the PC: all 494 automatic tests pass. A deliberately oversized edits file is now turned away after using only a few kilobytes to a few megabytes of memory, where before it could use hundreds. The test pictures and all 21 samples still pass.
 
+**And after the round 6 fixes (14 November):** all 505 tests pass on the PC, including the reviewer's new ones and the one that can only run on Windows. Billy also redid the dragging check with the fixed readout: 60 frames a second, the same while exporting, and no freeze anywhere near a second.
+
 ## The four promises
 
 - **Every scan opens correctly.** All 21 of your samples open, show the right kind of scan and the right notice, draw on screen and export. Not one of them was changed by a single byte.

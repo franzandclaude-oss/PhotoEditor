@@ -4,7 +4,7 @@ The plain-English companion to `2026-11-14-response-to-round-6-review.md`.
 
 ## The short answer
 
-The reviewer found three problems. Billy has fixed all three, as you chose, and each fix has a test that failed before and passes now. Every check passes on the Mac: 507 tests, the golden pictures, and all 21 of your scans. The PC still has to run the checks, and then the reviewer takes a short final look before you decide on stage 1.
+The reviewer found three problems. Billy has fixed all three, as you chose, and each fix has a test that failed before and passes now. Every check passes on the Mac: 507 tests, the golden pictures, and all 21 of your scans. ~~The PC still has to run the checks~~. **The PC has now run them (14 November): all 505 tests pass, including the Windows-only one, and the reviewer's three new tests, the golden pictures and all 21 scans. Dragging the big photo with the fixed readout: 60 frames a second, and the same while it exports, with no freeze anywhere near a second (the longest pause was 64 ms).** Next the reviewer takes a short final look before you decide on stage 1.
 
 ## The three fixes
 
