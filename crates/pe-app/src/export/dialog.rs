@@ -1,6 +1,18 @@
 //! The export dialog's own rules (plan, Task 16), apart from its drawing.
 
+use crate::export::folder_memory::FolderMemory;
 use pe_io::{ExportMeta, FilenameGuess};
+use std::path::{Path, PathBuf};
+
+/// Where the dialog offers to export to: where this folder's scans went
+/// last time, else an `Exports` folder beside the scan (made on export).
+pub fn default_export_folder(scan: &Path, remembered: &FolderMemory) -> PathBuf {
+    remembered.last_export_folder.clone().unwrap_or_else(|| {
+        scan.parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("Exports")
+    })
+}
 
 /// The details the dialog starts with: those stored with the photo's
 /// edits, else those remembered for its folder, field by field. If all four
@@ -46,6 +58,21 @@ mod tests {
             location: None,
             copyright: copyright.map(Into::into),
         }
+    }
+
+    #[test]
+    fn export_folder_is_the_last_used_else_exports_beside_the_scan() {
+        let scan = Path::new("/scans/goa/frame.tif");
+        let fresh = FolderMemory::default();
+        assert_eq!(
+            default_export_folder(scan, &fresh),
+            Path::new("/scans/goa/Exports")
+        );
+        let used = FolderMemory {
+            last_export_folder: Some(PathBuf::from("/prints/goa")),
+            ..FolderMemory::default()
+        };
+        assert_eq!(default_export_folder(scan, &used), Path::new("/prints/goa"));
     }
 
     #[test]

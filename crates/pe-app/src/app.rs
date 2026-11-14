@@ -8,6 +8,7 @@ use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
     DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
+use crate::export::window::{ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, notice_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
@@ -48,6 +49,8 @@ pub struct PhotoEditorApp {
     version_dialog: Option<VersionDialog>,
     /// The scans in the open photo's folder (Task 15).
     strip: Strip,
+    /// The export window, while it is open (Task 16).
+    export_window: Option<ExportWindow>,
     /// Last frame: whether the window was in front, and whether the save
     /// queue was busy.
     was_focused: bool,
@@ -101,7 +104,8 @@ fn action_for(command: Command) -> Option<Action> {
         }))),
         Command::Undo => Some(Action::Undo),
         Command::Redo => Some(Action::Redo),
-        Command::Open
+        Command::Export
+        | Command::Open
         | Command::Fit
         | Command::ActualPixels
         | Command::ZoomIn
@@ -133,6 +137,7 @@ impl PhotoEditorApp {
             display: DisplayProfileState::new(),
             version_dialog: None,
             strip: Strip::default(),
+            export_window: None,
             was_focused: true,
             was_saving: false,
         }
@@ -193,6 +198,90 @@ impl PhotoEditorApp {
         }
         if let Some(path) = go {
             self.act(Action::Open(path), effects);
+        }
+    }
+
+    /// Opens the export window for the open photo, if it may be exported.
+    fn open_export_window(&mut self) {
+        if self.export_window.is_some() || self.session.may_export().is_err() {
+            return;
+        }
+        let presets = self.session.dirs().documents.join("Export Presets");
+        let view = self.session.view();
+        if let Some(photo) = &view.photo {
+            self.export_window = Some(ExportWindow::new(photo, presets));
+        }
+    }
+
+    /// The export window, while open.
+    fn export_window(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let Some(window) = &mut self.export_window else {
+            return;
+        };
+        let image = {
+            let view = self.session.view();
+            let Some(photo) = &view.photo else {
+                self.export_window = None;
+                return;
+            };
+            let level = &photo.scan.level0;
+            let (w, h) = photo
+                .state
+                .doc()
+                .geometry
+                .output_size(level.width, level.height);
+            (w, h, level.channels)
+        };
+        match window.show(ctx, image) {
+            None => {}
+            Some(ExportWindowResult::Close) => self.export_window = None,
+            Some(ExportWindowResult::Export(request)) => {
+                self.export_window = None;
+                self.act(Action::Export(request), effects);
+            }
+        }
+    }
+
+    /// In the top bar: an export's progress with Cancel, how many wait,
+    /// and the last result with *Show in folder*.
+    fn export_status(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        let status = self.session.view().exports.clone();
+        if let Some(fraction) = status.running {
+            ui.label("Exporting");
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(120.0)
+                    .show_percentage(),
+            );
+            if status.queued > 0 {
+                ui.label(RichText::new(format!("{} queued", status.queued)).weak());
+            }
+            if ui.button("Cancel").clicked() {
+                self.act(Action::CancelExports, effects);
+            }
+        }
+        match &status.last {
+            Some(Ok(path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.label(format!("Exported to {name}"))
+                    .on_hover_text(path.display().to_string());
+                if ui.small_button("Show in folder").clicked() {
+                    show_in_folder(path);
+                }
+                if ui.small_button("Close").clicked() {
+                    self.act(Action::DismissExportResult, effects);
+                }
+            }
+            Some(Err(why)) => {
+                ui.colored_label(ui.visuals().warn_fg_color, why);
+                if ui.small_button("Close").clicked() {
+                    self.act(Action::DismissExportResult, effects);
+                }
+            }
+            None => {}
         }
     }
 
@@ -421,6 +510,22 @@ impl PhotoEditorApp {
                     ui.separator();
                     ui.label(RichText::new("Saving…").weak());
                 }
+                ui.separator();
+                let may_export = self.session.may_export();
+                let tip = may_export
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "Ctrl/Cmd+E".into());
+                if ui
+                    .add_enabled(may_export.is_ok(), egui::Button::new("Export…"))
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text(may_export.err().unwrap_or_default())
+                    .clicked()
+                {
+                    pressed.push(Command::Export);
+                }
+                self.export_status(ui, effects);
             });
         });
         if cancel {
@@ -653,7 +758,11 @@ impl PhotoEditorApp {
                     });
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Close without saving").clicked() {
+                    if step == CloseStep::AskExports {
+                        if ui.button("Stop the export and close").clicked() {
+                            answer = Some(Action::CancelExports);
+                        }
+                    } else if ui.button("Close without saving").clicked() {
                         answer = Some(Action::CloseAnyway);
                     }
                     if ui.button("Cancel").clicked() {
@@ -677,6 +786,21 @@ fn badge(ui: &mut egui::Ui, text: &str) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).color(colour));
         });
+}
+
+/// Shows `path` selected in the system's file browser.
+fn show_in_folder(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 impl eframe::App for PhotoEditorApp {
@@ -704,7 +828,7 @@ impl eframe::App for PhotoEditorApp {
         }
 
         // While a name is being typed, the keys belong to the text box.
-        let mut commands = if self.version_dialog.is_some() {
+        let mut commands = if self.version_dialog.is_some() || self.export_window.is_some() {
             Vec::new()
         } else {
             ctx.input_mut(take_commands)
@@ -713,6 +837,10 @@ impl eframe::App for PhotoEditorApp {
         if commands.contains(&Command::Open) {
             self.open_dialog(&mut effects);
         }
+        if commands.contains(&Command::Export) {
+            self.open_export_window();
+        }
+        self.export_window(&ctx, &mut effects);
         // Before the photo is drawn, so a turn is shown (and re-fitted) at
         // once.
         for action in commands.iter().copied().filter_map(action_for) {

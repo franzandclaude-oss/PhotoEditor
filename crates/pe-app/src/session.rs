@@ -304,6 +304,8 @@ pub struct PhotoView<'a> {
     /// An autosave is waiting to go: the window must look again soon, or
     /// it will not fire.
     pub autosave_armed: bool,
+    /// What the app remembers about the scan's folder.
+    pub remembered: &'a FolderMemory,
 }
 
 /// Everything the window draws from.
@@ -822,6 +824,7 @@ impl Session {
                 generation: photo.generation,
                 notice: photo.notice,
                 autosave_armed: photo.debounce.pending(),
+                remembered: &photo.remembered,
             }),
             loading: self
                 .loading
@@ -932,6 +935,11 @@ impl Session {
                 ScanMatch::Unconfirmed(doubt) => Err(Banner::Doubt(doubt).text()),
             },
         }
+    }
+
+    /// The app's own folders.
+    pub fn dirs(&self) -> &AppDirs {
+        &self.dirs
     }
 
     /// The ledger every whole-image buffer is counted by.

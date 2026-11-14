@@ -18,13 +18,15 @@ pub enum Command {
     RotateCcw,
     Undo,
     Redo,
+    /// The export window.
+    Export,
 }
 
 /// Every shortcut and what it does. `+` is also accepted as `=`, the same
 /// key without Shift on most layouts. A press is given the first shortcut
 /// here that it matches, and Shift is ignored unless a shortcut asks for
 /// it, so Redo (Shift+Z) must come before Undo (Z).
-pub const SHORTCUTS: [(KeyboardShortcut, Command); 10] = [
+pub const SHORTCUTS: [(KeyboardShortcut, Command); 11] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
         Command::Open,
@@ -64,6 +66,10 @@ pub const SHORTCUTS: [(KeyboardShortcut, Command); 10] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::Z),
         Command::Undo,
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::E),
+        Command::Export,
     ),
 ];
 
@@ -155,6 +161,7 @@ mod tests {
             [Command::RotateCcw]
         );
         assert_eq!(commands_for(vec![press(Key::Z, c)]), [Command::Undo]);
+        assert_eq!(commands_for(vec![press(Key::E, c)]), [Command::Export]);
         // Shift+Z is redo, and only redo.
         assert_eq!(commands_for(vec![press(Key::Z, cs)]), [Command::Redo]);
     }

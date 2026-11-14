@@ -298,7 +298,8 @@ impl Viewer {
                 | Command::RotateCw
                 | Command::RotateCcw
                 | Command::Undo
-                | Command::Redo => {}
+                | Command::Redo
+                | Command::Export => {}
             }
         }
 
