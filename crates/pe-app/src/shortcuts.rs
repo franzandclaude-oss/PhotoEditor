@@ -194,3 +194,67 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod focus {
+    //! Whether clicking things leaves a widget holding the keyboard: the
+    //! strip's arrow keys only step when nothing does.
+    use eframe::egui::{self, Context, Event, PointerButton, Pos2, RawInput, Rect, Sense};
+
+    fn click_at(ctx: &Context, at: Pos2, draw: &dyn Fn(&mut egui::Ui)) {
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+            vec![],
+        ] {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..RawInput::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| draw(ui));
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn clicking_a_button_or_a_cell_leaves_nothing_focused() {
+        let clicks = std::cell::Cell::new(0);
+        let ctx = Context::default();
+        let button = |ui: &mut egui::Ui| {
+            if ui.button("Open…").clicked() {
+                clicks.set(clicks.get() + 1);
+            }
+        };
+        click_at(&ctx, Pos2::new(20.0, 15.0), &button);
+        let after_button = ctx.memory(|m| m.focused());
+
+        let ctx = Context::default();
+        let cell = |ui: &mut egui::Ui| {
+            let (_, a) = ui.allocate_exact_size(egui::vec2(100.0, 100.0), Sense::click());
+            let (_, b) = ui.allocate_exact_size(egui::vec2(300.0, 300.0), Sense::click_and_drag());
+            if a.clicked() || b.clicked() {
+                clicks.set(clicks.get() + 1);
+            }
+        };
+        click_at(&ctx, Pos2::new(40.0, 40.0), &cell);
+        let after_cell = ctx.memory(|m| m.focused());
+        click_at(&ctx, Pos2::new(100.0, 200.0), &cell);
+        let after_viewer = ctx.memory(|m| m.focused());
+        // Each click landed, and left nothing holding the keyboard.
+        assert_eq!(clicks.get(), 3);
+        assert_eq!((after_button, after_cell, after_viewer), (None, None, None));
+    }
+}
