@@ -20,6 +20,7 @@ pub mod photo_state;
 pub mod save_queue;
 pub mod session;
 pub mod shortcuts;
+pub mod strip;
 #[doc(hidden)]
 pub mod test_support;
 pub mod view;
