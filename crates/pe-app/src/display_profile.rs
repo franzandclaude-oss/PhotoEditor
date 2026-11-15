@@ -35,15 +35,6 @@ pub struct DisplayProfileRead {
     pub fell_back: Option<FallbackReason>,
 }
 
-/// So that a read can be passed wherever the profile itself is wanted.
-impl std::ops::Deref for DisplayProfileRead {
-    type Target = IccProfile;
-
-    fn deref(&self) -> &IccProfile {
-        &self.profile
-    }
-}
-
 /// Worker only: reads the profile file (Windows) and parses the profile.
 /// sRGB when the system reports none, one that can't be read, or one the
 /// tiles can't be drawn into (R6-M1: a greyscale profile, say).
@@ -164,11 +155,18 @@ mod platform {
 
     use super::{MonitorId, ProfileSource, Reported};
     use raw_window_handle::RawWindowHandle;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, DeleteDC, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
         MONITORINFOEXW, MonitorFromWindow,
     };
     use windows_sys::Win32::UI::ColorSystem::GetICMProfileW;
+
+    /// The longest profile path asked for, in UTF-16 units (Windows' own
+    /// longest path).
+    const MAX_PROFILE_PATH: usize = 32_768;
 
     pub fn current_monitor(handle: RawWindowHandle) -> Option<MonitorId> {
         let RawWindowHandle::Win32(handle) = handle else {
@@ -209,19 +207,30 @@ mod platform {
         if dc.is_null() {
             return Reported::Nothing;
         }
-        let mut path = [0u16; 1024];
+        let mut path = vec![0u16; 1024];
         let mut len = path.len() as u32;
         // SAFETY: `path` holds `len` UTF-16 units; `dc` is the DC made above.
-        let ok = unsafe { GetICMProfileW(dc, &mut len, path.as_mut_ptr()) };
+        let mut ok = unsafe { GetICMProfileW(dc, &mut len, path.as_mut_ptr()) };
+        // On failure for want of room, `len` is the room needed: a profile
+        // is named, and is asked for once more with that much.
+        let named = ok == 0 && len as usize > path.len();
+        if named && len as usize <= MAX_PROFILE_PATH {
+            path = vec![0u16; len as usize];
+            len = path.len() as u32;
+            // SAFETY: as above, with the larger buffer; `dc` is still live.
+            ok = unsafe { GetICMProfileW(dc, &mut len, path.as_mut_ptr()) };
+        }
         // SAFETY: `dc` was made by CreateDCW and is not used again.
         unsafe { DeleteDC(dc) };
         if ok == 0 {
-            return Reported::Nothing;
+            return if named {
+                Reported::Unreadable
+            } else {
+                Reported::Nothing
+            };
         }
         let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-        let Ok(path) = String::from_utf16(&path[..end]) else {
-            return Reported::Unreadable;
-        };
+        let path = PathBuf::from(OsString::from_wide(&path[..end]));
         std::fs::read(path).map_or(Reported::Unreadable, Reported::Bytes)
     }
 }

@@ -259,7 +259,7 @@ pub enum JobKind {
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
 
-type TileHook = dyn Fn(TileId) -> Result<(), String> + Send + Sync;
+type TileHook = dyn Fn(TileId) -> Result<(), EngineError> + Send + Sync;
 
 /// Counters for tests.
 #[doc(hidden)]
@@ -267,6 +267,8 @@ type TileHook = dyn Fn(TileId) -> Result<(), String> + Send + Sync;
 pub struct WorkerStats {
     /// Tiles drawn.
     pub tiles_rendered: u64,
+    /// Tiles that couldn't be drawn.
+    pub tiles_failed: u64,
     /// Tiles that were started but found stale, and so were not drawn.
     pub tiles_skipped: u64,
 }
@@ -304,8 +306,8 @@ pub struct WorkerHooks {
     /// Called as a job begins, on the thread that runs it, with the job's
     /// token or photo. May block. `Err` makes the job fail with that text.
     pub before_job: Option<Arc<JobHook>>,
-    /// Called on a pool thread in place of drawing a tile. `Err` makes the
-    /// tile fail with that text; `Ok` draws it as usual.
+    /// Called before a tile is drawn; `Err` makes it fail with that text
+    /// instead.
     pub fail_tile: Option<Arc<TileHook>>,
 }
 
@@ -317,14 +319,86 @@ impl fmt::Debug for WorkerHooks {
     }
 }
 
+/// What kind of error a tile failed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileFailureKind {
+    /// It would fail the same way every time until something changes.
+    Deterministic,
+    /// There wasn't enough memory: it might work later as it is.
+    Memory,
+}
+
+impl TileFailureKind {
+    fn of(error: &EngineError) -> Self {
+        match error {
+            EngineError::TooLarge { .. } => TileFailureKind::Memory,
+            _ => TileFailureKind::Deterministic,
+        }
+    }
+}
+
 /// A tile that couldn't be drawn, in the viewer's tile generation it was
 /// asked for (B7). It is not tried again in that generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileFailure {
     pub generation: u64,
     pub id: TileId,
-    /// Why, as a sentence for the user.
-    pub message: String,
+    pub kind: TileFailureKind,
+    /// Why, as a sentence for the user. Shared by every tile that failed
+    /// for the same reason.
+    pub message: Arc<str>,
+}
+
+/// The tiles that failed in the current generation. Each id is here once,
+/// and each different reason once, shared by the ids that failed for it.
+#[derive(Default)]
+struct Failed {
+    /// Each failed id, with where its reason is in `reasons`.
+    ids: HashMap<TileId, usize>,
+    reasons: Vec<(TileFailureKind, Arc<str>)>,
+}
+
+impl Failed {
+    fn contains(&self, id: TileId) -> bool {
+        self.ids.contains_key(&id)
+    }
+
+    fn insert(&mut self, id: TileId, error: &EngineError) {
+        let kind = TileFailureKind::of(error);
+        let message = error.to_string();
+        let at = match self
+            .reasons
+            .iter()
+            .position(|(k, m)| *k == kind && **m == *message)
+        {
+            Some(at) => at,
+            None => {
+                self.reasons.push((kind, message.into()));
+                self.reasons.len() - 1
+            }
+        };
+        self.ids.insert(id, at);
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.reasons.clear();
+    }
+
+    fn list(&self, generation: u64) -> Vec<TileFailure> {
+        self.ids
+            .iter()
+            .map(|(id, at)| {
+                let (kind, message) = &self.reasons[*at];
+                TileFailure {
+                    generation,
+                    id: *id,
+                    kind: *kind,
+                    message: Arc::clone(message),
+                }
+            })
+            .collect()
+    }
 }
 
 /// Whether a tile drawn for `result_generation` is still wanted.
@@ -364,7 +438,7 @@ struct Tiles {
     /// Drawn for the current generation and not yet taken.
     finished: Vec<(u64, DisplayTile)>,
     /// Failed in the current generation: not tried again until the next.
-    failed: Vec<TileFailure>,
+    failed: Failed,
     paused: bool,
 }
 
@@ -417,6 +491,7 @@ struct Shared {
     tiles: Mutex<Tiles>,
     thumbs: Mutex<Thumbs>,
     tiles_rendered: AtomicU64,
+    tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
     /// The newest folder-memory write made for each folder. Held while
     /// writing, so the writes to one folder happen in order.
@@ -512,6 +587,7 @@ impl Worker {
             tiles: Mutex::new(Tiles::default()),
             thumbs: Mutex::new(Thumbs::default()),
             tiles_rendered: AtomicU64::new(0),
+            tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
             folder_writes: Mutex::new(HashMap::new()),
         });
@@ -767,7 +843,7 @@ impl Worker {
                 .filter(|id| {
                     !tiles.rendering.contains(&(generation, *id))
                         && !tiles.finished.iter().any(|(_, tile)| tile.id == *id)
-                        && !tiles.failed.iter().any(|failed| failed.id == *id)
+                        && !tiles.failed.contains(*id)
                 })
                 .collect();
             tiles.wanted = wanted;
@@ -793,13 +869,16 @@ impl Worker {
     pub fn stats(&self) -> WorkerStats {
         WorkerStats {
             tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
+            tiles_failed: self.shared.tiles_failed.load(Ordering::SeqCst),
             tiles_skipped: self.shared.tiles_skipped.load(Ordering::SeqCst),
         }
     }
 
     /// The tiles of the current tile generation that couldn't be drawn.
+    /// One entry per failed tile, in no particular order.
     pub fn tile_failures(&self) -> Vec<TileFailure> {
-        lock(&self.shared.tiles).failed.clone()
+        let tiles = lock(&self.shared.tiles);
+        tiles.failed.list(tiles.generation)
     }
 
     #[doc(hidden)]
@@ -1242,14 +1321,17 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
             if let Some(before_tile) = &shared.hooks.before_tile {
                 before_tile(id);
             }
-            shared.tiles_rendered.fetch_add(1, Ordering::SeqCst);
             let failed = shared.hooks.fail_tile.as_ref().map(|fail| fail(id));
-            Some(match failed {
-                Some(Err(message)) => Err(message),
-                _ => renderer
-                    .display_tile(&request.doc, id, &request.display)
-                    .map_err(|e| e.to_string()),
-            })
+            let drawn = match failed {
+                Some(Err(error)) => Err(error),
+                _ => renderer.display_tile(&request.doc, id, &request.display),
+            };
+            let count = match drawn {
+                Ok(_) => &shared.tiles_rendered,
+                Err(_) => &shared.tiles_failed,
+            };
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(drawn)
         }
         _ => {
             shared.tiles_skipped.fetch_add(1, Ordering::SeqCst);
@@ -1264,11 +1346,7 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
         if tiles.generation == generation {
             match drawn {
                 Some(Ok(tile)) => tiles.finished.push((generation, tile)),
-                Some(Err(message)) => tiles.failed.push(TileFailure {
-                    generation,
-                    id,
-                    message,
-                }),
+                Some(Err(error)) => tiles.failed.insert(id, &error),
                 None => {}
             }
         }
@@ -1620,26 +1698,29 @@ mod tests {
         assert_eq!(h.mem.used(), 0);
     }
 
-    /// A tile that fails, as many times as it is tried, while `failing`
-    /// is set; `attempts` counts the tries.
+    /// A tile that fails with `error`, as many times as it is tried, while
+    /// `failing` is set; `attempts` counts the tries.
     struct FailingTile {
         id: TileId,
+        error: fn() -> EngineError,
         failing: Arc<AtomicBool>,
         attempts: Arc<AtomicUsize>,
     }
 
     impl FailingTile {
-        fn new(id: TileId) -> Self {
+        fn new(id: TileId, error: fn() -> EngineError) -> Self {
             FailingTile {
                 id,
+                error,
                 failing: Arc::new(AtomicBool::new(true)),
                 attempts: Arc::new(AtomicUsize::new(0)),
             }
         }
 
         fn hooks(&self) -> WorkerHooks {
-            let (target, failing, attempts) = (
+            let (target, error, failing, attempts) = (
                 self.id,
+                self.error,
                 Arc::clone(&self.failing),
                 Arc::clone(&self.attempts),
             );
@@ -1650,7 +1731,7 @@ mod tests {
                     }
                     attempts.fetch_add(1, Ordering::SeqCst);
                     if failing.load(Ordering::SeqCst) {
-                        Err("The test made this tile fail.".into())
+                        Err(error())
                     } else {
                         Ok(())
                     }
@@ -1664,15 +1745,23 @@ mod tests {
         }
     }
 
-    /// A strip of four tiles, the second of which fails.
+    /// A strip of four tiles, the second of which fails as one that is
+    /// asked for but doesn't exist would.
     fn four_tiles_one_failing(dir: &Path) -> (Harness, LoadedPhoto, Vec<TileId>, FailingTile) {
+        four_tiles_one_failing_with(dir, || EngineError::OutOfRange)
+    }
+
+    fn four_tiles_one_failing_with(
+        dir: &Path,
+        error: fn() -> EngineError,
+    ) -> (Harness, LoadedPhoto, Vec<TileId>, FailingTile) {
         let path = strip_of_tiles(dir, 4);
         let probe = {
             let mut h = Harness::new(256 * MIB);
             let photo = h.open(1, &path);
             all_tiles(&photo)
         };
-        let failing = FailingTile::new(probe[1]);
+        let failing = FailingTile::new(probe[1], error);
         let mut h = Harness::with_hooks(256 * MIB, failing.hooks());
         let photo = h.open(1, &path);
         let ids = all_tiles(&photo);
@@ -1696,6 +1785,8 @@ mod tests {
         }
         assert_eq!(failing.attempts(), 1);
         assert_eq!(h.worker.tile_counts().wanted, 0);
+        let stats = h.worker.stats();
+        assert_eq!((stats.tiles_rendered, stats.tiles_failed), (3, 1));
     }
 
     #[test]
@@ -1736,7 +1827,8 @@ mod tests {
             vec![TileFailure {
                 generation: 1,
                 id: ids[1],
-                message: "The test made this tile fail.".into(),
+                kind: TileFailureKind::Deterministic,
+                message: "That part of the picture doesn't exist.".into(),
             }]
         );
         // Only the current generation's are reported: generation 1's
@@ -1744,6 +1836,51 @@ mod tests {
         h.worker.want_tiles(&request(&photo, 2), &ids[..1]);
         h.wait_for_tiles_to_settle(1);
         assert!(h.worker.tile_failures().is_empty());
+    }
+
+    #[test]
+    fn a_memory_failure_is_kept_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, _failing) =
+            four_tiles_one_failing_with(dir.path(), || EngineError::TooLarge { needed_mb: 7 });
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        let failures = h.worker.tile_failures();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].kind, TileFailureKind::Memory);
+        assert_eq!(
+            &*failures[0].message,
+            "There isn't enough memory free for this (7 MB needed)."
+        );
+    }
+
+    #[test]
+    fn a_real_engine_error_is_reported() {
+        // No hook: the engine itself refuses a tile past the edge.
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 4);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let past = TileId {
+            level: 0,
+            tx: 99,
+            ty: 0,
+        };
+        h.worker.want_tiles(&request(&photo, 1), &[past]);
+        h.wait_for_tiles_to_settle(0);
+        assert_eq!(
+            h.worker.tile_failures(),
+            vec![TileFailure {
+                generation: 1,
+                id: past,
+                kind: TileFailureKind::Deterministic,
+                message: EngineError::OutOfRange.to_string().into(),
+            }]
+        );
+        assert_eq!(
+            &*h.worker.tile_failures()[0].message,
+            "That part of the picture doesn't exist."
+        );
     }
 
     #[test]

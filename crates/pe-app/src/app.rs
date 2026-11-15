@@ -10,7 +10,7 @@ use crate::display_profile::{
     DisplayProfileRead, DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
 use crate::export::window::{ExportWindow, ExportWindowResult};
-use crate::notices::{SCREEN_PROFILE_FALLBACK_TEXT, SOUPED_TEXT, notice_text, tile_failure_text};
+use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
 use crate::panels::versions::{default_version_name, usable};
@@ -212,8 +212,8 @@ impl PhotoEditorApp {
             }
         });
         lines.push(format!(
-            "tiles drawn {}, skipped {}",
-            stats.tiles_rendered, stats.tiles_skipped
+            "tiles drawn {}, failed {}, skipped {}",
+            stats.tiles_rendered, stats.tiles_failed, stats.tiles_skipped
         ));
         lines.push(format!(
             "photo buffers {:.0} MB",
@@ -490,25 +490,6 @@ impl PhotoEditorApp {
         }
     }
 
-    /// What the top bar says about drawing the picture: the screen's
-    /// profile can't be used, or a tile of the photo on screen now
-    /// couldn't be drawn (R6-M1). One line per different reason.
-    fn drawing_badges(&self, has_photo: bool) -> Vec<String> {
-        let fell_back = self
-            .display
-            .fell_back()
-            .map(|_| SCREEN_PROFILE_FALLBACK_TEXT.to_string());
-        let generation = self.viewer.generation();
-        let mut failures: Vec<String> = Vec::new();
-        for failure in self.session.worker().tile_failures() {
-            let text = tile_failure_text(&failure.message);
-            if has_photo && failure.generation == generation && !failures.contains(&text) {
-                failures.push(text);
-            }
-        }
-        fell_back.into_iter().chain(failures).collect()
-    }
-
     /// The toolbar. Returns what was pressed.
     fn toolbar(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) -> Vec<Command> {
         let mut pressed = Vec::new();
@@ -548,7 +529,12 @@ impl PhotoEditorApp {
                     .collect()
             })
             .unwrap_or_default();
-        badges.extend(self.drawing_badges(view.photo.is_some()));
+        badges.extend(drawing_badges(
+            self.display.fell_back(),
+            &self.session.worker().tile_failures(),
+            self.viewer.generation(),
+            view.photo.is_some(),
+        ));
         drop(view);
         let screen = self.display.profile().description().to_string();
         let mut cancel = false;
