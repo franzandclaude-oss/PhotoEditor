@@ -118,6 +118,14 @@ There are no sliders yet; this job gets the screen ready for them, and measures 
 
 8. **Task 9: the speed test on the laptop.** Billy runs the same test drive on the three scans (each with several tools and with Levels alone), and times exporting `BAD.tif` and the made-up 120 HDRi file with tone set. He expects 664 automatic tests to pass on Windows, with 5 skipped (665 and 4 after step 7); that is worked out from the Mac's, not yet seen on the PC. If you like, open `BAD.tif` with `--debug` and check it opens and fits sharply as before (the Mac's screen was asleep, so this wasn't looked at there). The laptop's numbers come to you before any slider is built.
 
+**Done on the PC (15 November):**
+- **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
+- **Pictures:** the 21 samples are untouched, and every check picture, the two new tone ones included, matches the Mac exactly.
+- **Fingerprints (step 7):** the PC's 30 "before" fingerprints turned out identical to the Mac's, and the new version matches them. Tone changes nothing you already do on the PC either.
+- **Speed (step 8):** on the laptop, dragging gives about **5 updates a second with several tools** on the colour scans, **8 with Levels alone**, and **12 on the long strip**. The target is 15, so it's missed, as on the Mac. Toned exports take 10 seconds (`BAD.tif`) and 9 (the made-up 120), well under 30.
+- **In the app:** `BAD.tif` opens and goes sharp in about a second, as before.
+- **Not yet done:** trying the export questions by hand (step 4) and the screen-profile message (step 5).
+
 ## Still to come in stage 2
 
 - Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves; how fast, and whether it needs speeding up, waits on the laptop's numbers.
