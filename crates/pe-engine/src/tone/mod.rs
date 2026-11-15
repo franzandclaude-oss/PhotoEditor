@@ -11,6 +11,7 @@
 //! makes in steps of 1/255 is valid however the arithmetic rounds.
 
 mod curve;
+pub mod encode;
 
 pub use curve::{Curve, MAX_CURVE_POINTS};
 

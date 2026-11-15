@@ -34,12 +34,14 @@ This is the first piece of the tone work itself. Nothing new shows on screen yet
 3. **What the old app does with a new file.** Billy also tried it the other way round: the stage 1 app, given an edits file saved by this build, says "These edits were made by a newer version of PhotoEditor. Update the app to open them.", opens the photo without saving anything, and leaves the file exactly as it was. So nothing is lost, but **once you edit a photo with this build, use this build (or later) on both computers.**
 4. **Settings can never be nonsense.** Every tone setting has its limits (for example, the Levels black point always stays at least 2 steps below the white point, and a curve has at most 16 points, as agreed). Anything that would break them is quietly brought back within them before it is kept, and an edits file that breaks them is treated as damaged rather than trusted. A file with a curve of millions of points is turned away at the 17th: the points are never built.
 
-All 567 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+**What Task 4 did.** It added the way the tone tools will see brightness (the same curve screens use), so that Levels and Curves behave the way people expect. Nothing shows on screen yet.
+
+All 572 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 563 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 568 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.

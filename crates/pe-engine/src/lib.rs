@@ -56,6 +56,7 @@ pub use scan::{
     LoadHooks, Progress, Scan, level_for, load_scan, load_scan_hooked, peek_meta, quick_preview,
 };
 pub use source::{ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked};
+pub use tone::encode;
 pub use tone::{
     Balance, BwMix, Curve, Curves, Levels, LevelsChannel, MAX_CURVE_POINTS, Saturation, Tint, Tone,
     ToneError, Toning,
