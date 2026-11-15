@@ -59,12 +59,12 @@ Nothing on screen changes yet: the next job connects it to the pictures. All 635
 - **The reference pictures are safer.** The check pictures the tests compare against can now only be rewritten by naming each one; the old "rewrite them all" switch does nothing. Two new ones, with tone set, were written once on the Mac. The three from stage 1 are untouched.
 - **Your 21 sample scans** now each export a second time with a fixed tone, and are still left exactly as they were.
 
-After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. After the second review, the export window also tidies itself: if you had picked greyscale and then turn black-and-white off, it goes back to "The scan's own" rather than showing an error, and for a toned black-and-white film scan "The scan's own" now says it will be Adobe RGB. All 656 automatic tests pass on the Mac.
+After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. After the second review, the export window also tidies itself: if you had picked greyscale and then turn black-and-white off while the window is open, it goes back to "The scan's own" rather than showing an error (a saved setting that asks for greyscale on a colour photo is left as it is, and the window says why it can't be used, as before), and for a toned black-and-white film scan "The scan's own" now says it will be Adobe RGB. All 657 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 631 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 652 to pass on Windows, with 5 skipped (one of them is the fingerprint test in step 7, until the PC's fingerprints are in; then 653 and 4). That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
@@ -75,7 +75,7 @@ After the first review, Billy also added checks that tone always comes before re
 
 6. **Before you edit on the PC**, it needs this build: the stage 1 app there would show photos edited here as read-only (see the third job, point 3).
 
-7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 651 passing and 5 skipped, then 652 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
+7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 652 passing and 5 skipped, then 653 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
 
 ## Still to come in stage 2
 

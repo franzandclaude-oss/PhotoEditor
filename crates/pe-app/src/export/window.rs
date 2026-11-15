@@ -38,6 +38,8 @@ pub struct ExportWindow {
     photo: PhotoId,
     version_name: String,
     version_count: usize,
+    /// The photo's channels after tone when last looked at.
+    channels_seen: u8,
 }
 
 /// What the window asks for.
@@ -163,6 +165,7 @@ impl ExportWindow {
             version_name,
             scan,
             photo: photo.state.photo,
+            channels_seen: ExportPhoto::of(photo).image().2,
             presets,
         };
         window.rename();
@@ -209,14 +212,18 @@ impl ExportWindow {
         self.spec = spec;
     }
 
-    /// Keeps the settings to what `photo` offers now: a profile chosen
-    /// from the list that the photo no longer offers goes back to the
-    /// scan's own. Called on every frame the window is drawn.
+    /// Follows the photo while the window is open: when it goes from one
+    /// channel after tone to three (black-and-white switched off, or
+    /// toning on), Gray Gamma 2.2, no longer offered, goes back to the
+    /// scan's own. Nothing else is changed, so a preset or first setting
+    /// the photo can't use stays, and the window says why. Called on every
+    /// frame the window is drawn.
     pub fn follow_photo(&mut self, photo: ExportPhoto<'_>) {
-        let built_in = !matches!(self.spec.profile, OutputProfile::Custom { .. });
-        if built_in && !profile_choices(photo.image().2).contains(&self.spec.profile) {
+        let now = photo.image().2;
+        if self.channels_seen == 1 && now == 3 && self.spec.profile == OutputProfile::GrayGamma22 {
             self.spec.profile = OutputProfile::Source;
         }
+        self.channels_seen = now;
     }
 
     /// Draws the window for `photo`, the photo it was opened for.

@@ -758,9 +758,9 @@ fn export_window_uses_the_channels_after_tone() {
     assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
 }
 
-/// A profile chosen from the list that the photo no longer offers (Gray
-/// Gamma 2.2 chosen while black-and-white, then black-and-white switched
-/// off) goes back to "The scan's own".
+/// Gray Gamma 2.2 chosen while the photo is black-and-white goes back to
+/// "The scan's own" when black-and-white is switched off with the window
+/// open (the photo goes from one channel to three).
 #[test]
 fn a_profile_no_longer_offered_goes_back_to_the_scans_own() {
     let mut w = World::new();
@@ -817,4 +817,30 @@ fn the_scans_own_says_adobe_rgb_for_a_toned_grey_scan() {
     w.open(&colour);
     w.act(Action::Edit(Box::new(|doc| doc.tone.bw.on = true)));
     assert_eq!(label(&w), "The scan's own");
+}
+
+/// A preset (or the window's first settings) with Gray Gamma 2.2 on a
+/// colour photo is left as it is, so the window shows why it can't be
+/// exported, as in stage 1; nothing is quietly changed to another profile.
+#[test]
+fn a_greyscale_preset_on_a_colour_photo_is_refused_not_changed() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let grey = ExportSpec {
+        profile: OutputProfile::GrayGamma22,
+        ..tiff()
+    };
+    window.set_spec(grey.clone());
+    for _ in 0..2 {
+        let view = w.session.view();
+        let photo = ExportPhoto::of(view.photo.as_ref().unwrap());
+        window.follow_photo(photo);
+        assert_eq!(window.spec(), &grey);
+        assert_eq!(
+            photo.check(window.spec()).unwrap_err().to_string(),
+            "That export size can't be used: a colour scan can't be written in a greyscale profile yet."
+        );
+    }
 }
