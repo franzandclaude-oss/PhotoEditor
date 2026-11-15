@@ -455,7 +455,128 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
 /// Task 8 changed any rendering (the stage 2 handover says how). Until
 /// then the test is ignored there.
 #[cfg(windows)]
-const IDENTITY_HASHES: &[(&str, &str)] = &[];
+const IDENTITY_HASHES: &[(&str, &str)] = &[
+    (
+        "srgb8_to_adobe16.tif 96x64 tiles sRGB",
+        "a6576405140d1eb834a76148b9b5efb4adf83aabebde1d1c313c3486a2fcd07f",
+    ),
+    (
+        "srgb8_to_adobe16.tif 96x64 tiles Display P3",
+        "b2976cb1935165255ee1eff3f69287d8ca9a87d44cc0a8a420ccea88ec0ae32e",
+    ),
+    (
+        "srgb8_to_adobe16.tif 96x64 preview",
+        "da2ca3581c577692180f7430261ae7ca7370cbb4a6a22d654cc22650f50139cf",
+    ),
+    (
+        "srgb8_to_adobe16.tif 96x64 export 16-bit",
+        "e6267260228442b3c5e8f77b2fe11954c59a279705ffe71281349797ce986067",
+    ),
+    (
+        "srgb8_to_adobe16.tif 96x64 export 8-bit",
+        "17433e4fbe2339c027449add502d8c8dd4d6e5fd5aace83429a3fdd5527f460e",
+    ),
+    (
+        "srgb8_to_adobe16.tif 1200x800 tiles sRGB",
+        "078ba8b6c875e9bc4ab9de91bd75dea3f65c25d59c8d7efcfbc407d9dba63c86",
+    ),
+    (
+        "srgb8_to_adobe16.tif 1200x800 tiles Display P3",
+        "3eb3df8f24e4eb0ce3a913820e163db2dc69bd47e5f34aa74dbfc8df350e32ff",
+    ),
+    (
+        "srgb8_to_adobe16.tif 1200x800 preview",
+        "b2ed73f7ff2a3c83baea38840e4933916a92e57003b6f2c198f1fd73073a18ea",
+    ),
+    (
+        "srgb8_to_adobe16.tif 1200x800 export 16-bit",
+        "7efa6d86a0a57de737a130ef1845cad5dabb0a8d7bf4579aefb7cad29f1a7d99",
+    ),
+    (
+        "srgb8_to_adobe16.tif 1200x800 export 8-bit",
+        "556f4fd86e312d084ae4911eb56799ad39b454f71ceac0cb4285f4e8ef4d357d",
+    ),
+    (
+        "adobe16_cw_resized.tif 96x64 tiles sRGB",
+        "74632b86ece8b3e68708048a17d955501b2338746ad441d97604092d524733f7",
+    ),
+    (
+        "adobe16_cw_resized.tif 96x64 tiles Display P3",
+        "e3f8c463fd6220dfa294f7a96022d398c78c0dd56af306d1f2fdf610a1b03bc2",
+    ),
+    (
+        "adobe16_cw_resized.tif 96x64 preview",
+        "49a1685ba647f96df6dba5d98a990e9a6a7a0b37a7c486bbc98b05410cdb304d",
+    ),
+    (
+        "adobe16_cw_resized.tif 96x64 export 16-bit",
+        "b476c4e85ee3d5c5f1f9677443df137d3c03b9fb0d8710377aa1d14d9db3afdc",
+    ),
+    (
+        "adobe16_cw_resized.tif 96x64 export 8-bit",
+        "64c3ef1bde239b7edd1c2ab945008b8d13191a39bc6825bf984422c891aca269",
+    ),
+    (
+        "adobe16_cw_resized.tif 1200x800 tiles sRGB",
+        "c1e75b5e302b18b8b373e87af9bce1719bc1a58d748a2dc85c6144e7b2db2473",
+    ),
+    (
+        "adobe16_cw_resized.tif 1200x800 tiles Display P3",
+        "80ee04b6c671212dac6844b494c4c489cf0f7b53fd16577a5df5af95b25ab163",
+    ),
+    (
+        "adobe16_cw_resized.tif 1200x800 preview",
+        "605e42819c591a1990182e50b04e237db7f3fd28406cee78e3e952418ad7934a",
+    ),
+    (
+        "adobe16_cw_resized.tif 1200x800 export 16-bit",
+        "a46e8b00cbeba7615f084af832f1730d0fac135db4de36854b268196080ea713",
+    ),
+    (
+        "adobe16_cw_resized.tif 1200x800 export 8-bit",
+        "e914aa961b3b56fb08b9b188fedd2a9bb5b8ae01ea5b92a93b15e8122841f47c",
+    ),
+    (
+        "gray8_untagged.tif 96x64 tiles sRGB",
+        "a0ea18e51129b32c31d8b7921f4fadb1f184a203c4714475d18ff238451cd2a5",
+    ),
+    (
+        "gray8_untagged.tif 96x64 tiles Display P3",
+        "7f4cb9d27d07ff03ce0ee41a6a0101d5da0929ce869567263bbc70cfd0ec7daf",
+    ),
+    (
+        "gray8_untagged.tif 96x64 preview",
+        "a17b9b053d17fc48476bbae03ec192f7a7b8a44225825aa51756584ecc88a595",
+    ),
+    (
+        "gray8_untagged.tif 96x64 export 16-bit",
+        "2f98238e9b1dee9157a5ffc8a661e10ae29dd5e1996a80725fda6bf5139d4931",
+    ),
+    (
+        "gray8_untagged.tif 96x64 export 8-bit",
+        "3a50c19581c9f8aaa9ac0d65b0495579c39485037c55edd38d1f3ce6791d1580",
+    ),
+    (
+        "gray8_untagged.tif 1200x800 tiles sRGB",
+        "d1a167ddeb7c9cda2ddd64edfb9a95374d5aa939d86ed412a15c32b1a8918017",
+    ),
+    (
+        "gray8_untagged.tif 1200x800 tiles Display P3",
+        "9b6ce7f793e65306b57e76a60fcdf1c5a77ab731a8db17f36ca70da08c17b09e",
+    ),
+    (
+        "gray8_untagged.tif 1200x800 preview",
+        "aacd518d36e4a0ba347c9bc283164618d2e9d90867311ea7d6b85069a3ce0880",
+    ),
+    (
+        "gray8_untagged.tif 1200x800 export 16-bit",
+        "3feeb83c802bdea100f05fae8e65cb11234a64d8765f03a4594de86c69f30c30",
+    ),
+    (
+        "gray8_untagged.tif 1200x800 export 8-bit",
+        "9939111e20fc4adaedd0c1763bac93685656f13444ea4ec128ee7403c8bbf176",
+    ),
+];
 
 /// No other system is built for.
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -656,7 +777,7 @@ fn every_tone_group_off_gives_what_the_default_gives() {
 /// off. The hashes are this system's, recorded before Task 8.
 #[test]
 #[cfg_attr(
-    not(target_os = "macos"),
+    not(any(target_os = "macos", windows)),
     ignore = "this system's identity hashes are not recorded yet: see the stage 2 handover"
 )]
 fn identity_tone_leaves_every_stage_1_output_alone() {
