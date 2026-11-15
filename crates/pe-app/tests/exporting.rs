@@ -287,6 +287,10 @@ fn confirm_again(w: &World) -> Option<PathBuf> {
     w.session.view().exports.confirm_again.map(|a| a.dest)
 }
 
+fn not_exported(w: &World) -> Option<String> {
+    w.session.view().exports.not_exported.clone()
+}
+
 fn question(w: &World) -> Option<String> {
     w.session.view().exports.confirm_again.map(|a| a.text)
 }
@@ -538,10 +542,8 @@ fn a_question_is_dropped_with_its_level0_when_the_photo_changes() {
     w.settle("A's level 0 to go", |w| w.mem.used() == b_alone);
     assert_eq!(confirm_again(&w), None);
     assert_eq!(
-        last(&w),
-        Some(Err(
-            "a.tif wasn't exported: the photo was closed before you answered.".into()
-        ))
+        not_exported(&w).as_deref(),
+        Some("a.tif wasn't exported: the photo was closed before you answered.")
     );
     assert_eq!(fs::read(&dest).unwrap(), b"theirs");
 }
@@ -568,12 +570,12 @@ fn replace_after_the_photo_changed_exports_nothing_and_says_so() {
     });
     w.pump_for(200);
     assert_eq!(w.jobs.count(JobKind::Export), 1);
+    // Replace had been pressed: the user did answer.
     assert_eq!(
-        last(&w),
-        Some(Err(
-            "a.tif wasn't exported: the photo was closed before you answered.".into()
-        ))
+        not_exported(&w).as_deref(),
+        Some("a.tif wasn't exported: the photo was closed before it could be exported.")
     );
+    assert_eq!(last(&w), None);
     assert_eq!(fs::read(&dest).unwrap(), b"theirs");
     assert!(!out.join("a.tif.replaced").exists());
 }
@@ -589,9 +591,11 @@ fn cancelling_exports_drops_the_question_too() {
     w.act(Action::CancelExports);
     assert_eq!(confirm_again(&w), None);
     assert_eq!(
-        last(&w),
-        Some(Err("a.tif wasn't exported: exports were cancelled.".into()))
+        not_exported(&w).as_deref(),
+        Some("a.tif wasn't exported: exports were cancelled.")
     );
+    w.act(Action::DismissExportResult);
+    assert_eq!(not_exported(&w), None);
 }
 
 #[test]
@@ -627,4 +631,82 @@ fn the_export_window_belongs_to_one_opening_of_the_photo() {
     w.pump_for(100);
     assert!(!has_checked(&w));
     assert!(!window.is_for(w.session.view().photo.as_ref().unwrap()));
+}
+
+#[test]
+fn a_dropped_question_never_hides_an_export_that_was_saved() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 320, 200);
+    let out = exports_dir(&w);
+    w.open(&a);
+    let saved = out.join("saved.tif");
+    w.act(Action::Export(request(&saved)));
+    w.settle("the export", |w| last(w).is_some());
+    assert_eq!(last(&w), Some(Ok(saved.clone())));
+    ask_again_about(&mut w, &out.join("asked.tif"));
+    w.open(&b);
+    w.settle("the question to go", |w| confirm_again(w).is_none());
+    assert_eq!(last(&w), Some(Ok(saved)));
+    assert_eq!(
+        not_exported(&w).as_deref(),
+        Some("asked.tif wasn't exported: the photo was closed before you answered.")
+    );
+}
+
+#[test]
+fn several_questions_dropped_at_once_are_counted_and_named() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 320, 200);
+    let out = exports_dir(&w);
+    w.open(&a);
+    let (one, two) = (out.join("one.tif"), out.join("two.tif"));
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(request(&one)));
+    w.act(Action::Export(request(&two)));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 1
+    });
+    fs::write(&one, b"theirs").unwrap();
+    fs::write(&two, b"theirs").unwrap();
+    w.jobs.release(JobKind::Export);
+    w.settle("both questions", |w| !running(w) && queued(w) == 0);
+    w.open(&b);
+    w.settle("the questions to go", |w| confirm_again(w).is_none());
+    assert_eq!(
+        not_exported(&w).as_deref(),
+        Some(
+            "2 exports (one.tif, two.tif) weren't exported: the photo was closed before you answered."
+        )
+    );
+}
+
+#[test]
+fn a_changed_name_found_after_the_photo_closed_is_not_asked_about() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 320, 200);
+    let out = exports_dir(&w);
+    w.open(&a);
+    let dest = out.join("a.tif");
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(request(&dest)));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 1
+    });
+    fs::write(&dest, b"theirs").unwrap();
+    w.open(&b);
+    w.jobs.release(JobKind::Export);
+    w.settle("the export", |w| !running(w));
+    assert_eq!(confirm_again(&w), None);
+    assert_eq!(
+        last(&w),
+        Some(Err(
+            "a.tif wasn't exported: a file with that name changed after you chose it, \
+             and the photo is no longer open."
+                .into()
+        ))
+    );
+    assert_eq!(not_exported(&w), None);
 }

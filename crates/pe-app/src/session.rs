@@ -123,6 +123,10 @@ pub struct ExportStatus {
     /// An export whose destination changed after it was chosen, waiting
     /// for *Replace* or *Cancel* (S2-F1).
     pub confirm_again: Option<AskingAgain>,
+    /// Exports asked about again that were dropped without being made
+    /// (their photo closed, or exports cancelled), until dismissed. Kept
+    /// apart from `last`, so that it never hides an export that was saved.
+    pub not_exported: Option<String>,
 }
 
 /// The question in the top bar about an export whose destination changed
@@ -141,6 +145,20 @@ pub fn ask_again_text(dest: &Path, agreed_to_replace: bool) -> String {
     match agreed_to_replace {
         true => format!("{name} changed since you chose to replace it. Replace it now?"),
         false => format!("A file called {name} appeared before the export started. Replace it?"),
+    }
+}
+
+/// Says that the exports to `dests` weren't made, and `why`: one by name,
+/// several counted and named.
+fn not_exported_text(dests: &[PathBuf], why: &str) -> String {
+    let names: Vec<String> = dests.iter().map(|d| file_name(d)).collect();
+    match names.as_slice() {
+        [one] => format!("{one} wasn't exported: {why}."),
+        _ => format!(
+            "{} exports ({}) weren't exported: {why}.",
+            names.len(),
+            names.join(", ")
+        ),
     }
 }
 
@@ -398,6 +416,8 @@ struct Exports {
     next_check: u64,
     /// Answers for the window, handed over at the next pump.
     checked: Vec<Effect>,
+    /// Questions dropped without an export, until dismissed.
+    not_exported: Option<String>,
 }
 
 impl Exports {
@@ -841,14 +861,21 @@ impl Session {
             Action::CancelExports => {
                 self.exports.waiting.clear();
                 self.worker.cancel_export();
-                if let Some(asking) = self.exports.asking.front() {
-                    let name = file_name(&asking.held.dest);
-                    let why = format!("{name} wasn't exported: exports were cancelled.");
-                    self.exports.last = Some(Err(why));
+                let dropped: Vec<PathBuf> = self
+                    .exports
+                    .asking
+                    .drain(..)
+                    .map(|asking| asking.held.dest)
+                    .collect();
+                if !dropped.is_empty() {
+                    let text = not_exported_text(&dropped, "exports were cancelled");
+                    self.exports.not_exported = Some(text);
                 }
-                self.exports.asking.clear();
             }
-            Action::DismissExportResult => self.exports.last = None,
+            Action::DismissExportResult => {
+                self.exports.last = None;
+                self.exports.not_exported = None;
+            }
             Action::CancelClose => {
                 self.closing = None;
                 self.close_step = None;
@@ -981,6 +1008,7 @@ impl Session {
                     dest: a.held.dest.clone(),
                     text: ask_again_text(&a.held.dest, a.agreed_to_replace),
                 }),
+                not_exported: self.exports.not_exported.clone(),
             },
         }
     }
@@ -1066,19 +1094,23 @@ impl Session {
     /// and said so.
     fn drop_questions_for_closed_photos(&mut self) {
         let open = self.open.as_ref().map(|o| o.state.photo);
-        let mut dropped = None;
+        let mut dropped = Vec::new();
+        // Replace had been pressed for one: the user did answer.
+        let mut answered = false;
         self.exports.asking.retain(|asking| {
             let keep = Some(asking.photo) == open;
             if !keep {
-                dropped.get_or_insert_with(|| asking.held.dest.clone());
+                dropped.push(asking.held.dest.clone());
+                answered |= asking.check.is_some();
             }
             keep
         });
-        if let Some(dest) = dropped {
-            let name = file_name(&dest);
-            self.exports.last = Some(Err(format!(
-                "{name} wasn't exported: the photo was closed before you answered."
-            )));
+        if !dropped.is_empty() {
+            let why = match (answered, dropped.len()) {
+                (true, 1) => "the photo was closed before it could be exported",
+                _ => "the photo was closed before you answered",
+            };
+            self.exports.not_exported = Some(not_exported_text(&dropped, why));
         }
     }
 
@@ -1550,6 +1582,16 @@ impl Session {
                     match result {
                         Ok(()) => self.exports.last = Some(Ok(running.held.dest)),
                         // Kept, to be asked about in the top bar (B6).
+                        // Its photo has gone: nothing to ask about.
+                        Err(ExportFailure::ConfirmAgain(_))
+                            if self.open.as_ref().map(|o| o.state.photo) != Some(running.photo) =>
+                        {
+                            let name = file_name(&running.held.dest);
+                            self.exports.last = Some(Err(format!(
+                                "{name} wasn't exported: a file with that name changed after you \
+                                 chose it, and the photo is no longer open."
+                            )));
+                        }
                         Err(ExportFailure::ConfirmAgain(_)) => {
                             self.exports.asking.push_back(AskAgain {
                                 photo: running.photo,

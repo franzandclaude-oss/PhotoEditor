@@ -363,6 +363,13 @@ impl PhotoEditorApp {
                 self.act(Action::CancelReplaceAgain, effects);
             }
         }
+        // Exports asked about again and dropped without being made.
+        if let Some(text) = &status.not_exported {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+            if status.last.is_none() && ui.small_button("Close").clicked() {
+                self.act(Action::DismissExportResult, effects);
+            }
+        }
         match &status.last {
             Some(Ok(path)) => {
                 let name = path

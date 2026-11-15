@@ -14,12 +14,12 @@ Also, the export window no longer touches the disk while you use it: making the 
 
 **The independent reviewer's own check for item 2** was done on a small pretend USB stick (a 16 MB disk image, formatted like a Windows stick and almost full). The copy ran out of room, the file it left was empty, the original was untouched, and the message was the one above. The pretend stick was then thrown away.
 
-The work has had its first two reviews: it matches the plan, and the fixes asked for in the code review are made. All 537 automatic tests pass on the Mac.
+The work has had its first two reviews: it matches the plan, and the fixes asked for in the code review are made. All 540 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 533 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 536 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
