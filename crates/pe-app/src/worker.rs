@@ -1362,7 +1362,8 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Gate;
+    use crate::test_support::{Gate, NoTextures};
+    use crate::view::pacing::{DrawKey, FrameInput, FrameOutcome, Resolved, Started, TileView};
     use pe_testkit::{Chan, Depth, Endian, PageSpec, write_tiff};
     use std::fs;
     use std::sync::atomic::AtomicUsize;
@@ -1708,6 +1709,8 @@ mod tests {
         id: TileId,
         error: fn() -> EngineError,
         failing: Arc<AtomicBool>,
+        /// Fail once more only, then stop failing.
+        once: Arc<AtomicBool>,
         attempts: Arc<AtomicUsize>,
     }
 
@@ -1717,15 +1720,17 @@ mod tests {
                 id,
                 error,
                 failing: Arc::new(AtomicBool::new(true)),
+                once: Arc::new(AtomicBool::new(false)),
                 attempts: Arc::new(AtomicUsize::new(0)),
             }
         }
 
         fn hooks(&self) -> WorkerHooks {
-            let (target, error, failing, attempts) = (
+            let (target, error, failing, once, attempts) = (
                 self.id,
                 self.error,
                 Arc::clone(&self.failing),
+                Arc::clone(&self.once),
                 Arc::clone(&self.attempts),
             );
             WorkerHooks {
@@ -1735,6 +1740,9 @@ mod tests {
                     }
                     attempts.fetch_add(1, Ordering::SeqCst);
                     if failing.load(Ordering::SeqCst) {
+                        if once.load(Ordering::SeqCst) {
+                            failing.store(false, Ordering::SeqCst);
+                        }
                         Err(error())
                     } else {
                         Ok(())
@@ -1771,6 +1779,242 @@ mod tests {
         let ids = all_tiles(&photo);
         assert_eq!(ids, probe);
         (h, photo, ids, failing)
+    }
+
+    // ---- Task 9: the viewer's pacing on the real worker. The timings
+    // are in `view::pacing`'s tests, on a clock the test moves; these use
+    // the worker itself, and its hooks.
+
+    /// The viewer's tile work, frame by frame, on the real worker.
+    struct Viewing {
+        view: TileView<NoTextures>,
+        doc: Arc<EditDoc>,
+        gamma: f32,
+        frames: Vec<FrameOutcome>,
+    }
+
+    impl Viewing {
+        fn new(photo: &LoadedPhoto) -> Self {
+            Viewing {
+                view: TileView::new(1 << 30),
+                doc: Arc::clone(photo.state.doc()),
+                gamma: 1.0,
+                frames: Vec::new(),
+            }
+        }
+
+        /// One frame at fit: level 0 of the strip, every tile visible.
+        fn frame(&mut self, h: &Harness, photo: &LoadedPhoto) -> &FrameOutcome {
+            let renderer = &photo.renderer;
+            let doc = Arc::clone(&self.doc);
+            let visible = |level: u8| {
+                let (w, height) = renderer.output_size(&doc, level);
+                renderer.tiles_in(&doc, level, 0, 0, w, height)
+            };
+            let display = IccProfile::srgb();
+            let outcome = self.view.frame(
+                &FrameInput {
+                    now: Instant::now(),
+                    key: DrawKey {
+                        photo: 1,
+                        version: 0,
+                        display: display.hash(),
+                        linear: true,
+                    },
+                    doc: &doc,
+                    renderer: Arc::downgrade(renderer),
+                    display: &display,
+                    new_layout: false,
+                    moved: false,
+                    level: 0,
+                    levels: photo.scan.level_count(),
+                    visible: &visible,
+                    uploads: 8,
+                },
+                &h.worker,
+                &mut NoTextures,
+            );
+            self.frames.push(outcome);
+            self.frames.last().unwrap()
+        }
+
+        /// A slider move: a new document.
+        fn edit(&mut self) {
+            self.gamma += 0.01;
+            let mut doc = (*self.doc).clone();
+            doc.tone.levels.master.gamma = self.gamma;
+            self.doc = Arc::new(doc);
+        }
+
+        /// Frames, 2 ms apart, until `done`; up to 30 seconds.
+        fn until(
+            &mut self,
+            h: &Harness,
+            photo: &LoadedPhoto,
+            what: &str,
+            mut done: impl FnMut(&Viewing) -> bool,
+        ) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.frame(h, photo);
+                if done(self) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn last(&self) -> &FrameOutcome {
+            self.frames.last().unwrap()
+        }
+
+        /// Whether generation `generation` has been resolved.
+        fn is_resolved(&self, generation: u64) -> bool {
+            self.resolved().any(|r| r.generation == generation)
+        }
+
+        fn started(&self) -> impl Iterator<Item = &Started> {
+            self.frames.iter().flat_map(|f| f.started.iter())
+        }
+
+        fn resolved(&self) -> impl Iterator<Item = &Resolved> {
+            self.frames.iter().filter_map(|f| f.resolved.as_ref())
+        }
+    }
+
+    #[test]
+    fn a_failed_tile_does_not_hold_up_the_next_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, photo, _ids, failing) = four_tiles_one_failing(dir.path());
+        let mut v = Viewing::new(&photo);
+
+        // Generation 1 is asked for; a newer document comes while it is
+        // being drawn, and waits.
+        h.worker.pause_tiles(true);
+        v.frame(&h, &photo);
+        v.edit();
+        let waiting = Arc::clone(&v.doc);
+        v.frame(&h, &photo);
+        assert_eq!(v.view.generation(), 1, "the newer document did not wait");
+
+        // The failing tile fails in generation 1 (and only there).
+        failing.once.store(true, Ordering::SeqCst);
+        h.worker.pause_tiles(false);
+        v.until(&h, &photo, "the next generation", |v| {
+            v.view.generation() > 1
+        });
+        let frame = v.last();
+        // It started once generation 1's other tiles were drawn.
+        assert_eq!(
+            frame.resolved,
+            Some(Resolved {
+                generation: 1,
+                failed: true,
+                took: frame.resolved.unwrap().took
+            })
+        );
+        assert_eq!(frame.started[0].generation, 2);
+        assert!(Arc::ptr_eq(&frame.started[0].doc, &waiting));
+        assert_eq!(failing.attempts(), 1, "tried once in its generation");
+        // The top bar says so.
+        let shown = v.view.failures_shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, failing.id);
+        assert_eq!(shown[0].generation, 2);
+
+        // The hook has stopped failing: generation 2 tries the tile again
+        // and is presented, with no photo switch.
+        v.until(&h, &photo, "generation 2 to be resolved", |v| {
+            v.is_resolved(2)
+        });
+        assert_eq!(
+            v.last().resolved.map(|r| (r.generation, r.failed)),
+            Some((2, false))
+        );
+        assert_eq!(failing.attempts(), 2);
+        assert!(v.view.failures_shown().is_empty());
+        assert!(v.view.sharp());
+    }
+
+    #[test]
+    fn release_and_undo_with_a_failed_tile_start_the_latest_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, photo, _ids, failing) = four_tiles_one_failing(dir.path());
+        let mut v = Viewing::new(&photo);
+        let before = Arc::clone(&v.doc);
+        v.frame(&h, &photo);
+
+        // A drag, then the release.
+        for _ in 0..30 {
+            v.edit();
+            v.frame(&h, &photo);
+            thread::sleep(Duration::from_millis(4));
+        }
+        let latest = Arc::clone(&v.doc);
+        // The generation being drawn is resolved, its failed tile and all,
+        // and the latest document starts straight away.
+        v.until(&h, &photo, "the latest document to start", |v| {
+            v.started().any(|s| Arc::ptr_eq(&s.doc, &latest))
+        });
+        let generation = v.view.generation();
+        v.until(&h, &photo, "it to be resolved", |v| {
+            v.is_resolved(generation)
+        });
+        assert!(v.resolved().last().unwrap().failed);
+        let tried = failing.attempts();
+
+        // Undo, back to the document before the drag: it starts in the
+        // same frame, and the tile is tried again.
+        v.doc = Arc::clone(&before);
+        let frame = v.frame(&h, &photo);
+        assert_eq!(frame.started.len(), 1);
+        assert!(Arc::ptr_eq(&frame.started[0].doc, &before));
+        let generation = frame.started[0].generation;
+        v.until(&h, &photo, "the undo to be resolved", |v| {
+            v.is_resolved(generation)
+        });
+        assert!(v.resolved().last().unwrap().failed);
+        assert_eq!(failing.attempts(), tried + 1);
+        assert_eq!(v.view.failures_shown().len(), 1);
+    }
+
+    #[test]
+    fn a_slow_drag_on_the_real_worker_drops_nothing() {
+        // Every tile takes 200 ms, more than the pacing timeout; the
+        // document changes every 16 ms for 1.5 s.
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 4);
+        let mut h = Harness::with_hooks(
+            256 * MIB,
+            WorkerHooks {
+                before_tile: Some(Arc::new(|_| thread::sleep(Duration::from_millis(200)))),
+                ..WorkerHooks::default()
+            },
+        );
+        let photo = h.open(1, &path);
+        let mut v = Viewing::new(&photo);
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_millis(1500) {
+            v.edit();
+            v.frame(&h, &photo);
+            thread::sleep(Duration::from_millis(16));
+        }
+        let during = v.resolved().filter(|r| !r.failed).count();
+        // The release: frames until the last generation started is
+        // resolved and the picture is sharp.
+        v.until(&h, &photo, "a sharp picture after the release", |v| {
+            v.is_resolved(v.view.generation()) && v.view.sharp()
+        });
+        // Every generation started was finished, and no tile was started
+        // and then thrown away.
+        assert!(
+            during >= 2,
+            "{during} generations presented during the drag"
+        );
+        assert_eq!(v.started().count(), v.resolved().count());
+        assert_eq!(h.worker.stats().tiles_skipped, 0);
+        assert!(v.view.sharp());
     }
 
     #[test]

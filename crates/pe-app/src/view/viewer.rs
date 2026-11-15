@@ -6,9 +6,9 @@
 use crate::session::PhotoView;
 use crate::shortcuts::Command;
 use crate::view::gpu_tiles::TextureAlloc;
-use crate::view::pacing::{DrawKey, FrameInput, TileView};
+use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, TileView};
 use crate::view::transform::ViewTransform;
-use crate::worker::Worker;
+use crate::worker::{TileFailure, Worker};
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
 use pe_color::IccProfile;
 use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
@@ -225,9 +225,21 @@ impl Viewer {
     }
 
     /// Whether every visible tile was drawn at the right level on the last
-    /// frame (for the `--debug` readout).
+    /// frame, those that failed aside (for the `--debug` readout).
     pub fn sharp(&self) -> bool {
         self.tiles.sharp()
+    }
+
+    /// Edits drawn in the second up to `now`, and those drawn with a part
+    /// missing (for the `--debug` readout).
+    pub fn edits_drawn(&self, now: Instant) -> EditsDrawn {
+        self.tiles.edits_drawn(now)
+    }
+
+    /// The tiles that couldn't be drawn, for the top bar: see
+    /// [`TileView::failures_shown`].
+    pub fn tile_failures(&self) -> Vec<TileFailure> {
+        self.tiles.failures_shown()
     }
 
     /// The screen's colour profile. A different one starts a new
@@ -374,6 +386,9 @@ impl Viewer {
             worker,
             &mut self.textures,
         );
+        if let Some(after) = outcome.repaint_after {
+            ui.ctx().request_repaint_after(after);
+        }
         let level_size = |level: u8| {
             let (lw, lh) = renderer.output_size(doc, level);
             [lw, lh]

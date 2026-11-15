@@ -108,6 +108,16 @@ impl<A: TextureAlloc> GpuTiles<A> {
         Some(&entry.handle)
     }
 
+    /// The generation of the texture [`GpuTiles::best_for`] would give for
+    /// `id`, without counting it as drawn.
+    pub fn newest(&self, generation: u64, id: TileId) -> Option<u64> {
+        self.entries
+            .keys()
+            .filter(|(g, i)| *i == id && *g <= generation)
+            .map(|(g, _)| *g)
+            .max()
+    }
+
     /// Frees the older generations' textures of `id`: called when this
     /// generation's has arrived.
     pub fn retire_older_than(&mut self, generation: u64, id: TileId) {

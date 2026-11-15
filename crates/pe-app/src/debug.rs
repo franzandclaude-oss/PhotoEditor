@@ -1,7 +1,9 @@
 //! The `--debug` readout (plan, Task 17 step 4): how smoothly the window is
 //! drawing, how long the last photo took from being asked for to being
-//! sharp on screen, and how much tile work the worker did or skipped.
+//! sharp on screen, how much tile work the worker did or skipped, and how
+//! many edits reached the screen in the last second (Task 9).
 
+use crate::view::pacing::EditsDrawn;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -135,6 +137,19 @@ impl FrameRate {
     }
 }
 
+/// The readout's two lines on edits: those drawn whole (every visible
+/// tile), and, apart, those drawn with a part that couldn't be drawn,
+/// which never count as drawn (S2-M2-R1).
+pub fn edits_lines(edits: EditsDrawn) -> [String; 2] {
+    [
+        format!("edits drawn: {} in the last second", edits.drawn),
+        format!(
+            "edits drawn with a part missing: {} in the last second",
+            edits.failed
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +226,19 @@ mod tests {
         assert!(timer.last().is_none());
         timer.frame(t0 + 250 * MS, Some((Path::new("b.tif"), 2)), true);
         assert_eq!(timer.last(), Some((Path::new("b.tif"), 200 * MS)));
+    }
+
+    #[test]
+    fn failed_redraws_have_their_own_line() {
+        let lines = edits_lines(EditsDrawn {
+            drawn: 31,
+            failed: 4,
+        });
+        assert_eq!(lines[0], "edits drawn: 31 in the last second");
+        assert_eq!(
+            lines[1],
+            "edits drawn with a part missing: 4 in the last second"
+        );
     }
 
     #[test]

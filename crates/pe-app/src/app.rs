@@ -3,7 +3,7 @@
 //! pumps the session every frame, and draws what the session's view says,
 //! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
 
-use crate::debug::Readout;
+use crate::debug::{Readout, edits_lines};
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
@@ -215,6 +215,7 @@ impl PhotoEditorApp {
             "tiles drawn {}, failed {}, skipped {}",
             stats.tiles_rendered, stats.tiles_failed, stats.tiles_skipped
         ));
+        lines.extend(edits_lines(self.viewer.edits_drawn(now)));
         lines.push(format!(
             "photo buffers {:.0} MB",
             mb(self.session.memory().used())
@@ -524,7 +525,7 @@ impl PhotoEditorApp {
             .unwrap_or_default();
         badges.extend(drawing_badges(
             self.display.fell_back(),
-            &self.session.worker().tile_failures(),
+            &self.viewer.tile_failures(),
             self.viewer.generation(),
             view.photo.is_some(),
         ));
