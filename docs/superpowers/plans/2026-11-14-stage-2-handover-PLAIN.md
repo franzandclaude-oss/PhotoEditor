@@ -38,12 +38,14 @@ This is the first piece of the tone work itself. Nothing new shows on screen yet
 
 **What Task 5 did.** It added the sums behind the colour tools: warmer/cooler and green/magenta balance (keeping overall brightness), the Levels sliders, and the curve line that passes smoothly through the points you place. Nothing shows on screen yet.
 
-All 593 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+**What Task 6 did.** It added the sums behind the Saturation panel and the black-and-white and toning panel. Saturation and vibrance change how colourful a photo is without changing how bright anything is, and vibrance goes gently on skin. The black-and-white mix works like real coloured filters: the red filter makes a blue sky about a stop and a half darker, as agreed. Toning tints a black-and-white photo most in the mid-tones and leaves pure black and pure white alone, and Sepia, Selenium and Cyanotype come out at the colours their names promise. Nothing shows on screen yet.
+
+All 609 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 589 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 605 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
