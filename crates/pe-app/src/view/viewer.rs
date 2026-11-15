@@ -224,6 +224,13 @@ impl Viewer {
         self.placement.transform.map(|t| t.zoom)
     }
 
+    /// The viewer's tile generation: it goes up whenever what the tiles
+    /// are drawn from changes (the photo, its edits, the screen's profile,
+    /// the filtering). Not the photo's own generation (B7).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Whether every visible tile was drawn at the right level on the last
     /// frame (for the `--debug` readout).
     pub fn sharp(&self) -> bool {

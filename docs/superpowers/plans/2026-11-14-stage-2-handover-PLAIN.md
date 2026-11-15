@@ -14,21 +14,31 @@ Also, the export window no longer touches the disk while you use it: making the 
 
 **The independent reviewer's own check for item 2** was done on a small pretend USB stick (a 16 MB disk image, formatted like a Windows stick and almost full). The copy ran out of room, the file it left was empty, the original was untouched, and the message was the one above. The pretend stick was then thrown away.
 
-The work has had its first two reviews: it matches the plan, and the fixes asked for in the code review are made. All 540 automatic tests pass on the Mac.
+The work has had its first two reviews: it matches the plan, and the fixes asked for in the code review are made.
+
+## The second job: saying when the picture can't be shown properly
+
+This was the fourth thing the independent reviewer asked for. Billy has done it on the Mac.
+
+1. **Your screen's colour profile.** Every screen has a colour profile that tells the app how it shows colour. If the app can't use yours (the file is damaged or missing, or it's a black-and-white profile), it shows colours as standard sRGB instead. It already did that, but silently. Now the top bar says so: "Your screen's colour profile can't be used. Showing colours as standard sRGB." The message goes as soon as a usable profile is set, even if that profile is itself standard sRGB. A screen with no profile at all shows nothing, as before.
+2. **A part of the picture that won't draw.** The app draws the photo in squares. If one square fails, before it would quietly try again on every screen refresh, for ever. Now it tries once, and the top bar says "Part of the picture couldn't be drawn:" followed by the reason. It tries again only when something changes (you edit, zoom past 100% or back, open the photo again, or the screen's profile changes), and the message goes once it works.
+
+All 547 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 536 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 543 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
    - Export to the same name again: it asks "Replace …?", and the old one is kept as `.replaced`, as before.
    - Type the scan's own name in its own folder: the window says it would overwrite your original, and nothing happens.
    - The new question: start a big export to a new name, and while it runs, export again to the same name. When the second one's turn comes, the top bar asks whether to replace the file the first one just made.
+5. **The screen message on the PC, if you like.** The Windows part of the screen-profile check has only been written on the Mac, so the PC is its first real run. Billy can give the PC's screen an unusable profile for a moment: the top bar should show the message within a second, and it should go when the right profile is put back.
 
 ## Still to come in stage 2
 
-- The fourth item from the independent reviewer (a message when the screen's colour profile can't be used, and not retrying a part of the picture that fails every time) is the next job.
+- Both stage-1 jobs are now built and wait for review and the PC run. Next is the tone work itself.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.

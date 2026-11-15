@@ -24,6 +24,16 @@ pub fn notice_text(n: Notice) -> &'static str {
 /// The badge shown when the film was souped.
 pub const SOUPED_TEXT: &str = "Souped film";
 
+/// The badge shown when the screen's own colour profile isn't used
+/// (R6-M1).
+pub const SCREEN_PROFILE_FALLBACK_TEXT: &str =
+    "Your screen's colour profile can't be used. Showing colours as standard sRGB.";
+
+/// The top bar's line while part of the picture couldn't be drawn.
+pub fn tile_failure_text(message: &str) -> String {
+    format!("Part of the picture couldn't be drawn: {message}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

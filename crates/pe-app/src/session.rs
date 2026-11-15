@@ -24,7 +24,7 @@
 
 use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
-use crate::display_profile::MonitorId;
+use crate::display_profile::{DisplayProfileRead, MonitorId};
 use crate::export::folder_memory::FolderMemory;
 use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
@@ -211,7 +211,7 @@ pub enum Effect {
     /// The window decides whether it is still wanted.
     DisplayProfileRead {
         monitor: MonitorId,
-        profile: IccProfile,
+        read: DisplayProfileRead,
     },
     /// What is at `dest`, as asked by [`Action::CheckDestination`] for the
     /// open photo (S2-F1); whether a `.replaced` name is left (S2-F3).
@@ -644,7 +644,7 @@ pub struct Session {
     next_folder_write: u64,
     exports: Exports,
     /// Display profiles read by the worker, for the window.
-    display_reads: Vec<(MonitorId, IccProfile)>,
+    display_reads: Vec<(MonitorId, DisplayProfileRead)>,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
@@ -915,7 +915,7 @@ impl Session {
         let mut effects: Vec<Effect> = self
             .display_reads
             .drain(..)
-            .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
+            .map(|(monitor, read)| Effect::DisplayProfileRead { monitor, read })
             .collect();
         self.drop_questions_for_closed_photos();
         effects.append(&mut self.exports.checked);
@@ -1611,8 +1611,8 @@ impl Session {
                 result,
                 room_to_keep,
             } => self.destination_checked(photo, token, result, room_to_keep),
-            Done::DisplayProfile { monitor, profile } => {
-                self.display_reads.push((monitor, profile));
+            Done::DisplayProfile { monitor, read } => {
+                self.display_reads.push((monitor, read));
             }
             Done::LoadProgress { token, fraction } => {
                 if let Some(loading) = &mut self.loading

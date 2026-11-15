@@ -16,18 +16,72 @@ pub enum ProfileSource {
     Bytes(Vec<u8>),
 }
 
+/// Why the screen's own profile isn't being used (R6-M1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FallbackReason {
+    /// The system named a profile, but it couldn't be read or parsed.
+    Unreadable,
+    /// The profile was read, but tiles can't be drawn into it (a greyscale
+    /// profile, say).
+    CantDrawTiles,
+}
+
+/// What a read of the screen's profile found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayProfileRead {
+    /// The profile to draw with: sRGB when there is none, or none usable.
+    pub profile: IccProfile,
+    /// `None`: the profile is usable, or the system reported none.
+    pub fell_back: Option<FallbackReason>,
+}
+
+/// So that a read can be passed wherever the profile itself is wanted.
+impl std::ops::Deref for DisplayProfileRead {
+    type Target = IccProfile;
+
+    fn deref(&self) -> &IccProfile {
+        &self.profile
+    }
+}
+
 /// Worker only: reads the profile file (Windows) and parses the profile.
 /// sRGB when the system reports none, one that can't be read, or one the
 /// tiles can't be drawn into (R6-M1: a greyscale profile, say).
-pub fn read_display_profile(source: ProfileSource) -> IccProfile {
-    let bytes = match source {
-        ProfileSource::Bytes(bytes) => Some(bytes),
+pub fn read_display_profile(source: ProfileSource) -> DisplayProfileRead {
+    let reported = match source {
+        // macOS gives no bytes when the screen has no colour space.
+        ProfileSource::Bytes(bytes) if bytes.is_empty() => Reported::Nothing,
+        ProfileSource::Bytes(bytes) => Reported::Bytes(bytes),
         ProfileSource::Monitor(monitor) => platform::profile_file(monitor),
     };
-    bytes
-        .and_then(|bytes| IccProfile::from_bytes(&bytes).ok())
-        .filter(can_draw_tiles)
-        .unwrap_or_else(IccProfile::srgb)
+    let srgb = |fell_back| DisplayProfileRead {
+        profile: IccProfile::srgb(),
+        fell_back,
+    };
+    let bytes = match reported {
+        Reported::Nothing => return srgb(None),
+        Reported::Unreadable => return srgb(Some(FallbackReason::Unreadable)),
+        Reported::Bytes(bytes) => bytes,
+    };
+    match IccProfile::from_bytes(&bytes) {
+        Err(_) => srgb(Some(FallbackReason::Unreadable)),
+        Ok(profile) if !can_draw_tiles(&profile) => srgb(Some(FallbackReason::CantDrawTiles)),
+        Ok(profile) => DisplayProfileRead {
+            profile,
+            fell_back: None,
+        },
+    }
+}
+
+/// What the system reported for a screen.
+#[derive(Debug)]
+enum Reported {
+    /// No profile: sRGB is right, and nothing is said.
+    Nothing,
+    Bytes(Vec<u8>),
+    /// A profile was named but its file couldn't be read (Windows only).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Unreadable,
 }
 
 /// Whether both conversions the renderer makes to the screen, from grey
@@ -57,7 +111,7 @@ pub fn profile_source(frame: &eframe::Frame, monitor: MonitorId) -> ProfileSourc
 mod platform {
     //! The window's screen and its colour space, from AppKit.
 
-    use super::{MonitorId, ProfileSource};
+    use super::{MonitorId, ProfileSource, Reported};
     use objc2::rc::Retained;
     use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSNumber, ns_string};
@@ -97,8 +151,8 @@ mod platform {
         ProfileSource::Bytes(bytes)
     }
 
-    pub fn profile_file(_monitor: MonitorId) -> Option<Vec<u8>> {
-        None
+    pub fn profile_file(_monitor: MonitorId) -> Reported {
+        Reported::Nothing
     }
 }
 
@@ -108,7 +162,7 @@ mod platform {
     //! With HDR or Automatic Colour Management on, Windows reports no
     //! profile and treats the app as sRGB, so sRGB is then right.
 
-    use super::{MonitorId, ProfileSource};
+    use super::{MonitorId, ProfileSource, Reported};
     use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, DeleteDC, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -131,7 +185,9 @@ mod platform {
     }
 
     /// The bytes of the profile file Windows has for `monitor`'s display.
-    pub fn profile_file(monitor: MonitorId) -> Option<Vec<u8>> {
+    /// `Nothing` when Windows names none; `Unreadable` when it names one
+    /// that can't be read.
+    pub fn profile_file(monitor: MonitorId) -> Reported {
         let monitor = monitor.0 as usize as HMONITOR;
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -139,7 +195,7 @@ mod platform {
         // as GetMonitorInfoW requires for the extended form.
         let found = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) };
         if found == 0 {
-            return None;
+            return Reported::Nothing;
         }
         // SAFETY: szDevice is a NUL-terminated device name filled in above.
         let dc = unsafe {
@@ -151,7 +207,7 @@ mod platform {
             )
         };
         if dc.is_null() {
-            return None;
+            return Reported::Nothing;
         }
         let mut path = [0u16; 1024];
         let mut len = path.len() as u32;
@@ -160,11 +216,13 @@ mod platform {
         // SAFETY: `dc` was made by CreateDCW and is not used again.
         unsafe { DeleteDC(dc) };
         if ok == 0 {
-            return None;
+            return Reported::Nothing;
         }
         let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-        let path = String::from_utf16(&path[..end]).ok()?;
-        std::fs::read(path).ok()
+        let Ok(path) = String::from_utf16(&path[..end]) else {
+            return Reported::Unreadable;
+        };
+        std::fs::read(path).map_or(Reported::Unreadable, Reported::Bytes)
     }
 }
 
@@ -172,7 +230,7 @@ mod platform {
 mod platform {
     //! Other systems: sRGB is assumed.
 
-    use super::{MonitorId, ProfileSource};
+    use super::{MonitorId, ProfileSource, Reported};
     use raw_window_handle::RawWindowHandle;
 
     pub fn current_monitor(_handle: RawWindowHandle) -> Option<MonitorId> {
@@ -183,8 +241,8 @@ mod platform {
         ProfileSource::Monitor(monitor)
     }
 
-    pub fn profile_file(_monitor: MonitorId) -> Option<Vec<u8>> {
-        None
+    pub fn profile_file(_monitor: MonitorId) -> Reported {
+        Reported::Nothing
     }
 }
 
@@ -199,6 +257,9 @@ pub const RECHECK: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub struct DisplayProfileState {
     profile: IccProfile,
+    /// Why the last read for the window's screen fell back to sRGB. Kept
+    /// apart from the profile: a fallback is sRGB too (B8).
+    fell_back: Option<FallbackReason>,
     /// The monitor the window was last seen on.
     monitor: Option<MonitorId>,
     /// When a read was last asked for.
@@ -218,6 +279,7 @@ impl DisplayProfileState {
     pub fn new() -> Self {
         DisplayProfileState {
             profile: IccProfile::srgb(),
+            fell_back: None,
             monitor: None,
             asked_at: None,
             in_flight: None,
@@ -226,6 +288,12 @@ impl DisplayProfileState {
 
     pub fn profile(&self) -> &IccProfile {
         &self.profile
+    }
+
+    /// Why the screen's own profile isn't used; `None` when it is, or when
+    /// the system reports none.
+    pub fn fell_back(&self) -> Option<FallbackReason> {
+        self.fell_back
     }
 
     /// Call every frame. Returns a monitor to read when one is due: the
@@ -255,13 +323,17 @@ impl DisplayProfileState {
 
     /// A finished read. Returns true when the profile really changed. A
     /// read for a monitor the window has since left is ignored.
-    pub fn on_result(&mut self, monitor: MonitorId, profile: IccProfile) -> bool {
+    pub fn on_result(&mut self, monitor: MonitorId, read: DisplayProfileRead) -> bool {
         if self.monitor != Some(monitor) {
             return false;
         }
         if self.in_flight == Some(monitor) {
             self.in_flight = None;
         }
+        // Updated on every result, whether or not the profile changed: a
+        // usable sRGB has the same hash as the fallback (B8).
+        self.fell_back = read.fell_back;
+        let profile = read.profile;
         if profile.hash() == self.profile.hash() {
             return false;
         }
@@ -281,21 +353,28 @@ mod tests {
         start + Duration::from_millis(ms)
     }
 
+    /// A read that found `profile` usable.
+    fn usable(profile: IccProfile) -> DisplayProfileRead {
+        DisplayProfileRead {
+            profile,
+            fell_back: None,
+        }
+    }
+
+    fn read_bytes(bytes: &[u8]) -> DisplayProfileRead {
+        read_display_profile(ProfileSource::Bytes(bytes.to_vec()))
+    }
+
     #[test]
     fn profile_bytes_are_read_as_a_profile() {
         let p3 = IccProfile::display_p3();
-        let read = read_display_profile(ProfileSource::Bytes(p3.bytes().to_vec()));
-        assert_eq!(read, p3);
+        assert_eq!(read_bytes(p3.bytes()), usable(p3));
     }
 
     #[test]
     fn bytes_that_are_not_a_profile_give_srgb() {
-        let read = read_display_profile(ProfileSource::Bytes(b"not a profile".to_vec()));
-        assert_eq!(read, IccProfile::srgb());
-        assert_eq!(
-            read_display_profile(ProfileSource::Bytes(Vec::new())),
-            IccProfile::srgb()
-        );
+        assert_eq!(read_bytes(b"not a profile").profile, IccProfile::srgb());
+        assert_eq!(read_bytes(&[]).profile, IccProfile::srgb());
     }
 
     // R6-M1: a profile that reads but can't take the working space's colour
@@ -304,8 +383,8 @@ mod tests {
     #[test]
     fn a_profile_that_cannot_draw_colour_gives_srgb() {
         for gray in [IccProfile::gray_gamma22(), IccProfile::linear_gray()] {
-            let read = read_display_profile(ProfileSource::Bytes(gray.bytes().to_vec()));
-            assert_eq!(read, IccProfile::srgb(), "{}", gray.description());
+            let read = read_bytes(gray.bytes());
+            assert_eq!(read.profile, IccProfile::srgb(), "{}", gray.description());
         }
     }
 
@@ -317,8 +396,8 @@ mod tests {
             IccProfile::prophoto(),
             IccProfile::display_p3(),
         ] {
-            let read = read_display_profile(ProfileSource::Bytes(rgb.bytes().to_vec()));
-            assert_eq!(read, rgb, "{}", rgb.description());
+            let read = read_bytes(rgb.bytes());
+            assert_eq!(read, usable(rgb.clone()), "{}", rgb.description());
         }
     }
 
@@ -330,10 +409,10 @@ mod tests {
         // A read is in flight.
         assert_eq!(state.tick(at(start, 16), ONE, true), None);
         assert_eq!(state.tick(at(start, 500), ONE, true), None);
-        assert!(!state.on_result(MonitorId(1), IccProfile::srgb()));
+        assert!(!state.on_result(MonitorId(1), usable(IccProfile::srgb())));
         assert_eq!(state.tick(at(start, 900), ONE, true), None);
         assert_eq!(state.tick(at(start, 1_001), ONE, true), ONE);
-        assert!(!state.on_result(MonitorId(1), IccProfile::srgb()));
+        assert!(!state.on_result(MonitorId(1), usable(IccProfile::srgb())));
         // Not looked at again while the window is in the background.
         assert_eq!(state.tick(at(start, 3_000), ONE, false), None);
     }
@@ -343,7 +422,7 @@ mod tests {
         let start = Instant::now();
         let mut state = DisplayProfileState::new();
         assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
-        assert!(!state.on_result(MonitorId(1), IccProfile::srgb()));
+        assert!(!state.on_result(MonitorId(1), usable(IccProfile::srgb())));
         assert_eq!(state.tick(at(start, 10), TWO, true), TWO);
     }
 
@@ -352,7 +431,7 @@ mod tests {
         let start = Instant::now();
         let mut state = DisplayProfileState::new();
         assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
-        assert!(!state.on_result(MonitorId(1), IccProfile::srgb()));
+        assert!(!state.on_result(MonitorId(1), usable(IccProfile::srgb())));
         assert_eq!(state.tick(at(start, 10), TWO, false), TWO);
     }
 
@@ -364,10 +443,10 @@ mod tests {
         // The window moves before the answer comes back; the new screen is
         // asked about at once.
         assert_eq!(state.tick(at(start, 10), TWO, true), TWO);
-        assert!(!state.on_result(MonitorId(1), IccProfile::display_p3()));
+        assert!(!state.on_result(MonitorId(1), usable(IccProfile::display_p3())));
         assert_eq!(state.profile(), &IccProfile::srgb());
         // The answer for the screen the window is on still counts.
-        assert!(state.on_result(MonitorId(2), IccProfile::display_p3()));
+        assert!(state.on_result(MonitorId(2), usable(IccProfile::display_p3())));
         assert_eq!(state.profile(), &IccProfile::display_p3());
     }
 
@@ -376,7 +455,7 @@ mod tests {
         let start = Instant::now();
         let mut state = DisplayProfileState::new();
         assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
-        assert!(state.on_result(MonitorId(1), IccProfile::display_p3()));
+        assert!(state.on_result(MonitorId(1), usable(IccProfile::display_p3())));
         assert_eq!(state.profile(), &IccProfile::display_p3());
     }
 
@@ -386,5 +465,72 @@ mod tests {
         let mut state = DisplayProfileState::new();
         assert_eq!(state.tick(at(start, 0), None, true), None);
         assert_eq!(state.tick(at(start, 16), ONE, true), ONE);
+    }
+
+    // R6-M1's remainder: a fallback is said, not silent.
+
+    #[test]
+    fn an_unusable_screen_profile_says_so() {
+        let garbage = read_bytes(b"not a profile");
+        assert_eq!(garbage.profile, IccProfile::srgb());
+        assert_eq!(garbage.fell_back, Some(FallbackReason::Unreadable));
+        let gray = read_bytes(IccProfile::gray_gamma22().bytes());
+        assert_eq!(gray.profile, IccProfile::srgb());
+        assert_eq!(gray.fell_back, Some(FallbackReason::CantDrawTiles));
+
+        // The window keeps it, and the top bar says so.
+        let start = Instant::now();
+        let mut state = DisplayProfileState::new();
+        assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
+        state.on_result(MonitorId(1), gray);
+        assert_eq!(state.fell_back(), Some(FallbackReason::CantDrawTiles));
+        assert_eq!(state.profile(), &IccProfile::srgb());
+        assert_eq!(
+            crate::notices::SCREEN_PROFILE_FALLBACK_TEXT,
+            "Your screen's colour profile can't be used. Showing colours as standard sRGB."
+        );
+    }
+
+    #[test]
+    fn no_reported_profile_says_nothing() {
+        // macOS: the screen has no colour space, so no bytes. Elsewhere:
+        // the system names no profile file for the monitor.
+        for read in [
+            read_bytes(&[]),
+            read_display_profile(ProfileSource::Monitor(MonitorId(0))),
+        ] {
+            assert_eq!(read.fell_back, None);
+            assert_eq!(read.profile, IccProfile::srgb());
+        }
+        let start = Instant::now();
+        let mut state = DisplayProfileState::new();
+        assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
+        state.on_result(MonitorId(1), read_bytes(&[]));
+        assert_eq!(state.fell_back(), None);
+    }
+
+    #[test]
+    fn the_badge_clears_when_srgb_itself_is_read() {
+        let start = Instant::now();
+        let mut state = DisplayProfileState::new();
+        assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
+        state.on_result(MonitorId(1), read_bytes(b"not a profile"));
+        assert_eq!(state.fell_back(), Some(FallbackReason::Unreadable));
+        // The screen is set to sRGB itself: the same profile as the
+        // fallback, so nothing is drawn again, but the badge goes (B8).
+        assert_eq!(state.tick(at(start, 1_001), ONE, true), ONE);
+        let srgb = read_bytes(IccProfile::srgb().bytes());
+        assert!(!state.on_result(MonitorId(1), srgb));
+        assert_eq!(state.fell_back(), None);
+    }
+
+    #[test]
+    fn a_fallback_for_a_monitor_we_left_is_ignored() {
+        let start = Instant::now();
+        let mut state = DisplayProfileState::new();
+        assert_eq!(state.tick(at(start, 0), ONE, true), ONE);
+        assert_eq!(state.tick(at(start, 10), TWO, true), TWO);
+        state.on_result(MonitorId(1), read_bytes(b"not a profile"));
+        assert_eq!(state.fell_back(), None);
     }
 }

@@ -7,10 +7,10 @@ use crate::debug::Readout;
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
-    DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
+    DisplayProfileRead, DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
 use crate::export::window::{ExportWindow, ExportWindowResult};
-use crate::notices::{SOUPED_TEXT, notice_text};
+use crate::notices::{SCREEN_PROFILE_FALLBACK_TEXT, SOUPED_TEXT, notice_text, tile_failure_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
 use crate::panels::versions::{default_version_name, usable};
@@ -24,7 +24,6 @@ use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
-use pe_color::IccProfile;
 use pe_engine::{EditDoc, InputProfileChoice, ScanMemory, TileCache, cache_budget, scan_budget};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -483,12 +482,31 @@ impl PhotoEditorApp {
     }
 
     /// A screen profile has been read.
-    fn display_read(&mut self, monitor: MonitorId, profile: IccProfile) {
-        if self.display.on_result(monitor, profile) {
+    fn display_read(&mut self, monitor: MonitorId, read: DisplayProfileRead) {
+        if self.display.on_result(monitor, read) {
             let profile = self.display.profile().clone();
             eprintln!("Screen colour profile: {}", profile.description());
             self.viewer.set_display(profile);
         }
+    }
+
+    /// What the top bar says about drawing the picture: the screen's
+    /// profile can't be used, or a tile of the photo on screen now
+    /// couldn't be drawn (R6-M1). One line per different reason.
+    fn drawing_badges(&self, has_photo: bool) -> Vec<String> {
+        let fell_back = self
+            .display
+            .fell_back()
+            .map(|_| SCREEN_PROFILE_FALLBACK_TEXT.to_string());
+        let generation = self.viewer.generation();
+        let mut failures: Vec<String> = Vec::new();
+        for failure in self.session.worker().tile_failures() {
+            let text = tile_failure_text(&failure.message);
+            if has_photo && failure.generation == generation && !failures.contains(&text) {
+                failures.push(text);
+            }
+        }
+        fell_back.into_iter().chain(failures).collect()
     }
 
     /// The toolbar. Returns what was pressed.
@@ -517,7 +535,7 @@ impl PhotoEditorApp {
                 (names.collect(), p.state.current_version())
             })
             .unwrap_or_default();
-        let badges: Vec<&'static str> = view
+        let mut badges: Vec<String> = view
             .photo
             .as_ref()
             .map(|p| {
@@ -526,9 +544,11 @@ impl PhotoEditorApp {
                     .map(notice_text)
                     .into_iter()
                     .chain(souped)
+                    .map(String::from)
                     .collect()
             })
             .unwrap_or_default();
+        badges.extend(self.drawing_badges(view.photo.is_some()));
         drop(view);
         let screen = self.display.profile().description().to_string();
         let mut cancel = false;
@@ -1006,8 +1026,8 @@ impl eframe::App for PhotoEditorApp {
                     self.may_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-                Effect::DisplayProfileRead { monitor, profile } => {
-                    self.display_read(monitor, profile);
+                Effect::DisplayProfileRead { monitor, read } => {
+                    self.display_read(monitor, read);
                     ctx.request_repaint();
                 }
                 Effect::DestinationChecked {

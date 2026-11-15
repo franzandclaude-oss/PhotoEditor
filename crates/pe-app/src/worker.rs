@@ -18,7 +18,7 @@
 //!   being drawn holds the renderer, and only until it has finished.
 
 use crate::dirs::AppDirs;
-use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
+use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::strip::thumbs::{Thumb, make_thumb};
@@ -237,10 +237,11 @@ pub enum Done {
         result: Result<DestinationNow, String>,
         room_to_keep: bool,
     },
-    /// The colour profile of `monitor`'s screen (sRGB when it has none).
+    /// The colour profile of `monitor`'s screen (sRGB when it has none,
+    /// or none usable), and whether it fell back (B8).
     DisplayProfile {
         monitor: MonitorId,
-        profile: IccProfile,
+        read: DisplayProfileRead,
     },
 }
 
@@ -257,6 +258,8 @@ pub enum JobKind {
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
+
+type TileHook = dyn Fn(TileId) -> Result<(), String> + Send + Sync;
 
 /// Counters for tests.
 #[doc(hidden)]
@@ -301,6 +304,9 @@ pub struct WorkerHooks {
     /// Called as a job begins, on the thread that runs it, with the job's
     /// token or photo. May block. `Err` makes the job fail with that text.
     pub before_job: Option<Arc<JobHook>>,
+    /// Called on a pool thread in place of drawing a tile. `Err` makes the
+    /// tile fail with that text; `Ok` draws it as usual.
+    pub fail_tile: Option<Arc<TileHook>>,
 }
 
 impl fmt::Debug for WorkerHooks {
@@ -309,6 +315,16 @@ impl fmt::Debug for WorkerHooks {
             .field("memory_wait", &self.memory_wait)
             .finish_non_exhaustive()
     }
+}
+
+/// A tile that couldn't be drawn, in the viewer's tile generation it was
+/// asked for (B7). It is not tried again in that generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileFailure {
+    pub generation: u64,
+    pub id: TileId,
+    /// Why, as a sentence for the user.
+    pub message: String,
 }
 
 /// Whether a tile drawn for `result_generation` is still wanted.
@@ -347,6 +363,8 @@ struct Tiles {
     rendering: HashSet<(u64, TileId)>,
     /// Drawn for the current generation and not yet taken.
     finished: Vec<(u64, DisplayTile)>,
+    /// Failed in the current generation: not tried again until the next.
+    failed: Vec<TileFailure>,
     paused: bool,
 }
 
@@ -675,8 +693,8 @@ impl Worker {
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.pool.spawn(move || {
-                    let profile = read_display_profile(source);
-                    shared.send(Done::DisplayProfile { monitor, profile });
+                    let read = read_display_profile(source);
+                    shared.send(Done::DisplayProfile { monitor, read });
                 });
             }
         }
@@ -727,8 +745,8 @@ impl Worker {
     }
 
     /// Replaces the whole wanted list. Tiles no longer wanted are dropped
-    /// before they run; a tile already being drawn, or finished and
-    /// waiting, for the same generation is not started again.
+    /// before they run; a tile already being drawn, finished and waiting,
+    /// or failed, for the same generation is not started again.
     pub fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
         {
             let mut tiles = lock(&self.shared.tiles);
@@ -737,6 +755,9 @@ impl Worker {
                 // Finished tiles of an older generation will never be
                 // taken: they must not go on counting as in flight.
                 tiles.finished.clear();
+                // Something the tiles depend on has changed: a tile that
+                // failed is tried again.
+                tiles.failed.clear();
             }
             tiles.request = Some(request.clone());
             let generation = tiles.generation;
@@ -746,6 +767,7 @@ impl Worker {
                 .filter(|id| {
                     !tiles.rendering.contains(&(generation, *id))
                         && !tiles.finished.iter().any(|(_, tile)| tile.id == *id)
+                        && !tiles.failed.iter().any(|failed| failed.id == *id)
                 })
                 .collect();
             tiles.wanted = wanted;
@@ -773,6 +795,11 @@ impl Worker {
             tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
             tiles_skipped: self.shared.tiles_skipped.load(Ordering::SeqCst),
         }
+    }
+
+    /// The tiles of the current tile generation that couldn't be drawn.
+    pub fn tile_failures(&self) -> Vec<TileFailure> {
+        lock(&self.shared.tiles).failed.clone()
     }
 
     #[doc(hidden)]
@@ -1210,15 +1237,19 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
     let renderer = request
         .as_ref()
         .and_then(|request| request.renderer.upgrade());
-    let tile = match (&request, renderer) {
+    let drawn = match (&request, renderer) {
         (Some(request), Some(renderer)) => {
             if let Some(before_tile) = &shared.hooks.before_tile {
                 before_tile(id);
             }
             shared.tiles_rendered.fetch_add(1, Ordering::SeqCst);
-            renderer
-                .display_tile(&request.doc, id, &request.display)
-                .ok()
+            let failed = shared.hooks.fail_tile.as_ref().map(|fail| fail(id));
+            Some(match failed {
+                Some(Err(message)) => Err(message),
+                _ => renderer
+                    .display_tile(&request.doc, id, &request.display)
+                    .map_err(|e| e.to_string()),
+            })
         }
         _ => {
             shared.tiles_skipped.fetch_add(1, Ordering::SeqCst);
@@ -1228,10 +1259,18 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
     {
         let mut tiles = lock(&shared.tiles);
         tiles.rendering.remove(&(generation, id));
-        if let Some(tile) = tile
-            && tiles.generation == generation
-        {
-            tiles.finished.push((generation, tile));
+        // A result for an older generation is nobody's: neither kept nor
+        // reported.
+        if tiles.generation == generation {
+            match drawn {
+                Some(Ok(tile)) => tiles.finished.push((generation, tile)),
+                Some(Err(message)) => tiles.failed.push(TileFailure {
+                    generation,
+                    id,
+                    message,
+                }),
+                None => {}
+            }
         }
     }
     dispatch(shared);
@@ -1579,6 +1618,132 @@ mod tests {
 
         // The wanted list was never cleared, and still frees nothing.
         assert_eq!(h.mem.used(), 0);
+    }
+
+    /// A tile that fails, as many times as it is tried, while `failing`
+    /// is set; `attempts` counts the tries.
+    struct FailingTile {
+        id: TileId,
+        failing: Arc<AtomicBool>,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl FailingTile {
+        fn new(id: TileId) -> Self {
+            FailingTile {
+                id,
+                failing: Arc::new(AtomicBool::new(true)),
+                attempts: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn hooks(&self) -> WorkerHooks {
+            let (target, failing, attempts) = (
+                self.id,
+                Arc::clone(&self.failing),
+                Arc::clone(&self.attempts),
+            );
+            WorkerHooks {
+                fail_tile: Some(Arc::new(move |id| {
+                    if id != target {
+                        return Ok(());
+                    }
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    if failing.load(Ordering::SeqCst) {
+                        Err("The test made this tile fail.".into())
+                    } else {
+                        Ok(())
+                    }
+                })),
+                ..WorkerHooks::default()
+            }
+        }
+
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A strip of four tiles, the second of which fails.
+    fn four_tiles_one_failing(dir: &Path) -> (Harness, LoadedPhoto, Vec<TileId>, FailingTile) {
+        let path = strip_of_tiles(dir, 4);
+        let probe = {
+            let mut h = Harness::new(256 * MIB);
+            let photo = h.open(1, &path);
+            all_tiles(&photo)
+        };
+        let failing = FailingTile::new(probe[1]);
+        let mut h = Harness::with_hooks(256 * MIB, failing.hooks());
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(ids, probe);
+        (h, photo, ids, failing)
+    }
+
+    #[test]
+    fn a_failing_tile_is_not_retried_in_its_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, failing) = four_tiles_one_failing(dir.path());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        assert_eq!(failing.attempts(), 1);
+        // The viewer goes on asking for the tile it hasn't got, every
+        // frame. It is not drawn again in this generation.
+        for _ in 0..10 {
+            h.worker.want_tiles(&request(&photo, 1), &[ids[1]]);
+            h.wait_for_tiles_to_settle(3);
+        }
+        assert_eq!(failing.attempts(), 1);
+        assert_eq!(h.worker.tile_counts().wanted, 0);
+    }
+
+    #[test]
+    fn a_new_generation_tries_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, failing) = four_tiles_one_failing(dir.path());
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        for _ in 0..5 {
+            h.worker.want_tiles(&request(&photo, 1), &[ids[1]]);
+            h.wait_for_tiles_to_settle(3);
+        }
+        assert_eq!(failing.attempts(), 1, "bounded in its generation");
+        assert_eq!(h.worker.take_tiles(usize::MAX).len(), 3);
+
+        // Something changes (an edit, the screen, the zoom): a new
+        // generation, and this time the tile can be drawn.
+        failing.failing.store(false, Ordering::SeqCst);
+        h.worker.want_tiles(&request(&photo, 2), &[ids[1]]);
+        h.wait_for_tiles_to_settle(1);
+        assert_eq!(failing.attempts(), 2);
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert_eq!(taken.len(), 1);
+        assert_eq!((taken[0].0, taken[0].1.id), (2, ids[1]));
+        assert!(h.worker.tile_failures().is_empty());
+    }
+
+    #[test]
+    fn the_failure_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, _failing) = four_tiles_one_failing(dir.path());
+        assert!(h.worker.tile_failures().is_empty());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        assert_eq!(
+            h.worker.tile_failures(),
+            vec![TileFailure {
+                generation: 1,
+                id: ids[1],
+                message: "The test made this tile fail.".into(),
+            }]
+        );
+        // Only the current generation's are reported: generation 1's
+        // failure is not generation 2's.
+        h.worker.want_tiles(&request(&photo, 2), &ids[..1]);
+        h.wait_for_tiles_to_settle(1);
+        assert!(h.worker.tile_failures().is_empty());
     }
 
     #[test]
@@ -2085,9 +2250,10 @@ mod tests {
         match h.take("the display profile", |d| {
             matches!(d, Done::DisplayProfile { .. })
         }) {
-            Done::DisplayProfile { monitor, profile } => {
+            Done::DisplayProfile { monitor, read } => {
                 assert_eq!(monitor, MonitorId(7));
-                assert_eq!(profile, p3);
+                assert_eq!(read.profile, p3);
+                assert_eq!(read.fell_back, None);
             }
             _ => unreachable!(),
         }
