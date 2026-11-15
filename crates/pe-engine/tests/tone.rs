@@ -608,6 +608,11 @@ fn made_valid(mut tone: Tone) -> Tone {
         t
     };
     assert_eq!(again, tone);
+    // A tone that saves always reloads, as it was and valid.
+    let json = serde_json::to_string(&tone).unwrap();
+    let back: Tone = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, tone, "{json}");
+    assert_eq!(back.validate(), Ok(()), "{json}");
     tone
 }
 
@@ -710,5 +715,59 @@ fn make_valid_always_gives_a_valid_tone() {
     let mut rng = Lcg(0x005E_ED0F_70DE);
     for _ in 0..20_000 {
         made_valid(random_tone(&mut rng));
+    }
+}
+
+/// A change to a tone, and the words its error must use.
+type ErrorCase<'a> = (&'a dyn Fn(&mut Tone), &'a [&'a str]);
+
+#[test]
+fn tone_errors_name_the_value_and_its_range() {
+    let message = |change: &dyn Fn(&mut Tone)| {
+        let mut t = Tone::default();
+        change(&mut t);
+        t.validate().unwrap_err().to_string()
+    };
+    let cases: [ErrorCase; 9] = [
+        (
+            &|t| t.balance.tint = 101.0,
+            &["colour balance tint", "−100 to 100"],
+        ),
+        (
+            &|t| t.balance.temperature = f32::NAN,
+            &["colour balance temperature", "isn't a number"],
+        ),
+        (
+            &|t| t.levels.red.gamma = 10.0,
+            &["red Levels gamma", "0.10 to 9.99"],
+        ),
+        (
+            &|t| t.levels.blue.in_black = 0.999,
+            &["blue Levels input black point", "2/255"],
+        ),
+        (
+            &|t| t.toning.shadows.hue = 360.0,
+            &["shadow tint hue", "360"],
+        ),
+        (
+            &|t| t.toning.highlights.strength = -1.0,
+            &["highlight tint strength", "0 to 100"],
+        ),
+        (
+            &|t| t.toning.balance = 200.0,
+            &["toning balance", "−100 to 100"],
+        ),
+        (&|t| t.bw.green = 400.0, &["green", "−200 to 300"]),
+        (
+            &|t| t.curves.green.points = vec![[0.0, 0.0]; MAX_CURVE_POINTS + 1],
+            &["green curve", "16 points"],
+        ),
+    ];
+    for (change, words) in cases {
+        let text = message(change);
+        for word in words {
+            assert!(text.contains(word), "{text:?} doesn't say {word:?}");
+        }
+        assert!(text.ends_with('.'), "{text:?}");
     }
 }

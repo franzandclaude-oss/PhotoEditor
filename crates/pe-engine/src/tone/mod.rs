@@ -17,18 +17,40 @@ pub use curve::{Curve, MAX_CURVE_POINTS};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
+/// The values a setting may take, and how a message says so.
+struct Limit {
+    range: RangeInclusive<f32>,
+    text: &'static str,
+}
+
 /// Temperature, tint, saturation, vibrance and toning balance.
-const PERCENT: RangeInclusive<f32> = -100.0..=100.0;
+const PERCENT: Limit = Limit {
+    range: -100.0..=100.0,
+    text: "−100 to 100",
+};
 /// Each channel of the black-and-white mix, in percent.
-const MIX: RangeInclusive<f32> = -200.0..=300.0;
+const MIX: Limit = Limit {
+    range: -200.0..=300.0,
+    text: "−200 to 300",
+};
 /// Toning strength, in percent.
-const STRENGTH: RangeInclusive<f32> = 0.0..=100.0;
+const STRENGTH: Limit = Limit {
+    range: 0.0..=100.0,
+    text: "0 to 100",
+};
 /// Levels' gamma.
-const GAMMA: RangeInclusive<f32> = 0.10..=9.99;
+const GAMMA: Limit = Limit {
+    range: 0.10..=9.99,
+    text: "0.10 to 9.99",
+};
 /// Perceptual values: Levels' points and curve points.
-const UNIT: RangeInclusive<f32> = 0.0..=1.0;
+const UNIT: Limit = Limit {
+    range: 0.0..=1.0,
+    text: "0 to 1",
+};
 /// Hue goes round the circle: 0 up to, not including, 360.
 const HUE_TURN: f32 = 360.0;
+const HUE_TEXT: &str = "0 up to (but not including) 360";
 /// Levels' input black is at least this many steps of 1/255 below its
 /// input white.
 const LEVELS_MIN_GAP: f32 = 2.0;
@@ -203,18 +225,27 @@ pub struct Tint {
 
 /// Why a tone breaks the rules. A tone read from an edits file that breaks
 /// them makes the file damaged; one in a preset makes the preset unusable.
+/// Each message names the setting, as the panels call it.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ToneError {
-    #[error("A tone setting ({0}) isn't a number.")]
-    NotANumber(&'static str),
-    #[error("A tone setting ({0}) is outside the range it may take.")]
-    OutOfRange(&'static str),
-    #[error("The input black point ({0}) isn't at least 2/255 below the input white point.")]
-    LevelsGap(&'static str),
-    #[error("A curve ({0}) has fewer than 2 or more than 16 points.")]
-    CurvePointCount(&'static str),
-    #[error("A curve's points ({0}) are out of order or closer together than 1/255.")]
-    CurveSpacing(&'static str),
+    #[error("The {setting} isn't a number.")]
+    NotANumber { setting: String },
+    #[error("The {setting} must be from {range}.")]
+    OutOfRange {
+        setting: String,
+        range: &'static str,
+    },
+    #[error("The {levels} input black point must be at least 2/255 below its input white point.")]
+    LevelsGap { levels: &'static str },
+    #[error("The {curve} must have from 2 to {max} points.", max = MAX_CURVE_POINTS)]
+    CurvePointCount { curve: &'static str },
+    #[error("The {curve}'s points must be in order of input and at least 1/255 apart.")]
+    CurveSpacing { curve: &'static str },
+}
+
+/// A setting's name: the part of a panel it belongs to, and the value.
+fn setting(part: &'static str, field: &'static str) -> String {
+    format!("{part} {field}")
 }
 
 /// Whole steps of 1/255 from `from` up to `to`, rounded: how far apart two
@@ -223,30 +254,46 @@ fn grid_steps(from: f32, to: f32) -> f32 {
     ((to - from) * 255.0).round()
 }
 
-fn check(what: &'static str, value: f32, range: &RangeInclusive<f32>) -> Result<(), ToneError> {
+/// `part`'s `field` is a number within `limit`.
+fn check(
+    part: &'static str,
+    field: &'static str,
+    value: f32,
+    limit: &Limit,
+) -> Result<(), ToneError> {
     if !value.is_finite() {
-        Err(ToneError::NotANumber(what))
-    } else if !range.contains(&value) {
-        Err(ToneError::OutOfRange(what))
+        Err(ToneError::NotANumber {
+            setting: setting(part, field),
+        })
+    } else if !limit.range.contains(&value) {
+        Err(ToneError::OutOfRange {
+            setting: setting(part, field),
+            range: limit.text,
+        })
     } else {
         Ok(())
     }
 }
 
-fn check_hue(what: &'static str, hue: f32) -> Result<(), ToneError> {
+fn check_hue(part: &'static str, hue: f32) -> Result<(), ToneError> {
     if !hue.is_finite() {
-        Err(ToneError::NotANumber(what))
+        Err(ToneError::NotANumber {
+            setting: setting(part, "hue"),
+        })
     } else if !(0.0..HUE_TURN).contains(&hue) {
-        Err(ToneError::OutOfRange(what))
+        Err(ToneError::OutOfRange {
+            setting: setting(part, "hue"),
+            range: HUE_TEXT,
+        })
     } else {
         Ok(())
     }
 }
 
-/// `value` brought into `range`; the default if it isn't a number.
-fn fix(value: &mut f32, default: f32, range: &RangeInclusive<f32>) {
+/// `value` brought into `limit`; the default if it isn't a number.
+fn fix(value: &mut f32, default: f32, limit: &Limit) {
     *value = if value.is_finite() {
-        value.clamp(*range.start(), *range.end())
+        value.clamp(*limit.range.start(), *limit.range.end())
     } else {
         default
     };
@@ -268,14 +315,15 @@ fn fix_hue(hue: &mut f32) {
 }
 
 impl LevelsChannel {
-    fn validate(&self, what: &'static str) -> Result<(), ToneError> {
-        check(what, self.in_black, &UNIT)?;
-        check(what, self.in_white, &UNIT)?;
-        check(what, self.gamma, &GAMMA)?;
-        check(what, self.out_black, &UNIT)?;
-        check(what, self.out_white, &UNIT)?;
+    /// `levels` names the channel: "red Levels".
+    fn validate(&self, levels: &'static str) -> Result<(), ToneError> {
+        check(levels, "input black point", self.in_black, &UNIT)?;
+        check(levels, "input white point", self.in_white, &UNIT)?;
+        check(levels, "gamma", self.gamma, &GAMMA)?;
+        check(levels, "output black point", self.out_black, &UNIT)?;
+        check(levels, "output white point", self.out_white, &UNIT)?;
         if grid_steps(self.in_black, self.in_white) < LEVELS_MIN_GAP {
-            return Err(ToneError::LevelsGap(what));
+            return Err(ToneError::LevelsGap { levels });
         }
         Ok(())
     }
@@ -306,21 +354,21 @@ impl LevelsChannel {
 }
 
 impl Curve {
-    fn validate(&self, what: &'static str) -> Result<(), ToneError> {
+    /// `curve` names it: "red curve".
+    fn validate(&self, curve: &'static str) -> Result<(), ToneError> {
         if !(2..=MAX_CURVE_POINTS).contains(&self.points.len()) {
-            return Err(ToneError::CurvePointCount(what));
+            return Err(ToneError::CurvePointCount { curve });
         }
-        for point in &self.points {
-            for &value in point {
-                check(what, value, &UNIT)?;
-            }
+        for &[input, output] in &self.points {
+            check(curve, "point's input", input, &UNIT)?;
+            check(curve, "point's output", output, &UNIT)?;
         }
         let spaced = self
             .points
             .windows(2)
             .all(|pair| grid_steps(pair[0][0], pair[1][0]) >= CURVE_MIN_GAP);
         if !spaced {
-            return Err(ToneError::CurveSpacing(what));
+            return Err(ToneError::CurveSpacing { curve });
         }
         Ok(())
     }
@@ -339,7 +387,7 @@ impl Curve {
         }
         for point in &mut self.points {
             for value in point {
-                *value = value.clamp(*UNIT.start(), *UNIT.end());
+                *value = value.clamp(*UNIT.range.start(), *UNIT.range.end());
             }
         }
         self.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -379,26 +427,36 @@ impl Tone {
     /// - curves: 2 to 16 points, each 0..=1 both ways, in order of input,
     ///   neighbours at least 1/255 apart on the 0–255 grid.
     pub fn validate(&self) -> Result<(), ToneError> {
-        check("balance", self.balance.temperature, &PERCENT)?;
-        check("balance", self.balance.tint, &PERCENT)?;
-        self.levels.master.validate("levels, master")?;
-        self.levels.red.validate("levels, red")?;
-        self.levels.green.validate("levels, green")?;
-        self.levels.blue.validate("levels, blue")?;
-        self.curves.master.validate("curves, master")?;
-        self.curves.red.validate("curves, red")?;
-        self.curves.green.validate("curves, green")?;
-        self.curves.blue.validate("curves, blue")?;
-        check("saturation", self.saturation.saturation, &PERCENT)?;
-        check("vibrance", self.saturation.vibrance, &PERCENT)?;
-        check("black-and-white mix", self.bw.red, &MIX)?;
-        check("black-and-white mix", self.bw.green, &MIX)?;
-        check("black-and-white mix", self.bw.blue, &MIX)?;
-        for tint in [&self.toning.highlights, &self.toning.shadows] {
-            check_hue("toning", tint.hue)?;
-            check("toning", tint.strength, &STRENGTH)?;
+        let balance = &self.balance;
+        check(
+            "colour balance",
+            "temperature",
+            balance.temperature,
+            &PERCENT,
+        )?;
+        check("colour balance", "tint", balance.tint, &PERCENT)?;
+        self.levels.master.validate("master Levels")?;
+        self.levels.red.validate("red Levels")?;
+        self.levels.green.validate("green Levels")?;
+        self.levels.blue.validate("blue Levels")?;
+        self.curves.master.validate("master curve")?;
+        self.curves.red.validate("red curve")?;
+        self.curves.green.validate("green curve")?;
+        self.curves.blue.validate("blue curve")?;
+        let saturation = &self.saturation;
+        check("saturation", "amount", saturation.saturation, &PERCENT)?;
+        check("saturation", "vibrance", saturation.vibrance, &PERCENT)?;
+        check("black-and-white mix", "red", self.bw.red, &MIX)?;
+        check("black-and-white mix", "green", self.bw.green, &MIX)?;
+        check("black-and-white mix", "blue", self.bw.blue, &MIX)?;
+        for (part, tint) in [
+            ("toning highlight tint", &self.toning.highlights),
+            ("toning shadow tint", &self.toning.shadows),
+        ] {
+            check_hue(part, tint.hue)?;
+            check(part, "strength", tint.strength, &STRENGTH)?;
         }
-        check("toning", self.toning.balance, &PERCENT)?;
+        check("toning", "balance", self.toning.balance, &PERCENT)?;
         Ok(())
     }
 
@@ -451,9 +509,12 @@ impl Tone {
         fix(&mut self.bw.red, default.bw.red, &MIX);
         fix(&mut self.bw.green, default.bw.green, &MIX);
         fix(&mut self.bw.blue, default.bw.blue, &MIX);
-        for tint in [&mut self.toning.highlights, &mut self.toning.shadows] {
+        for (tint, default) in [
+            (&mut self.toning.highlights, &default.toning.highlights),
+            (&mut self.toning.shadows, &default.toning.shadows),
+        ] {
             fix_hue(&mut tint.hue);
-            fix(&mut tint.strength, 0.0, &STRENGTH);
+            fix(&mut tint.strength, default.strength, &STRENGTH);
         }
         fix(&mut self.toning.balance, default.toning.balance, &PERCENT);
     }

@@ -1,9 +1,10 @@
 //! The engine's foundations: pixel buffers at native depth, the pyramid of
 //! reduced levels, loading a scan, its fingerprint, and the memory ledger
 //! that every whole-image buffer in the process is counted by; and the edit
-//! document, with the film setup, input profile and rotation it records;
-//! and the renderer, which turns a scan and a document into finished 8-bit
-//! tiles on the CPU, with the cache of working-space tiles behind it.
+//! document, with the film setup, input profile, rotation and tone settings
+//! it records, and the rules every tone keeps; and the renderer, which
+//! turns a scan and a document into finished 8-bit tiles on the CPU, with
+//! the cache of working-space tiles behind it.
 //!
 //! No whole-image buffer is allocated before the ledger ([`ScanMemory`]) has
 //! granted its bytes, and the bytes go back only when the buffer is dropped.

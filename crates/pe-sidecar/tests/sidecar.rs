@@ -1467,7 +1467,28 @@ fn a_format_1_file_still_loads_and_is_saved_as_format_3() {
 
 /// `s` stored in the current format, then changed by `damage` before it is written.
 fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Outcome {
+    plant_damaged_as(FORMAT_VERSION, s, damage)
+}
+
+/// `s` stored as format 2 or 3, then changed by `damage` before it is
+/// written. Format 2 is format 3 without the tone settings.
+fn plant_damaged_as(
+    format: u32,
+    s: &Sidecar,
+    damage: impl FnOnce(&mut serde_json::Value),
+) -> Outcome {
     let mut value: serde_json::Value = serde_json::from_slice(&edit_json(s)).unwrap();
+    assert!(format == 2 || format == 3);
+    if format == 2 {
+        value["format_version"] = 2.into();
+        for version in value["versions"].as_array_mut().unwrap() {
+            version["doc"]
+                .as_object_mut()
+                .unwrap()
+                .remove("tone")
+                .unwrap();
+        }
+    }
     damage(&mut value);
     let (_dir, path) = place();
     fs::write(
@@ -1478,14 +1499,33 @@ fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Ou
     outcome(&path)
 }
 
+type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
+
 #[test]
 fn a_damaged_profile_table_is_refused() {
     let s = five_versions();
-    // The undamaged file loads, so each refusal below is the damage's.
-    assert_eq!(plant_damaged(&s, |_| {}), Outcome::Ok(s.clone()));
+    // Format 2 is read through `migrate`, format 3 directly: both keep
+    // every check.
+    for format in [2, 3] {
+        // The undamaged file loads, so each refusal below is the damage's.
+        assert_eq!(
+            plant_damaged_as(format, &s, |_| {}),
+            Outcome::Ok(s.clone()),
+            "format {format}"
+        );
+        for (what, damage) in profile_table_damage() {
+            assert_eq!(
+                plant_damaged_as(format, &s, damage),
+                Outcome::Corrupt,
+                "format {format}: {what}"
+            );
+        }
+    }
+}
 
-    type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
-    let cases: Vec<(&str, Damage)> = vec![
+/// Every way the profile table can be damaged.
+fn profile_table_damage() -> Vec<(&'static str, Damage)> {
+    vec![
         (
             "a reference past the end of the table",
             Box::new(|v| v["versions"][0]["profile"] = 7.into()),
@@ -1538,10 +1578,7 @@ fn a_damaged_profile_table_is_refused() {
                     .collect();
             }),
         ),
-    ];
-    for (what, damage) in cases {
-        assert_eq!(plant_damaged(&s, damage), Outcome::Corrupt, "{what}");
-    }
+    ]
 }
 
 // ---------------------------------------------------- the container check (R5-M3)
