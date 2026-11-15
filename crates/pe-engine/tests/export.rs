@@ -1748,3 +1748,116 @@ fn a_resized_export_tones_before_it_resizes() {
         );
     }
 }
+
+/// Asserts that `f`'s level-0 screen tile in sRGB holds, pixel for pixel,
+/// the RGB of an 8-bit export of `doc` in `profile` at original size (an
+/// sRGB file: `profile` must come to sRGB).
+fn assert_screen_is_the_export(f: &Fixture, doc: &EditDoc, profile: OutputProfile) {
+    let srgb = IccProfile::srgb();
+    let s = spec(TIFF8, ExportSize::Original, profile.clone());
+    let dest = f.out("screen.tif");
+    f.export(doc, &s, &dest).unwrap();
+    let (tiff, Samples::U8(have)) = read_tiff(&dest) else {
+        panic!("not 8-bit")
+    };
+    assert_eq!(
+        tiff.image_page().channels,
+        pe_io::Channels::Rgb,
+        "{profile:?}"
+    );
+    assert!(
+        tiff.meta().icc.as_deref() == Some(srgb.bytes()),
+        "{profile:?}: not sRGB"
+    );
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let tile = f.renderer.display_tile(doc, id, &srgb).unwrap();
+    let (w, h) = (tile.width as usize, tile.height as usize);
+    assert_eq!(have.len(), w * h * 3);
+    let stride = w + 2 * GUTTER as usize;
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y + GUTTER as usize) * stride + x + GUTTER as usize) * 4;
+            let screen = &tile.rgba[at..at + 3];
+            let file = &have[(y * w + x) * 3..][..3];
+            assert_eq!(screen, file, "{profile:?}: ({x}, {y})");
+        }
+    }
+}
+
+/// The screen and the export agree exactly when tone changes the channel
+/// count (A13, A2): a toned grey scan (one channel to three), and a colour
+/// photo made black-and-white (three to one) written in sRGB, under
+/// "Source" (here the scan's own sRGB, neutral colour), and in Gray Gamma
+/// 2.2 when chosen.
+#[test]
+fn screen_and_export_agree_when_tone_changes_the_channels() {
+    let srgb = IccProfile::srgb();
+    let grey = Fixture::new(150, 100, Depth::U8, Chan::Gray, None);
+    assert_screen_is_the_export(&grey, &toned(toned_tone()), OutputProfile::Srgb);
+    let colour = Fixture::new(150, 100, Depth::U8, Chan::Rgb, Some(&srgb));
+    let bw = toned(bw_tone());
+    assert_screen_is_the_export(&colour, &bw, OutputProfile::Srgb);
+    assert_screen_is_the_export(&colour, &bw, OutputProfile::Source);
+
+    // Gray Gamma 2.2 is no RGB screen's profile, so the grey file is held
+    // to what the screen is made from: the same toned rows, converted to
+    // Gray Gamma 2.2 and dithered by position, exactly.
+    use pe_color::{Ch, FromWorking, quantize_u8};
+    let s = spec(TIFF8, ExportSize::Original, OutputProfile::GrayGamma22);
+    let dest = colour.out("grey.tif");
+    colour.export(&bw, &s, &dest).unwrap();
+    let (_, Samples::U8(have)) = read_tiff(&dest) else {
+        panic!("not 8-bit")
+    };
+    let stage = colour.renderer.tone_stage(&bw.tone).unwrap();
+    let to_grey = FromWorking::new(&IccProfile::gray_gamma22(), Ch::Gray, Ch::Gray).unwrap();
+    let mut working = vec![0.0f32; 150 * 3];
+    let (mut toned_row, mut encoded) = (vec![0.0f32; 150], vec![0.0f32; 150]);
+    let mut want = Vec::new();
+    for y in 0..100 {
+        colour
+            .renderer
+            .working_rows(&bw, y, 1, &mut working)
+            .unwrap();
+        stage.apply(&working, &mut toned_row);
+        to_grey.apply(&toned_row, &mut encoded);
+        let mut row = vec![0u8; 150];
+        quantize_u8(&encoded, &mut row, 0, y, 1);
+        want.extend(row);
+    }
+    assert!(have == want, "the grey file is not the toned rows");
+}
+
+/// A JPEG of a black-and-white colour photo is neutral sRGB colour.
+#[test]
+fn bw_colour_jpeg_is_neutral_srgb() {
+    let f = Fixture::new(
+        64,
+        48,
+        Depth::U16,
+        Chan::Rgb,
+        Some(&IccProfile::adobe_rgb()),
+    );
+    let dest = f.out("bw.jpg");
+    let s = spec(
+        ExportFormat::Jpeg { quality: 95 },
+        ExportSize::Original,
+        OutputProfile::Source,
+    );
+    f.export(&toned(bw_tone()), &s, &dest).unwrap();
+    let bytes = fs::read(&dest).unwrap();
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&bytes));
+    let pixels = decoder.decode().unwrap();
+    assert_eq!(decoder.info().unwrap().components, 3);
+    assert!(decoder.icc_profile().as_deref() == Some(IccProfile::srgb().bytes()));
+    assert!(!has_colour(&pixels, 1), "a pixel is not neutral");
+    assert!(
+        pixels.iter().any(|v| *v != pixels[0]),
+        "the picture is flat"
+    );
+}

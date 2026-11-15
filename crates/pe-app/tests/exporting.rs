@@ -3,7 +3,9 @@
 mod common;
 use common::*;
 use pe_app::export::folder_memory::load_folder_memory;
-use pe_app::export::window::{ExportPhoto, ExportWindow, ExportWindowResult, profile_choices};
+use pe_app::export::window::{
+    ExportPhoto, ExportWindow, ExportWindowResult, profile_choices, profile_label,
+};
 use pe_app::session::{Action, CloseStep, Effect, ExportRequest, ask_again_text};
 use pe_app::worker::JobKind;
 use pe_engine::{
@@ -11,6 +13,7 @@ use pe_engine::{
     OutputProfile, destination_now,
 };
 use pe_io::ExportMeta;
+use pe_testkit::Chan;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -753,4 +756,65 @@ fn export_window_uses_the_channels_after_tone() {
     let tiff =
         pe_io::TiffSource::open(std::io::BufReader::new(fs::File::open(&dest).unwrap())).unwrap();
     assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
+}
+
+/// A profile chosen from the list that the photo no longer offers (Gray
+/// Gamma 2.2 chosen while black-and-white, then black-and-white switched
+/// off) goes back to "The scan's own".
+#[test]
+fn a_profile_no_longer_offered_goes_back_to_the_scans_own() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    w.act(Action::Edit(Box::new(|doc| doc.tone.bw.on = true)));
+    let mut window = window(&w);
+    window.set_spec(ExportSpec {
+        profile: OutputProfile::GrayGamma22,
+        ..tiff()
+    });
+    let follow = |w: &World, window: &mut ExportWindow| {
+        let view = w.session.view();
+        window.follow_photo(ExportPhoto::of(view.photo.as_ref().unwrap()));
+    };
+    // Still offered: kept.
+    follow(&w, &mut window);
+    assert_eq!(window.spec().profile, OutputProfile::GrayGamma22);
+    // No longer offered: back to the scan's own.
+    w.act(Action::Edit(Box::new(|doc| doc.tone.bw.on = false)));
+    follow(&w, &mut window);
+    assert_eq!(window.spec().profile, OutputProfile::Source);
+    // A profile still offered is never changed.
+    window.set_spec(ExportSpec {
+        profile: OutputProfile::ProPhoto,
+        ..tiff()
+    });
+    follow(&w, &mut window);
+    assert_eq!(window.spec().profile, OutputProfile::ProPhoto);
+}
+
+/// "The scan's own" says Adobe RGB where that is what a toned grey scan
+/// will be written in (call C3), and only there.
+#[test]
+fn the_scans_own_says_adobe_rgb_for_a_toned_grey_scan() {
+    let mut w = World::new();
+    let grey = w.scan_in(&w.scans(), "grey.tif", 300, 200, Chan::Gray);
+    let colour = w.scan("colour.tif", 300, 200);
+    let label = |w: &World| {
+        let view = w.session.view();
+        profile_label(
+            &OutputProfile::Source,
+            ExportPhoto::of(view.photo.as_ref().unwrap()),
+        )
+    };
+    w.open(&grey);
+    assert_eq!(label(&w), "The scan's own");
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.tone.toning.on = true;
+        doc.tone.toning.highlights.strength = 40.0;
+    })));
+    assert_eq!(label(&w), "The scan's own (Adobe RGB, as it is toned)");
+    // A colour photo made black-and-white stays in the scan's own.
+    w.open(&colour);
+    w.act(Action::Edit(Box::new(|doc| doc.tone.bw.on = true)));
+    assert_eq!(label(&w), "The scan's own");
 }

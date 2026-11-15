@@ -147,14 +147,40 @@ fn custom(icc_base64: &str) -> Result<IccProfile, EngineError> {
     Ok(IccProfile::from_bytes(&bytes)?)
 }
 
-/// Everything about an export that can be known before it starts, or why
-/// it can't be done. `src_w` × `src_h` is the picture as it will be
-/// exported (turned), `src_channels` 1 or 3.
+/// The sizes and channels of an export from the numbers alone, with
+/// "Source" taken as grey for one channel. **Use [`check_export`]**: it
+/// gives the channels after tone and what "Source" really is for the
+/// photo (a black-and-white colour photo's is a colour profile). Kept for
+/// tests of the size rules.
+#[doc(hidden)]
 pub fn resolve_export(
     spec: &ExportSpec,
     src_w: u32,
     src_h: u32,
     src_channels: u8,
+) -> Result<ResolvedExport, EngineError> {
+    resolve_export_with(spec, src_w, src_h, src_channels, src_channels == 1)
+}
+
+/// Whether "Source" is a greyscale profile for `doc` applied to `scan`: the
+/// one rule for "Source". It is the scan's own profile, so of the scan's
+/// kind, except for a toned grey scan, which is written in Adobe RGB (call
+/// C3). A colour photo made black-and-white keeps its scan's colour
+/// profile (Ste's choice, decision 42).
+fn source_is_gray(scan: &Scan, doc: &EditDoc) -> bool {
+    scan.level0.channels == 1 && doc.tone.output_channels(1) == 1
+}
+
+/// Everything about an export that can be known before it starts, or why
+/// it can't be done. `src_w` × `src_h` is the picture as it will be
+/// exported (turned), `src_channels` 1 or 3 (after tone), and
+/// `source_gray` whether "Source" is a greyscale profile.
+fn resolve_export_with(
+    spec: &ExportSpec,
+    src_w: u32,
+    src_h: u32,
+    src_channels: u8,
+    source_gray: bool,
 ) -> Result<ResolvedExport, EngineError> {
     validate_spec(spec)?;
     let (width, height) = output_pixels(&spec.size, src_w, src_h)?;
@@ -177,7 +203,7 @@ pub fn resolve_export(
         }
         ExportFormat::Tiff { .. } => {
             let gray_profile = match spec.profile {
-                OutputProfile::Source => src_channels == 1,
+                OutputProfile::Source => source_gray,
                 ref other => is_gray(other)?,
             };
             match (src_channels, gray_profile) {
@@ -203,19 +229,20 @@ pub fn resolve_export(
     })
 }
 
-/// [`resolve_export`] for `doc` applied to `scan`: the picture as it will
-/// be exported, turned, with its channels after tone
-/// ([`Tone::output_channels`](crate::Tone::output_channels)). Export, the
-/// app's check before queueing and the export window all use this.
+/// Everything about exporting `doc` applied to `scan` that can be known
+/// before it starts (sizes, channels, the JPEG's buffer), or why it can't
+/// be done: the picture as it will be exported, turned, with its channels
+/// after tone ([`Tone::output_channels`](crate::Tone::output_channels)).
+/// Export, the app's check before queueing and the export window all use
+/// this.
 ///
-/// "Source" is the scan's own profile, so of the scan's kind: a colour
-/// scan's is a colour profile even when the photo is black-and-white (one
-/// channel after tone), which is then written as neutral colour (call C3;
-/// Ste's choice on decision 42). `resolve_export` reads "Source" with one
-/// channel as grey, so here it is given the kind of profile Source will be.
+/// "Source" is counted as the kind of profile it will be for this photo
+/// (`source_is_gray`): a black-and-white colour photo under Source is one
+/// channel written in a colour profile, as R = G = B in a standard RGB
+/// profile (call C3; Ste's choice on decision 42).
 ///
-/// Where `resolve_export` refuses and [`resolve_output_profile`] refuses
-/// too, the profile's reason is given: `resolve_export` knows only the
+/// Where the size and channel rules refuse and [`resolve_output_profile`]
+/// refuses too, the profile's reason is given: those rules know only the
 /// channel count, and so can't tell a toned photo in a greyscale profile
 /// (call C15) from a colour one with black-and-white off.
 pub fn check_export(
@@ -226,20 +253,8 @@ pub fn check_export(
     let level = &*scan.level0;
     let (w, h) = doc.geometry.output_size(level.width, level.height);
     let channels = doc.tone.output_channels(level.channels);
-    let colour_source =
-        spec.profile == OutputProfile::Source && level.channels != 1 && channels == 1;
-    let as_kind;
-    let counted = if colour_source {
-        // Any colour profile counts the same as the scan's own here.
-        as_kind = ExportSpec {
-            profile: OutputProfile::AdobeRgb,
-            ..spec.clone()
-        };
-        &as_kind
-    } else {
-        spec
-    };
-    resolve_export(counted, w, h, channels).map_err(|err| {
+    let source_gray = source_is_gray(scan, doc);
+    resolve_export_with(spec, w, h, channels, source_gray).map_err(|err| {
         match resolve_output_profile(spec, scan, doc) {
             Err(why) => why,
             Ok(_) => err,
@@ -251,12 +266,15 @@ pub fn check_export(
 /// `scan`.
 ///
 /// "Source" is the scan's own profile (Adobe RGB for a colour scan without
-/// one, Gray Gamma 2.2 for a grey one), except for a toned grey scan, which
-/// is written in Adobe RGB (call C3). A colour photo made black-and-white
-/// keeps its scan's colour profile and is written as neutral colour; Gray
-/// Gamma 2.2 only when chosen. A photo of three channels after tone can't be written
-/// in a greyscale profile: a toned one says so (call C15), and a colour one
-/// with black-and-white off gives stage 1's sentence.
+/// one, Gray Gamma 2.2 for a grey one), except for a toned grey scan,
+/// which is written in Adobe RGB (call C3). A colour photo made
+/// black-and-white keeps its scan's colour profile: in a standard RGB
+/// profile its pixels are R = G = B. It is written in Gray Gamma 2.2 only
+/// when that is chosen.
+///
+/// A photo of three channels after tone can't be written in a greyscale
+/// profile: a toned one says so (call C15), and a colour one with
+/// black-and-white off gives stage 1's sentence.
 pub fn resolve_output_profile(
     spec: &ExportSpec,
     scan: &Scan,
@@ -270,7 +288,7 @@ pub fn resolve_output_profile(
     let profile = match &spec.profile {
         OutputProfile::Source => match &scan.meta.icc {
             // A toned grey scan (call C3).
-            _ if scan_gray && !gray_after => IccProfile::adobe_rgb(),
+            _ if scan_gray && !source_is_gray(scan, doc) => IccProfile::adobe_rgb(),
             Some(bytes) => IccProfile::from_bytes(bytes)?,
             None if scan_gray => IccProfile::gray_gamma22(),
             None => IccProfile::adobe_rgb(),

@@ -79,6 +79,11 @@ impl<'a> ExportPhoto<'a> {
         (w, h, self.doc.tone.output_channels(level.channels))
     }
 
+    /// A grey scan made colour by toning.
+    fn is_toned_grey(&self) -> bool {
+        self.scan.level0.channels == 1 && self.image().2 == 3
+    }
+
     /// What `spec` would export, or why it can't ([`check_export`]: the
     /// same check the session and the export itself make).
     pub fn check(&self, spec: &ExportSpec) -> Result<ResolvedExport, EngineError> {
@@ -102,8 +107,13 @@ pub fn profile_choices(channels: u8) -> Vec<OutputProfile> {
     choices
 }
 
-fn profile_label(p: &OutputProfile) -> String {
+/// What the window calls profile `p` for `photo`. "The scan's own" says
+/// Adobe RGB where that is what it will be: a toned grey scan (call C3).
+pub fn profile_label(p: &OutputProfile, photo: ExportPhoto<'_>) -> String {
     match p {
+        OutputProfile::Source if photo.is_toned_grey() => {
+            "The scan's own (Adobe RGB, as it is toned)".into()
+        }
         OutputProfile::Source => "The scan's own".into(),
         OutputProfile::Srgb => "sRGB".into(),
         OutputProfile::AdobeRgb => "Adobe RGB".into(),
@@ -186,6 +196,27 @@ impl ExportWindow {
 
     fn dest(&self) -> PathBuf {
         self.folder.join(self.file_name.trim())
+    }
+
+    /// The settings now.
+    pub fn spec(&self) -> &ExportSpec {
+        &self.spec
+    }
+
+    /// Sets the settings, as choosing them would. For tests.
+    #[doc(hidden)]
+    pub fn set_spec(&mut self, spec: ExportSpec) {
+        self.spec = spec;
+    }
+
+    /// Keeps the settings to what `photo` offers now: a profile chosen
+    /// from the list that the photo no longer offers goes back to the
+    /// scan's own. Called on every frame the window is drawn.
+    pub fn follow_photo(&mut self, photo: ExportPhoto<'_>) {
+        let built_in = !matches!(self.spec.profile, OutputProfile::Custom { .. });
+        if built_in && !profile_choices(photo.image().2).contains(&self.spec.profile) {
+            self.spec.profile = OutputProfile::Source;
+        }
     }
 
     /// Draws the window for `photo`, the photo it was opened for.
@@ -314,8 +345,12 @@ impl ExportWindow {
         ui: &mut egui::Ui,
         photo: ExportPhoto<'_>,
     ) -> Option<ExportWindowResult> {
+        self.follow_photo(photo);
         let image = photo.image();
         let mut changed_format = false;
+        // Checked once a frame, after the settings above may have changed,
+        // for the size line and the Export button.
+        let mut checked = None;
         egui::Grid::new("export_settings")
             .num_columns(2)
             .spacing([10.0, 6.0])
@@ -418,10 +453,10 @@ impl ExportWindow {
                 } else {
                     let choices = profile_choices(image.2);
                     ComboBox::from_id_salt("export_profile")
-                        .selected_text(profile_label(&self.spec.profile))
+                        .selected_text(profile_label(&self.spec.profile, photo))
                         .show_ui(ui, |ui| {
                             for c in choices {
-                                let label = profile_label(&c);
+                                let label = profile_label(&c, photo);
                                 ui.selectable_value(&mut self.spec.profile, c, label);
                             }
                         });
@@ -429,12 +464,15 @@ impl ExportWindow {
                 ui.end_row();
 
                 ui.label("");
-                match photo.check(&self.spec) {
+                self.follow_photo(photo);
+                let check = photo.check(&self.spec);
+                match &check {
                     Ok(r) => {
                         ui.label(RichText::new(format!("{} × {} pixels", r.width, r.height)).weak())
                     }
                     Err(err) => ui.colored_label(ui.visuals().warn_fg_color, err.to_string()),
                 };
+                checked = Some(check.is_ok());
                 ui.end_row();
             });
         if changed_format {
@@ -532,7 +570,7 @@ impl ExportWindow {
         ui.separator();
         let mut result = None;
         ui.horizontal(|ui| {
-            let ok = photo.check(&self.spec).is_ok()
+            let ok = checked.unwrap_or_else(|| photo.check(&self.spec).is_ok())
                 && !self.file_name.trim().is_empty()
                 && self.checking.is_none();
             if ui.add_enabled(ok, egui::Button::new("Export")).clicked() {

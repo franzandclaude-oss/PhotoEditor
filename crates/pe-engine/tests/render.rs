@@ -968,3 +968,52 @@ fn the_preview_tones_before_it_averages() {
         }
     }
 }
+
+/// Many tiles drawn at once with a new tone build its stage once: it is
+/// built under the renderer's lock (A11). The tone has every curve at 16
+/// points, the slowest stage to build, and there are six rounds, so a
+/// build outside the lock is all but certain to be seen.
+#[test]
+fn many_tiles_drawn_at_once_build_the_stage_once() {
+    let scan = srgb_scan(2048, 1024);
+    let r = Renderer::new(scan, big_cache());
+    let srgb = IccProfile::srgb();
+    let mut tone = colour_tone();
+    let points: Vec<[f32; 2]> = (0..16)
+        .map(|i| {
+            let x = i as f32 / 15.0;
+            [x, (x + 0.03 * (x * 9.0).sin()).clamp(0.0, 1.0)]
+        })
+        .collect();
+    for curve in [
+        &mut tone.curves.master,
+        &mut tone.curves.red,
+        &mut tone.curves.green,
+        &mut tone.curves.blue,
+    ] {
+        curve.points = points.clone();
+    }
+    let ids = r.tiles_in(&EditDoc::default(), 0, 0, 0, 2048, 1024);
+    assert_eq!(ids.len(), 8);
+    // Each round a new tone: every tile drawn at once, and many more
+    // threads asking for the stage alone, all let go together.
+    for round in 1..=6u64 {
+        tone.saturation.saturation = round as f32;
+        let doc = with_tone(tone.clone(), 0);
+        let threads = 64;
+        let start = Barrier::new(threads);
+        thread::scope(|s| {
+            for n in 0..threads {
+                let (r, doc, srgb, start, ids) = (&r, &doc, &srgb, &start, &ids);
+                s.spawn(move || {
+                    start.wait();
+                    match ids.get(n) {
+                        Some(id) => drop(r.display_tile(doc, *id, srgb).unwrap()),
+                        None => drop(r.tone_stage(&doc.tone).unwrap()),
+                    }
+                });
+            }
+        });
+        assert_eq!(r.stats().tone_stages_built, round, "round {round}");
+    }
+}

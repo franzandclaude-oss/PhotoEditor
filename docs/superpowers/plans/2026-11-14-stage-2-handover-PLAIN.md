@@ -59,7 +59,7 @@ Nothing on screen changes yet: the next job connects it to the pictures. All 635
 - **The reference pictures are safer.** The check pictures the tests compare against can now only be rewritten by naming each one; the old "rewrite them all" switch does nothing. Two new ones, with tone set, were written once on the Mac. The three from stage 1 are untouched.
 - **Your 21 sample scans** now each export a second time with a fixed tone, and are still left exactly as they were.
 
-After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. All 651 automatic tests pass on the Mac.
+After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. After the second review, the export window also tidies itself: if you had picked greyscale and then turn black-and-white off, it goes back to "The scan's own" rather than showing an error, and for a toned black-and-white film scan "The scan's own" now says it will be Adobe RGB. All 656 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
@@ -75,7 +75,7 @@ After the first review, Billy also added checks that tone always comes before re
 
 6. **Before you edit on the PC**, it needs this build: the stage 1 app there would show photos edited here as read-only (see the third job, point 3).
 
-7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 646 passing and 5 skipped, then 647 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
+7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 651 passing and 5 skipped, then 652 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
 
 ## Still to come in stage 2
 

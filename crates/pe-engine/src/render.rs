@@ -101,8 +101,9 @@ impl fmt::Debug for Renderer {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // These maps are only ever added to, one whole entry at a time, so they
-    // are sound even if a thread panicked while holding the lock.
+    // Each change to these maps and lists adds or removes one whole entry,
+    // built before it is added, so they are sound even if a thread
+    // panicked while holding the lock.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -265,12 +266,20 @@ impl Renderer {
     }
 
     /// The tone stage for `tone` on this scan, or `None` when the tone does
-    /// nothing (then tone is skipped entirely). The last two stages used are
-    /// kept (B2), so a stage is built only when the tone changes; it is
-    /// built under the lock, so two threads wanting the same new tone build
-    /// it once (A11).
+    /// nothing (then tone is skipped entirely, without waiting on the
+    /// lock). The last two stages used are kept (B2), so a stage is built
+    /// only when the tone changes; it is built under the lock, so two
+    /// threads wanting the same new tone build it once (A11).
+    ///
+    /// `tone` must be valid (`Tone::make_valid`), as every tone in a
+    /// document is: a value that isn't a number never equals itself, so it
+    /// would be built afresh every time. Checked in debug builds.
     pub fn tone_stage(&self, tone: &Tone) -> Option<Arc<ToneStage>> {
         let channels = self.channels();
+        if tone.is_identity(channels == 1) {
+            return None;
+        }
+        debug_assert!(tone.validate().is_ok(), "an invalid tone: {tone:?}");
         let mut stages = lock(&self.stages);
         if let Some(at) = stages
             .iter()
