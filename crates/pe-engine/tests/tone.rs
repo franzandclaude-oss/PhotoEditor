@@ -1,10 +1,17 @@
 //! Tone settings in the edit document (Task 3): their stored form, the
 //! rules every stored tone keeps (`Tone::validate`), and `Tone::make_valid`,
-//! which every edit passes through.
+//! which every edit passes through. And the tone stage (Task 7): which
+//! tones count as nothing, the channels each gives, and the stage checked
+//! against the slow f64 reference.
 
 #![allow(clippy::unwrap_used)]
 
-use pe_engine::{Curve, LevelsChannel, MAX_CURVE_POINTS, Tone};
+use pe_engine::encode::{decode_f64, encode_f64};
+use pe_engine::{
+    Curve, LevelsChannel, MAX_CURVE_POINTS, Tone, ToneStage, balance_gains, bw_mix, levels_f64,
+    reference_levels_curves, reference_tone, tone_grey,
+};
+use std::sync::Arc;
 
 const STEP: f32 = 1.0 / 255.0;
 
@@ -769,5 +776,725 @@ fn tone_errors_name_the_value_and_its_range() {
             assert!(text.contains(word), "{text:?} doesn't say {word:?}");
         }
         assert!(text.ends_with('.'), "{text:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The tone stage (Task 7).
+// ---------------------------------------------------------------------------
+
+/// Half a 16-bit step: the accuracy every output channel keeps (S2-B1-R1).
+const HALF_16: f64 = 0.5 / 65_535.0;
+/// The end-to-end allowance: half a 16-bit step plus 1e-6 for the f32
+/// arithmetic after the per-channel part.
+const END_TO_END: f64 = HALF_16 + 1e-6;
+
+fn lv(in_black: f32, in_white: f32, gamma: f32, out_black: f32, out_white: f32) -> LevelsChannel {
+    LevelsChannel {
+        in_black,
+        in_white,
+        gamma,
+        out_black,
+        out_white,
+    }
+}
+
+/// A Levels channel that only moves the input black and the gamma.
+fn black_gamma(in_black: f32, gamma: f32) -> LevelsChannel {
+    lv(in_black, 1.0, gamma, 0.0, 1.0)
+}
+
+fn stage(tone: &Tone, scan_channels: u8) -> Arc<ToneStage> {
+    ToneStage::new(tone, scan_channels).unwrap()
+}
+
+/// The stage's output for one pixel.
+fn apply_one(stage: &ToneStage, px: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0; usize::from(stage.out_channels())];
+    stage.apply(px, &mut out);
+    out
+}
+
+/// Every f32 from `lo` to `hi` (both positive), and four more either side.
+fn f32s_around(lo: f64, hi: f64) -> Vec<f32> {
+    let mut x = (lo as f32).next_down().next_down().next_down().next_down();
+    let end = (hi as f32).next_up().next_up().next_up().next_up();
+    let mut all = Vec::new();
+    while x <= end {
+        all.push(x);
+        x = x.next_up();
+        assert!(all.len() < 2_000_000, "range too wide: {lo}..{hi}");
+    }
+    all
+}
+
+/// `count` points spaced logarithmically from `from` to `to`.
+fn log_spaced(from: f64, to: f64, count: usize) -> impl Iterator<Item = f64> {
+    let (a, b) = (from.ln(), to.ln());
+    (0..count).map(move |i| (a + (b - a) * i as f64 / (count - 1) as f64).exp())
+}
+
+/// The largest tone the rules allow: every group on, every curve 16 points.
+fn largest_tone() -> Tone {
+    let sixteen = |shift: f32| {
+        curve(
+            &(0..MAX_CURVE_POINTS)
+                .map(|i| {
+                    let x = grid(i as u32 * 17);
+                    [x, (x + shift * (i as f32 * 1.3).sin()).clamp(0.0, 1.0)]
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut t = Tone::default();
+    t.balance.temperature = 35.0;
+    t.balance.tint = -20.0;
+    t.levels.master = lv(grid(12), grid(240), 1.4, 0.02, 0.98);
+    t.levels.red = lv(17.3 / 255.0, grid(250), 0.7, 0.0, 1.0);
+    t.levels.green = lv(grid(5), grid(230), 2.2, 0.05, 1.0);
+    t.levels.blue = lv(0.0, 200.7 / 255.0, 9.99, 0.0, 0.9);
+    t.curves.master = sixteen(0.05);
+    t.curves.red = sixteen(0.08);
+    t.curves.green = sixteen(-0.06);
+    t.curves.blue = sixteen(0.1);
+    t.saturation.saturation = 40.0;
+    t.saturation.vibrance = 60.0;
+    t.bw.on = true;
+    t.bw.red = 40.0;
+    t.bw.green = 50.0;
+    t.bw.blue = 10.0;
+    t.toning.on = true;
+    t.toning.split = true;
+    t.toning.highlights = pe_engine::Tint {
+        hue: 35.0,
+        strength: 60.0,
+    };
+    t.toning.shadows = pe_engine::Tint {
+        hue: 210.0,
+        strength: 40.0,
+    };
+    t.toning.balance = 20.0;
+    assert_eq!(t.validate(), Ok(()));
+    t
+}
+
+#[test]
+fn identity_has_no_stage() {
+    // The default tone: Levels, Curves and Saturation on at neutral values.
+    let t = Tone::default();
+    for (gray, channels) in [(false, 3), (true, 1)] {
+        assert!(t.is_identity(gray));
+        assert!(ToneStage::new(&t, channels).is_none());
+    }
+    assert_eq!(t.output_channels(3), 3);
+    assert_eq!(t.output_channels(1), 1);
+
+    // Every group switched off, with values set.
+    let mut off = everything_set();
+    off.balance.on = false;
+    off.levels.on = false;
+    off.curves.on = false;
+    off.saturation.on = false;
+    off.bw.on = false;
+    off.toning.on = false;
+    for (gray, channels) in [(false, 3), (true, 1)] {
+        assert!(off.is_identity(gray));
+        assert!(ToneStage::new(&off, channels).is_none());
+    }
+
+    // A grey scan with only red, green and blue Levels and Curves edits.
+    let mut rgb_only = Tone::default();
+    rgb_only.levels.red.gamma = 2.0;
+    rgb_only.levels.green.in_black = grid(20);
+    rgb_only.levels.blue.out_white = 0.5;
+    rgb_only.curves.red = curve(&[[0.0, 0.1], [1.0, 0.9]]);
+    rgb_only.curves.blue = curve(&[[0.0, 1.0], [1.0, 0.0]]);
+    assert!(rgb_only.is_identity(true));
+    assert!(ToneStage::new(&rgb_only, 1).is_none());
+    assert!(!rgb_only.is_identity(false));
+    assert!(ToneStage::new(&rgb_only, 3).is_some());
+
+    // A colour scan with toning on and black-and-white off.
+    let mut toned = Tone::default();
+    toned.toning.on = true;
+    toned.toning.highlights.strength = 50.0;
+    toned.toning.highlights.hue = 35.0;
+    assert!(toned.is_identity(false));
+    assert!(ToneStage::new(&toned, 3).is_none());
+    assert_eq!(toned.output_channels(3), 3);
+    // On a grey scan the same toning counts.
+    assert!(!toned.is_identity(true));
+
+    // Neutral values with every group on: still nothing.
+    let mut neutral = Tone::default();
+    neutral.toning.on = true;
+    neutral.bw.on = false;
+    assert!(neutral.is_identity(false) && neutral.is_identity(true));
+}
+
+#[test]
+fn levels_and_curves_are_exact_at_their_steepest() {
+    let mut worst = 0.0_f64;
+    let mut check = |tone: &Tone, channels: &[usize], v: f64| {
+        let s3 = stage(tone, 3);
+        for &c in channels {
+            let got = s3.levels_curves(c, v);
+            let want = reference_levels_curves(tone, c, v);
+            let err = (got - want).abs();
+            worst = worst.max(err);
+            assert!(err <= 1e-6, "channel {c} at {v:e}: {got} against {want}");
+        }
+    };
+
+    // The review's case: gamma 9.99, input black 0, perceptual 1/8192.
+    let mut review = Tone::default();
+    review.levels.master = black_gamma(0.0, 9.99);
+    let s = stage(&review, 3);
+    let got = s.levels_curves(0, 1.0 / 8192.0);
+    assert!((got - 0.405_760_04).abs() <= 1e-6, "{got}");
+    assert!((reference_levels_curves(&review, 0, 1.0 / 8192.0) - 0.405_760_04).abs() <= 1e-6);
+    let grey = stage(&review, 1);
+    assert!((grey.levels_curves(0, 1.0 / 8192.0) - 0.405_760_04).abs() <= 1e-6);
+
+    // 1,000 points from 1e-9 up to 1/4096 above each black point, on and
+    // off the grid, for master and for a channel, at both ends of gamma.
+    let blacks = [0.0, grid(17), 17.3 / 255.0, grid(128), 200.7 / 255.0];
+    for &black in &blacks {
+        for gamma in [9.99, 0.10] {
+            let mut on_master = Tone::default();
+            on_master.levels.master = black_gamma(black, gamma);
+            let mut on_red = Tone::default();
+            on_red.levels.red = black_gamma(black, gamma);
+            for d in log_spaced(1e-9, 1.0 / 4096.0, 1_000) {
+                let v = f64::from(black) + d;
+                check(&on_master, &[0, 1, 2], v);
+                check(&on_red, &[0], v);
+            }
+        }
+    }
+
+    // Black points off the grid, with in-range and clipped inputs either side.
+    for black in [17.3 / 255.0, 200.7 / 255.0_f32] {
+        let mut t = Tone::default();
+        t.levels.master = lv(black, grid(250), 9.99, 0.03, 0.97);
+        t.levels.green = lv(black, 1.0, 0.1, 0.0, 1.0);
+        let b = f64::from(black);
+        let inputs = (-200..=200).map(|k| b + f64::from(k) * 1e-5).chain([
+            -0.5,
+            -1e-9,
+            0.0,
+            1.0,
+            1.0 + 1e-9,
+            1.5,
+        ]);
+        for v in inputs {
+            check(&t, &[0, 1, 2], v);
+        }
+    }
+
+    // Two powers composed: a channel's output landing from 1e-9 to 1/4096
+    // above master's black point, gamma 0.10 and 9.99 on each.
+    let master_black = 17.3 / 255.0_f32;
+    let (red_black, red_white) = (0.0_f32, grid(240));
+    for red_gamma in [0.10_f32, 9.99] {
+        for master_gamma in [0.10, 9.99] {
+            let mut t = Tone::default();
+            t.levels.red = lv(red_black, red_white, red_gamma, 0.0, 1.0);
+            t.levels.master = black_gamma(master_black, master_gamma);
+            for d in log_spaced(1e-9, 1.0 / 4096.0, 1_000) {
+                // The input whose red output is master's black point plus d.
+                let target = f64::from(master_black) + d;
+                let u = target.powf(f64::from(red_gamma));
+                let v = f64::from(red_black) + u * f64::from(red_white - red_black);
+                check(&t, &[0, 1, 2], v);
+            }
+        }
+    }
+
+    // Close, steep curves: points 1/255 apart with a full-height jump, on a
+    // channel and on master together.
+    let mut steep = Tone::default();
+    steep.curves.red = curve(&[[0.0, 0.0], [grid(100), 0.0], [grid(101), 1.0], [1.0, 1.0]]);
+    steep.curves.master = curve(&[[0.0, 0.0], [grid(140), 1.0], [grid(141), 0.0], [1.0, 1.0]]);
+    steep.levels.master = black_gamma(grid(17), 9.99);
+    for i in 0..100_000 {
+        let v = -0.01 + 1.02 * f64::from(i) / 99_999.0;
+        check(&steep, &[0, 1, 2], v);
+    }
+    eprintln!("Levels and Curves, stage against reference, worst {worst:e}");
+}
+
+/// The ten tones of `stage_matches_the_reference`: every group alone, and
+/// all together.
+fn ten_tones() -> Vec<(&'static str, Tone)> {
+    let base = Tone::default;
+    let mut balance = base();
+    balance.balance.temperature = 40.0;
+    balance.balance.tint = -25.0;
+
+    let mut master_levels = base();
+    master_levels.levels.master = lv(grid(17), grid(240), 9.99, 0.05, 0.95);
+
+    let mut channel_levels = base();
+    channel_levels.levels.red = lv(17.3 / 255.0, 1.0, 0.10, 0.0, 1.0);
+    channel_levels.levels.green = lv(grid(10), grid(245), 1.0, 1.0, 0.0);
+    channel_levels.levels.blue = lv(0.0, 200.7 / 255.0, 2.0, 0.0, 1.0);
+    channel_levels.levels.master = lv(grid(5), 1.0, 9.99, 0.0, 1.0);
+
+    let mut curves = base();
+    curves.curves.master = curve(&[[0.0, 0.0], [0.25, 0.15], [0.75, 0.85], [1.0, 1.0]]);
+    curves.curves.red = curve(&[[0.0, 0.0], [grid(100), 0.0], [grid(101), 1.0], [1.0, 1.0]]);
+    curves.curves.green = curve(&[[0.0, 1.0], [1.0, 0.0]]);
+    curves.curves.blue = largest_tone().curves.blue;
+
+    let mut saturation = base();
+    saturation.saturation.saturation = 60.0;
+
+    let mut vibrance = base();
+    vibrance.saturation.vibrance = 100.0;
+    vibrance.saturation.saturation = -30.0;
+
+    let mut bw = base();
+    bw.bw.on = true;
+
+    let mut toning = base();
+    toning.bw.on = true;
+    toning.bw.red = 60.0;
+    toning.bw.green = 30.0;
+    toning.bw.blue = 10.0;
+    toning.toning = largest_tone().toning;
+
+    let mut no_bw = largest_tone();
+    no_bw.bw.on = false;
+
+    vec![
+        ("balance", balance),
+        ("master Levels", master_levels),
+        ("channel Levels", channel_levels),
+        ("curves", curves),
+        ("saturation", saturation),
+        ("vibrance", vibrance),
+        ("black-and-white", bw),
+        ("toning", toning),
+        ("all but black-and-white", no_bw),
+        ("all together", largest_tone()),
+    ]
+}
+
+/// Linear inputs at each Levels input black point ± k steps (k = 0..4,
+/// both one f32 step of the input and 1/255 of the encoding), and at each
+/// input white point, undoing the balance gains for each channel.
+fn levels_points(tone: &Tone) -> Vec<[f32; 3]> {
+    let gains = if tone.balance.temperature != 0.0 || tone.balance.tint != 0.0 {
+        balance_gains(&tone.balance)
+    } else {
+        [1.0; 3]
+    };
+    let mut pts = Vec::new();
+    let channels = [
+        &tone.levels.master,
+        &tone.levels.red,
+        &tone.levels.green,
+        &tone.levels.blue,
+    ];
+    for ch in channels {
+        for point in [ch.in_black, ch.in_white] {
+            for k in -4..=4_i32 {
+                let enc = f64::from(point) + f64::from(k) / 255.0;
+                for c in 0..3 {
+                    let at = (decode_f64(enc) / f64::from(gains[c])) as f32;
+                    let mut x = at;
+                    for _ in 0..k.unsigned_abs() {
+                        x = if k < 0 { x.next_down() } else { x.next_up() };
+                    }
+                    for v in [at, x] {
+                        pts.push([v; 3]);
+                        let mut px = [0.3, 0.45, 0.6];
+                        px[c] = v;
+                        pts.push(px);
+                    }
+                }
+            }
+        }
+    }
+    pts
+}
+
+/// The worst end-to-end error of `stage` against `reference_tone` over
+/// `pixels`, with where it was.
+fn worst_against_reference(
+    tone: &Tone,
+    channels: u8,
+    pixels: &[[f32; 3]],
+) -> (f64, [f32; 3], usize) {
+    let s = stage(tone, channels);
+    let inc = usize::from(channels);
+    let outc = usize::from(s.out_channels());
+    let src: Vec<f32> = pixels.iter().flat_map(|p| p[..inc].to_vec()).collect();
+    let mut dst = vec![f32::NAN; pixels.len() * outc];
+    s.apply(&src, &mut dst);
+    let mut worst = (0.0, [0.0; 3], 0);
+    for (i, px) in pixels.iter().enumerate() {
+        let want = reference_tone(tone, channels, &px[..inc]);
+        assert_eq!(want.len(), outc);
+        for (c, &w) in want.iter().enumerate() {
+            let got = f64::from(dst[i * outc + c]);
+            let err = (got - w).abs();
+            assert!(err.is_finite(), "{px:?}: {got} against {w}");
+            if err > worst.0 {
+                worst = (err, *px, c);
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn stage_matches_the_reference() {
+    let n = 64;
+    let at = |i: usize| 1.2 * i as f32 / (n - 1) as f32;
+    let mut colour: Vec<[f32; 3]> = Vec::with_capacity(n * n * n + 10_000);
+    for r in 0..n {
+        for g in 0..n {
+            for b in 0..n {
+                colour.push([at(r), at(g), at(b)]);
+            }
+        }
+    }
+    // Dense near black, and below it.
+    for i in 0..=1000 {
+        let v = 1e-3 * i as f32 / 1000.0;
+        colour.push([v; 3]);
+        colour.push([v, 1e-3 - v, 0.5 * v]);
+        colour.push([v, 0.2, 0.7]);
+        let neg = -0.5 * i as f32 / 1000.0;
+        colour.push([neg; 3]);
+        colour.push([neg, 0.3, 1e-4]);
+    }
+    let mut worst_all = 0.0_f64;
+    for (name, tone) in ten_tones() {
+        let mut pixels = colour.clone();
+        pixels.extend(levels_points(&tone));
+        let (err, px, c) = worst_against_reference(&tone, 3, &pixels);
+        eprintln!("{name}, colour: worst {err:e} at {px:?} channel {c}");
+        assert!(err <= END_TO_END, "{name}: {err:e} at {px:?} channel {c}");
+        worst_all = worst_all.max(err);
+        if !tone.is_identity(true) {
+            let grey: Vec<[f32; 3]> = pixels.iter().map(|p| [p[0]; 3]).collect();
+            let (err, px, c) = worst_against_reference(&tone, 1, &grey);
+            eprintln!("{name}, grey: worst {err:e} at {px:?} channel {c}");
+            assert!(err <= END_TO_END, "{name} grey: {err:e} at {px:?}");
+            worst_all = worst_all.max(err);
+        }
+    }
+    eprintln!("stage against reference, worst over all ten tones {worst_all:e}");
+}
+
+#[test]
+fn levels_near_a_black_point_is_accurate_forward() {
+    // The re-check's case: gamma 9.99, white 1, black f32(17/255).
+    let mut recheck = Tone::default();
+    recheck.levels.master = black_gamma(17.0 / 255.0, 9.99);
+    // The re-check's linear pixel, 0.005605392158031464, is an f32.
+    let x = 0.005_605_392_158_031_464_f64 as f32;
+    assert_eq!(f64::from(x), 0.005_605_392_158_031_464);
+    let s = stage(&recheck, 3);
+    let traced = s.trace(&[x; 3]);
+    for c in 0..3 {
+        let got = f64::from(traced.curves_in[c]);
+        assert!((got - 0.130_369_24).abs() <= HALF_16, "trace {got}");
+    }
+    let out = apply_one(&s, &[x; 3]);
+    let want = decode_f64(0.130_369_235_061_756_5);
+    for v in &out {
+        let err = (f64::from(*v) - want).abs();
+        eprintln!("re-check case: {v} against {want}, error {err:e}");
+        assert!(err <= HALF_16, "{v} against {want}");
+    }
+    let grey = apply_one(&stage(&recheck, 1), &[x]);
+    assert!((f64::from(grey[0]) - want).abs() <= HALF_16);
+
+    // Every f32 input whose exact encoding lies within 1e-6 either side of
+    // the black point, for a channel alone, master alone (also after
+    // balance), and the two composed, at gamma 9.99 and 2.
+    let mut worst = (0.0_f64, String::new());
+    let mut forward = |tone: &Tone, case: &str, xs: &[f32]| {
+        let s = stage(tone, 3);
+        let b = &tone.balance;
+        let gains = if b.temperature != 0.0 || b.tint != 0.0 {
+            balance_gains(b)
+        } else {
+            [1.0; 3]
+        };
+        for &x in xs {
+            let px = [x, 0.2, 0.6];
+            let out = apply_one(&s, &px);
+            for c in 0..3 {
+                let enc = encode_f64(f64::from(px[c]) * f64::from(gains[c]));
+                let want = decode_f64(reference_levels_curves(tone, c, enc));
+                let err = (f64::from(out[c]) - want).abs();
+                if err > worst.0 {
+                    worst = (err, format!("{case}, input {x:e}, channel {c}"));
+                }
+                assert!(
+                    err <= HALF_16,
+                    "{case}: {x:e} channel {c}: {} against {want}",
+                    out[c]
+                );
+            }
+        }
+    };
+    let mut counted = 0;
+    for black in [17.0 / 255.0, 128.0 / 255.0, 17.3 / 255.0, 200.7 / 255.0_f32] {
+        let b = f64::from(black);
+        let xs = f32s_around(decode_f64(b - 1e-6), decode_f64(b + 1e-6));
+        counted += xs.len();
+        for gamma in [9.99, 2.0] {
+            let mut red = Tone::default();
+            red.levels.red = black_gamma(black, gamma);
+            forward(&red, &format!("red alone, black {b}, gamma {gamma}"), &xs);
+            let mut master = Tone::default();
+            master.levels.master = black_gamma(black, gamma);
+            forward(
+                &master,
+                &format!("master alone, black {b}, gamma {gamma}"),
+                &xs,
+            );
+
+            // Master after balance: the balanced pixel's exact encoding
+            // within 1e-6 either side of the black point.
+            let mut balanced = master.clone();
+            balanced.balance.temperature = 30.0;
+            balanced.balance.tint = 10.0;
+            let g = f64::from(balance_gains(&balanced.balance)[0]);
+            let xs = f32s_around(decode_f64(b - 1e-6) / g, decode_f64(b + 1e-6) / g);
+            counted += xs.len();
+            let case = format!("balance then master, black {b}, gamma {gamma}");
+            forward(&balanced, &case, &xs);
+
+            // Composed: inputs whose red output lands within 1e-6 either
+            // side of master's black point.
+            for red_gamma in [2.0_f32, 0.5] {
+                let red_levels = lv(0.02, grid(250), red_gamma, 0.0, 1.0);
+                let span = f64::from(red_levels.in_white - red_levels.in_black);
+                let input_for = |o: f64| {
+                    decode_f64(f64::from(red_levels.in_black) + o.powf(f64::from(red_gamma)) * span)
+                };
+                let xs = f32s_around(input_for(b - 1e-6), input_for(b + 1e-6));
+                counted += xs.len();
+                let mut both = Tone::default();
+                both.levels.red = red_levels.clone();
+                both.levels.master = black_gamma(black, gamma);
+                // The inputs do land either side of master's black point.
+                let lands = |x: f32| levels_f64(&red_levels, encode_f64(f64::from(x)));
+                assert!(lands(xs[0]) < b && lands(xs[xs.len() - 1]) > b);
+                forward(
+                    &both,
+                    &format!("red {red_gamma} then master, black {b}, gamma {gamma}"),
+                    &xs,
+                );
+            }
+        }
+    }
+    eprintln!(
+        "near a black point, {counted} inputs: worst forward error {:e} ({})",
+        worst.0, worst.1
+    );
+}
+
+#[test]
+fn the_stage_is_small_and_quick_to_build() {
+    let tone = largest_tone();
+    let built = stage(&tone, 3);
+    let bytes = built.memory_bytes();
+    eprintln!("largest tone: {bytes} bytes");
+    assert!(bytes <= 4_096, "{bytes} bytes");
+    // The shared encoding tables are built once for the process, not per
+    // stage; build them before timing.
+    let _ = pe_engine::encode::Encoding::get();
+    let start = std::time::Instant::now();
+    for _ in 0..1_000 {
+        std::hint::black_box(ToneStage::new(std::hint::black_box(&tone), 3));
+    }
+    let took = start.elapsed();
+    eprintln!("1,000 builds: {took:?}");
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}
+
+#[test]
+fn grey_scan_ignores_colour_groups() {
+    let mut master_only = Tone::default();
+    master_only.levels.master = lv(grid(10), grid(240), 1.8, 0.0, 1.0);
+    master_only.curves.master = curve(&[[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
+
+    let mut everything = largest_tone();
+    everything.bw.on = false;
+    everything.toning.on = false;
+    everything.levels.master = master_only.levels.master.clone();
+    everything.curves.master = master_only.curves.master.clone();
+
+    let a = stage(&master_only, 1);
+    let b = stage(&everything, 1);
+    assert_eq!((b.in_channels(), b.out_channels()), (1, 1));
+    assert_eq!(everything.output_channels(1), 1);
+    for i in 0..=1000 {
+        let v = -0.1 + 1.3 * i as f32 / 1000.0;
+        assert_eq!(apply_one(&a, &[v]), apply_one(&b, &[v]), "at {v}");
+    }
+
+    // Only colour groups: nothing to do on a grey scan.
+    let mut colour_only = largest_tone();
+    colour_only.levels.master = LevelsChannel::default();
+    colour_only.curves.master = Curve::identity();
+    colour_only.toning.on = false;
+    assert!(colour_only.is_identity(true));
+    assert!(ToneStage::new(&colour_only, 1).is_none());
+    assert_eq!(colour_only.output_channels(1), 1);
+}
+
+#[test]
+fn toning_a_grey_scan_gives_three_channels() {
+    let mut t = Tone::default();
+    t.toning.on = true;
+    t.toning.highlights.hue = 35.0;
+    t.toning.highlights.strength = 70.0;
+    assert_eq!(t.output_channels(1), 3);
+    let s = stage(&t, 1);
+    assert_eq!((s.in_channels(), s.out_channels()), (1, 3));
+    for v in [0.05_f32, 0.18, 0.5] {
+        let out = apply_one(&s, &[v]);
+        assert_eq!(out, tone_grey(v, &t.toning).to_vec());
+        assert!(out[0] > out[2], "sepia is warm: {out:?}");
+    }
+    // With toning's strength at 0, nothing to do.
+    t.toning.highlights.strength = 0.0;
+    assert!(t.is_identity(true));
+    assert_eq!(t.output_channels(1), 1);
+}
+
+#[test]
+fn bw_on_a_colour_scan_gives_one_channel() {
+    let mut t = Tone::default();
+    t.bw.on = true;
+    assert_eq!(t.output_channels(3), 1);
+    let s = stage(&t, 3);
+    assert_eq!((s.in_channels(), s.out_channels()), (3, 1));
+    for px in [[0.2_f32, 0.5, 0.1], [0.9, 0.05, 0.4], [1.2, -0.1, 0.0]] {
+        let out = apply_one(&s, &px);
+        let want = bw_mix(px, &t.bw);
+        assert!(
+            (out[0] - want).abs() <= 1e-6,
+            "{px:?}: {} against {want}",
+            out[0]
+        );
+    }
+}
+
+#[test]
+fn toning_on_a_colour_scan_needs_bw() {
+    let mut t = Tone::default();
+    t.toning.on = true;
+    t.toning.highlights.hue = 210.0;
+    t.toning.highlights.strength = 80.0;
+    // Toning alone on a colour photo: skipped (B9, call C2).
+    assert!(t.is_identity(false));
+    assert_eq!(t.output_channels(3), 3);
+
+    // With saturation also set, the stage runs, and toning still doesn't.
+    let mut with_saturation = t.clone();
+    with_saturation.saturation.saturation = 30.0;
+    let mut saturation_only = Tone::default();
+    saturation_only.saturation.saturation = 30.0;
+    let a = stage(&with_saturation, 3);
+    let b = stage(&saturation_only, 3);
+    assert_eq!(a.out_channels(), 3);
+    let px = [0.3_f32, 0.2, 0.1];
+    assert_eq!(apply_one(&a, &px), apply_one(&b, &px));
+
+    // With black-and-white on, toning counts and gives three channels.
+    t.bw.on = true;
+    assert!(!t.is_identity(false));
+    assert_eq!(t.output_channels(3), 3);
+    let s = stage(&t, 3);
+    assert_eq!(s.out_channels(), 3);
+    let out = apply_one(&s, &px);
+    let want = tone_grey(bw_mix(px, &t.bw), &t.toning);
+    for c in 0..3 {
+        assert!((out[c] - want[c]).abs() <= 1e-6, "{out:?} against {want:?}");
+    }
+    assert!(out[2] > out[0], "cyanotype is cool: {out:?}");
+}
+
+#[test]
+fn trace_points_at_each_tool() {
+    let mut t = Tone::default();
+    t.balance.temperature = 30.0;
+    t.levels.master = lv(0.1, 0.9, 2.0, 0.0, 1.0);
+    t.curves.master = curve(&[[0.0, 0.0], [0.25, 0.15], [0.75, 0.85], [1.0, 1.0]]);
+    let s = stage(&t, 3);
+    let gains = balance_gains(&t.balance);
+    for px in [[0.2_f32, 0.3, 0.4], [0.05, 0.6, 0.01], [0.8, 0.8, 0.8]] {
+        let tr = s.trace(&px);
+        let out = apply_one(&s, &px);
+        for c in 0..3 {
+            let enc = encode_f64(f64::from(px[c]) * f64::from(gains[c]));
+            assert!((f64::from(tr.levels_in[c]) - enc).abs() <= 1e-6, "{tr:?}");
+            let lev = levels_f64(&t.levels.master, enc);
+            assert!((f64::from(tr.curves_in[c]) - lev).abs() <= 1e-6, "{tr:?}");
+            let fin = encode_f64(f64::from(out[c]));
+            assert!(
+                (f64::from(tr.out[c]) - fin).abs() <= 1e-5,
+                "{tr:?} against {out:?}"
+            );
+            let curved = f64::from(t.curves.master.eval(lev as f32));
+            assert!((f64::from(tr.out[c]) - curved).abs() <= 1e-6, "{tr:?}");
+        }
+    }
+
+    // Levels not counting: Curves' input is Levels' input.
+    let mut curves_only = t.clone();
+    curves_only.levels.master = LevelsChannel::default();
+    let tr = stage(&curves_only, 3).trace(&[0.2, 0.3, 0.4]);
+    assert_eq!(tr.curves_in, tr.levels_in);
+
+    // A grey pixel gives its value in all three places.
+    let tr = stage(&t, 1).trace(&[0.3]);
+    for v in [tr.levels_in, tr.curves_in, tr.out] {
+        assert_eq!(v, [v[0]; 3]);
+    }
+    assert!((f64::from(tr.levels_in[0]) - encode_f64(0.3_f32.into())).abs() <= 1e-6);
+
+    // Black-and-white: the one output channel in all three.
+    let mut bw = t.clone();
+    bw.bw.on = true;
+    let s = stage(&bw, 3);
+    let tr = s.trace(&[0.2, 0.3, 0.4]);
+    let out = apply_one(&s, &[0.2, 0.3, 0.4]);
+    assert_eq!(tr.out, [tr.out[0]; 3]);
+    assert!((f64::from(tr.out[0]) - encode_f64(f64::from(out[0]))).abs() <= 1e-5);
+}
+
+#[test]
+fn balance_alone_does_not_clip() {
+    let mut t = Tone::default();
+    t.balance.temperature = 50.0;
+    t.balance.tint = -30.0;
+    let gains = balance_gains(&t.balance);
+    let s = stage(&t, 3);
+    assert_eq!(s.out_channels(), 3);
+    for px in [[1.5_f32, -0.2, 0.7], [-1.0, 2.5, 3.0], [1.2, 1.0, -1e-4]] {
+        let out = apply_one(&s, &px);
+        for c in 0..3 {
+            let want = f64::from(px[c]) * f64::from(gains[c]);
+            let got = f64::from(out[c]);
+            assert!(
+                (got - want).abs() <= 1e-6 * want.abs().max(1.0),
+                "{px:?}: {out:?}"
+            );
+        }
+        assert!(
+            out.iter().any(|&v| v > 1.0) && out.iter().any(|&v| v < 0.0),
+            "{out:?}"
+        );
     }
 }

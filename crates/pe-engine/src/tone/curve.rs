@@ -160,6 +160,14 @@ impl Spline {
     }
 }
 
+impl Spline {
+    /// The bytes the spline holds outside itself: its points and
+    /// coefficients (for the tone stage's `memory_bytes`).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.xs.capacity() * size_of::<f64>() + self.coefs.capacity() * size_of::<[f64; 4]>()
+    }
+}
+
 impl Default for Curve {
     fn default() -> Self {
         Curve::identity()

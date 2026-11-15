@@ -40,12 +40,18 @@ This is the first piece of the tone work itself. Nothing new shows on screen yet
 
 **What Task 6 did.** It added the sums behind the Saturation panel and the black-and-white and toning panel. Saturation and vibrance change how colourful a photo is without changing how bright anything is, and vibrance goes gently on skin. The black-and-white mix works like real coloured filters: the red filter makes a blue sky about a stop and a half darker, as agreed. Toning tints a black-and-white photo most in the mid-tones and leaves pure black and pure white alone, and Sepia, Selenium and Cyanotype come out at the colours their names promise. Nothing shows on screen yet.
 
-After the reviews, Billy prepared these sums to run quickly over a whole picture, and checked that the quick versions give exactly the same answers as the careful ones. All 622 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+After the reviews, Billy prepared these sums to run quickly over a whole picture, and checked that the quick versions give exactly the same answers as the careful ones. Nothing about how pictures look has changed.
+
+**What Task 7 did.** It joined all those sums into one step, the "tone stage", that every view of the photo will go through: the screen, exports, the stored preview, the histogram and the eyedroppers. So they can never disagree. It is built once each time you change a setting, takes a few millionths of a second to build, and holds under 3 KB. A setting left at "change nothing" is skipped, so an untouched photo is left exactly as it was.
+
+The independent review found that the first plan's shortcut for Levels and Curves (a ready-made table of answers) could be badly wrong in one corner: a strong Levels gamma, just above the black point. Billy worked the answers out exactly for every pixel instead, and checked them against a slow, separately written version of the same sums. The worst difference found anywhere is far smaller than the smallest step a 16-bit file can store. The reviewers' own awkward examples now come out right (with an earlier version of the plan, one of them came out about 33 steps too dark in 8-bit terms). Billy also deliberately broke the step in two ways to check the tests would notice; they did.
+
+Nothing on screen changes yet: the next job connects it to the pictures. All 633 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 618 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 629 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
@@ -58,6 +64,6 @@ After the reviews, Billy prepared these sums to run quickly over a whole picture
 
 ## Still to come in stage 2
 
-- Both stage-1 jobs and the groundwork for tone are built and wait for review and the PC run. Next is the tone maths itself.
+- Both stage-1 jobs, the groundwork for tone, the tone sums and the tone stage are built and wait for review and the PC run. Next is connecting the tone stage to the screen, exports and previews.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.
