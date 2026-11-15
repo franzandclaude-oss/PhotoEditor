@@ -55,11 +55,11 @@ Nothing on screen changes yet: the next job connects it to the pictures. All 635
 - **First, a record of how everything looked.** Before changing anything, Billy took a fingerprint of every picture stage 1 makes from the three test documents (the screen at every zoom level on two kinds of screen, both kinds of TIFF export, and the strip's preview), and saved those fingerprints. After the change, a photo with no tone settings gives exactly the same fingerprints, to the last byte. So nothing you already do changes. The PC makes slightly different (but equally correct) pictures from the Mac at the last digit, so it needs its own fingerprints, taken from the same "before" version: that is the first PC step below.
 - **The screen and the export agree exactly.** With tone set, a pixel on screen and the same pixel in an 8-bit sRGB export are identical.
 - **Black-and-white and toning.** A colour photo turned black-and-white becomes a true one-channel picture: it can be exported as a greyscale file (Gray Gamma 2.2), and in a colour file every pixel is perfectly neutral. A black-and-white film scan that you tone becomes colour everywhere: on screen, in the preview, in JPEGs, and in TIFFs, where "The scan's own" profile gives Adobe RGB, as you agreed.
-- **Two choices Billy made, for the reviewers to check.** With "The scan's own" profile, a colour photo you've turned black-and-white is saved as greyscale (Gray Gamma 2.2), the mirror of the toned film scan becoming Adobe RGB. And if you pick a greyscale profile for a toned photo, the app says: "A toned photo needs a colour profile. Choose sRGB, Adobe RGB or another colour one." A colour photo that isn't black-and-white still gets the old message.
+- **What happens with "The scan's own" profile, and with a greyscale one.** A colour photo you've turned black-and-white, exported with "The scan's own" profile, stays an ordinary colour file in the scan's own profile, with every pixel perfectly neutral; it is saved as greyscale (Gray Gamma 2.2) only when you pick that from the list. This is your choice of 15 November. And if you pick a greyscale profile for a toned photo, the app says, as you agreed (call C15): "A toned photo needs a colour profile. Choose sRGB, Adobe RGB or another colour one." A colour photo that isn't black-and-white still gets the old message.
 - **The reference pictures are safer.** The check pictures the tests compare against can now only be rewritten by naming each one; the old "rewrite them all" switch does nothing. Two new ones, with tone set, were written once on the Mac. The three from stage 1 are untouched.
 - **Your 21 sample scans** now each export a second time with a fixed tone, and are still left exactly as they were.
 
-All 647 automatic tests pass on the Mac.
+After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. All 651 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
@@ -75,7 +75,7 @@ All 647 automatic tests pass on the Mac.
 
 6. **Before you edit on the PC**, it needs this build: the stage 1 app there would show photos edited here as read-only (see the third job, point 3).
 
-7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 642 passing and 5 skipped, then 643 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
+7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 646 passing and 5 skipped, then 647 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
 
 ## Still to come in stage 2
 

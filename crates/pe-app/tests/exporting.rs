@@ -738,6 +738,10 @@ fn export_window_uses_the_channels_after_tone() {
         let view = w.session.view();
         let photo = ExportPhoto::of(view.photo.as_ref().unwrap());
         assert_eq!(photo.check(&grey).unwrap().out_channels, 1);
+        // "The scan's own" stays a colour file, every pixel neutral, and the
+        // size line and Export button accept it (Ste's choice, decision 42).
+        assert!(profile_choices(1).contains(&OutputProfile::Source));
+        assert_eq!(photo.check(&tiff()).unwrap().out_channels, 3);
     }
     let dest = exports_dir(&w).join("frame bw.tif");
     w.act(Action::Export(ExportRequest {

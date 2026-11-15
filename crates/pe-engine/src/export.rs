@@ -208,6 +208,12 @@ pub fn resolve_export(
 /// ([`Tone::output_channels`](crate::Tone::output_channels)). Export, the
 /// app's check before queueing and the export window all use this.
 ///
+/// "Source" is the scan's own profile, so of the scan's kind: a colour
+/// scan's is a colour profile even when the photo is black-and-white (one
+/// channel after tone), which is then written as neutral colour (call C3;
+/// Ste's choice on decision 42). `resolve_export` reads "Source" with one
+/// channel as grey, so here it is given the kind of profile Source will be.
+///
 /// Where `resolve_export` refuses and [`resolve_output_profile`] refuses
 /// too, the profile's reason is given: `resolve_export` knows only the
 /// channel count, and so can't tell a toned photo in a greyscale profile
@@ -220,7 +226,20 @@ pub fn check_export(
     let level = &*scan.level0;
     let (w, h) = doc.geometry.output_size(level.width, level.height);
     let channels = doc.tone.output_channels(level.channels);
-    resolve_export(spec, w, h, channels).map_err(|err| {
+    let colour_source =
+        spec.profile == OutputProfile::Source && level.channels != 1 && channels == 1;
+    let as_kind;
+    let counted = if colour_source {
+        // Any colour profile counts the same as the scan's own here.
+        as_kind = ExportSpec {
+            profile: OutputProfile::AdobeRgb,
+            ..spec.clone()
+        };
+        &as_kind
+    } else {
+        spec
+    };
+    resolve_export(counted, w, h, channels).map_err(|err| {
         match resolve_output_profile(spec, scan, doc) {
             Err(why) => why,
             Ok(_) => err,
@@ -231,10 +250,11 @@ pub fn check_export(
 /// The profile the exported file is written in, for `doc` applied to
 /// `scan`.
 ///
-/// "Source" follows the photo after tone (call C3): the scan's own profile
-/// when the photo is still of the scan's kind, otherwise Adobe RGB for a
-/// toned grey scan and Gray Gamma 2.2 for a colour photo made
-/// black-and-white. A photo of three channels after tone can't be written
+/// "Source" is the scan's own profile (Adobe RGB for a colour scan without
+/// one, Gray Gamma 2.2 for a grey one), except for a toned grey scan, which
+/// is written in Adobe RGB (call C3). A colour photo made black-and-white
+/// keeps its scan's colour profile and is written as neutral colour; Gray
+/// Gamma 2.2 only when chosen. A photo of three channels after tone can't be written
 /// in a greyscale profile: a toned one says so (call C15), and a colour one
 /// with black-and-white off gives stage 1's sentence.
 pub fn resolve_output_profile(
@@ -249,9 +269,11 @@ pub fn resolve_output_profile(
     }
     let profile = match &spec.profile {
         OutputProfile::Source => match &scan.meta.icc {
-            Some(bytes) if scan_gray == gray_after => IccProfile::from_bytes(bytes)?,
-            _ if gray_after => IccProfile::gray_gamma22(),
-            _ => IccProfile::adobe_rgb(),
+            // A toned grey scan (call C3).
+            _ if scan_gray && !gray_after => IccProfile::adobe_rgb(),
+            Some(bytes) => IccProfile::from_bytes(bytes)?,
+            None if scan_gray => IccProfile::gray_gamma22(),
+            None => IccProfile::adobe_rgb(),
         },
         OutputProfile::Srgb => IccProfile::srgb(),
         OutputProfile::AdobeRgb => IccProfile::adobe_rgb(),

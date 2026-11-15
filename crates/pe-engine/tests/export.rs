@@ -1595,22 +1595,53 @@ fn bw_colour_scan_is_one_channel_and_can_be_written_grey() {
 }
 
 #[test]
-fn bw_colour_scan_under_source_is_written_grey() {
-    // "Source" follows the photo after tone: a black-and-white colour photo
-    // takes the greyscale default, as a toned grey scan takes Adobe RGB.
-    let adobe = IccProfile::adobe_rgb();
-    let f = Fixture::new(64, 48, Depth::U8, Chan::Rgb, Some(&adobe));
+fn bw_colour_scan_under_source_is_neutral_rgb_in_its_own_profile() {
+    // "The scan's own" profile keeps a black-and-white colour photo a colour
+    // file in the scan's profile, every pixel neutral; Gray Gamma 2.2 only
+    // when chosen (call C3; Ste's choice on decision 42).
+    let srgb = IccProfile::srgb();
+    let tagged = Fixture::new(64, 48, Depth::U8, Chan::Rgb, Some(&srgb));
+    // A colour scan with no profile of its own is read as sRGB and
+    // written in Adobe RGB, as in stage 1.
+    let untagged = Fixture::new(64, 48, Depth::U16, Chan::Rgb, None);
     let doc = toned(bw_tone());
-    let s = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
-    let profile = resolve_output_profile(&s, &f.scan, &doc).unwrap();
-    assert!(profile.bytes() == IccProfile::gray_gamma22().bytes());
-    let dest = f.out("source.tif");
-    f.export(&doc, &s, &dest).unwrap();
-    let (tiff, _) = read_tiff(&dest);
-    assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
-    // With black-and-white off it is the scan's own, as in stage 1.
-    let profile = resolve_output_profile(&s, &f.scan, &toned(colour_tone())).unwrap();
-    assert!(profile.bytes() == adobe.bytes());
+    for (f, own) in [
+        (&tagged, srgb.clone()),
+        (&untagged, IccProfile::adobe_rgb()),
+    ] {
+        for format in [TIFF16, TIFF8] {
+            let s = spec(format.clone(), ExportSize::Original, OutputProfile::Source);
+            assert_eq!(check_export(&s, &f.scan, &doc).unwrap().out_channels, 3);
+            let profile = resolve_output_profile(&s, &f.scan, &doc).unwrap();
+            assert!(
+                profile.bytes() == own.bytes(),
+                "{format:?}: not the scan's own"
+            );
+            let dest = f.out("source.tif");
+            f.export(&doc, &s, &dest).unwrap();
+            let (tiff, samples) = read_tiff(&dest);
+            assert_eq!(tiff.image_page().channels, pe_io::Channels::Rgb);
+            assert!(tiff.meta().icc.as_deref() == Some(own.bytes()));
+            let (neutral, flat) = match &samples {
+                Samples::U16(v) => {
+                    let px = v.as_chunks::<3>().0;
+                    (
+                        px.iter().all(|p| p[0] == p[1] && p[1] == p[2]),
+                        px.iter().all(|p| *p == px[0]),
+                    )
+                }
+                Samples::U8(v) => {
+                    let px = v.as_chunks::<3>().0;
+                    (
+                        px.iter().all(|p| p[0] == p[1] && p[1] == p[2]),
+                        px.iter().all(|p| *p == px[0]),
+                    )
+                }
+            };
+            assert!(neutral, "{format:?}: a pixel is not neutral");
+            assert!(!flat, "{format:?}: the picture is flat");
+        }
+    }
 }
 
 #[test]
@@ -1659,4 +1690,61 @@ fn toned_photo_in_a_grey_profile_is_refused() {
 fn base64_of(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// An export made smaller holds exactly the toned rows resized: tone comes
+/// before the Resizer, in design order (A10), for a colour photo, a toned
+/// grey scan (one channel to three) and a black-and-white colour photo
+/// (three to one).
+#[test]
+fn a_resized_export_tones_before_it_resizes() {
+    use pe_color::{Ch, FromWorking, quantize_u16};
+    let srgb = IccProfile::srgb();
+    let cases = [
+        (Chan::Rgb, colour_tone(), OutputProfile::Srgb),
+        (Chan::Gray, toned_tone(), OutputProfile::AdobeRgb),
+        (Chan::Rgb, bw_tone(), OutputProfile::GrayGamma22),
+    ];
+    for (chan, tone, out) in cases {
+        let icc = (chan == Chan::Rgb).then_some(&srgb);
+        let f = Fixture::new(300, 200, Depth::U8, chan, icc);
+        let doc = toned(tone);
+        let s = spec(TIFF16, ExportSize::LongEdgePx(110), out.clone());
+        let dest = f.out("small.tif");
+        f.export(&doc, &s, &dest).unwrap();
+        let (_, Samples::U16(have)) = read_tiff(&dest) else {
+            panic!("not 16-bit")
+        };
+
+        // Every row toned, then resized, then converted and quantised.
+        let resolved = check_export(&s, &f.scan, &doc).unwrap();
+        let (out_w, out_h, out_ch) = (resolved.width, resolved.height, resolved.out_channels);
+        let stage = f.renderer.tone_stage(&doc.tone).unwrap();
+        let (scan_ch, tone_ch) = (stage.in_channels(), stage.out_channels());
+        let profile = resolve_output_profile(&s, &f.scan, &doc).unwrap();
+        let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
+        let to_out = FromWorking::new(&profile, ch(tone_ch), ch(out_ch)).unwrap();
+        let mut resizer = Resizer::new(300, 200, out_w, out_h, tone_ch).unwrap();
+        let mut working = vec![0.0f32; 300 * usize::from(scan_ch)];
+        let mut row = vec![0.0f32; 300 * usize::from(tone_ch)];
+        let mut want = Vec::new();
+        let mut take = |done: &[f32]| {
+            let mut converted = vec![0.0f32; out_w as usize * usize::from(out_ch)];
+            to_out.apply(done, &mut converted);
+            let mut q = vec![0u16; converted.len()];
+            quantize_u16(&converted, &mut q);
+            want.extend(q);
+        };
+        for y in 0..200 {
+            f.renderer.working_rows(&doc, y, 1, &mut working).unwrap();
+            stage.apply(&working, &mut row);
+            resizer.push_row(&row, &mut take);
+        }
+        resizer.finish(&mut take);
+        assert_eq!(want.len(), (out_w * out_h) as usize * usize::from(out_ch));
+        assert!(
+            have == want,
+            "{chan:?} → {out:?}: not toned before resizing"
+        );
+    }
 }

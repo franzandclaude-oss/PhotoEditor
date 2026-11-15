@@ -636,9 +636,24 @@ fn identity_outputs(
     out
 }
 
+/// A tone with every group switched off gives every stage 1 output exactly
+/// as the default tone does. Needs no recorded hashes, so it runs on every
+/// system.
+#[test]
+fn every_tone_group_off_gives_what_the_default_gives() {
+    for case in &stage_1_cases() {
+        for size in IDENTITY_SIZES {
+            let default = identity_outputs(case, size, &Tone::default());
+            let off = identity_outputs(case, size, &every_group_off());
+            assert_eq!(default, off, "{}: every group off", case.golden);
+        }
+    }
+}
+
 /// A document whose tone does nothing gives every stage 1 output exactly
 /// as stage 1 did (plan, "Identity is free"; Review Focus 6): the default
-/// tone, and a tone with every group switched off.
+/// tone here, and so, by the test above, a tone with every group switched
+/// off. The hashes are this system's, recorded before Task 8.
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
@@ -649,10 +664,7 @@ fn identity_tone_leaves_every_stage_1_output_alone() {
     let mut have = Vec::new();
     for case in &stage_1_cases() {
         for size in IDENTITY_SIZES {
-            let default = identity_outputs(case, size, &Tone::default());
-            let off = identity_outputs(case, size, &every_group_off());
-            assert_eq!(default, off, "{}: every group off", case.golden);
-            have.extend(default);
+            have.extend(identity_outputs(case, size, &Tone::default()));
         }
     }
     if printing {

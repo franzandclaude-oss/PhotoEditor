@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{MIB, colour_tone, load, progress, toned_tone, write_file};
+use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_engine::{
     CacheKey, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, Linearizer, Raster, Renderer,
@@ -887,4 +887,84 @@ fn a_tone_stage_is_built_only_when_the_tone_changes() {
     assert_eq!(built(), 3);
     draw(&a);
     assert_eq!(built(), 4);
+}
+
+/// One renderer draws a photo whose channel count after tone changes (a
+/// colour scan made black-and-white, a grey scan toned) exactly as a fresh
+/// renderer does: the display transform is kept per channel count (A2).
+#[test]
+fn a_change_of_channels_after_tone_gets_its_own_display_transform() {
+    let srgb = IccProfile::srgb();
+    let cases = [
+        (srgb_scan(300, 200), bw_tone()),
+        (scan_of(300, 200, Depth::U8, Chan::Gray, None), toned_tone()),
+    ];
+    for (scan, tone) in cases {
+        let one = Renderer::new(scan.clone(), big_cache());
+        let plain = EditDoc::default();
+        let toned = with_tone(tone, 0);
+        let id = TileId {
+            level: 0,
+            tx: 0,
+            ty: 0,
+        };
+        for doc in [&plain, &toned, &plain] {
+            let fresh = Renderer::new(scan.clone(), big_cache());
+            let want = fresh.display_tile(doc, id, &srgb).unwrap();
+            let have = one.display_tile(doc, id, &srgb).unwrap();
+            assert!(
+                have == want,
+                "channels {}: tiles differ",
+                scan.level0.channels
+            );
+        }
+    }
+}
+
+/// The stored preview tones before it averages, as export tones before it
+/// resizes (decision 46): a picture of black and white columns made half
+/// the size averages the toned black and white, not the grey between them.
+#[test]
+fn the_preview_tones_before_it_averages() {
+    // Columns of sRGB black and white, one pixel wide: each preview pixel
+    // is the average of two of each.
+    let columns = |x: u32, _y: u32| if x.is_multiple_of(2) { 0 } else { 255 };
+    let level = level_of(400, 300, 3, columns);
+    let srgb = IccProfile::srgb();
+    let mut tone = Tone::default();
+    tone.levels.master.gamma = 3.0;
+    let doc = with_tone(tone.clone(), 0);
+    let (w, h, rgb) = render_preview(&level, &srgb, &doc, 200).unwrap();
+    assert_eq!((w, h), (200, 150));
+
+    // Toned, then averaged in linear light, then sRGB.
+    let stage = pe_engine::ToneStage::new(&tone, 3).unwrap();
+    let to_working = ToWorking::new(&srgb, Ch::Rgb).unwrap();
+    let to_srgb = FromWorking::new(&srgb, Ch::Rgb, Ch::Rgb).unwrap();
+    let encode = |linear: [f32; 3]| {
+        let mut out = [0.0f32; 3];
+        to_srgb.apply(&linear, &mut out);
+        out[1] * 255.0
+    };
+    let mut working = [0.0f32; 6];
+    to_working.apply_u8(&[0, 0, 0, 255, 255, 255], &mut working);
+    let mut toned = [0.0f32; 6];
+    stage.apply(&working, &mut toned);
+    let mean = |v: &[f32; 6]| [0, 1, 2].map(|c| (v[c] + v[c + 3]) / 2.0);
+    let tone_first = encode(mean(&toned));
+    let mut averaged_then_toned = [0.0f32; 3];
+    stage.apply(&mean(&working), &mut averaged_then_toned);
+    let tone_last = encode(averaged_then_toned);
+    assert!(
+        (tone_first - tone_last).abs() > 20.0,
+        "the case can't tell the two apart: {tone_first} and {tone_last}"
+    );
+    for &[red, green, blue] in rgb.as_chunks::<3>().0 {
+        for v in [red, green, blue] {
+            assert!(
+                (f32::from(v) - tone_first).abs() <= 1.0,
+                "{v}: toned then averaged is {tone_first}, averaged then toned {tone_last}"
+            );
+        }
+    }
 }
