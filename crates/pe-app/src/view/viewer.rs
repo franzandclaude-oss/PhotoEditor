@@ -5,14 +5,15 @@
 
 use crate::session::PhotoView;
 use crate::shortcuts::Command;
-use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
+use crate::view::gpu_tiles::TextureAlloc;
+use crate::view::pacing::{DrawKey, FrameInput, TileView};
 use crate::view::transform::ViewTransform;
-use crate::worker::{TileRequest, Worker};
+use crate::worker::Worker;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
 use pe_color::IccProfile;
-use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, TILE, TileId, level_for};
-use std::collections::HashSet;
+use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The largest zoom: 16 screen pixels per photo pixel.
 pub const MAX_ZOOM: f32 = 16.0;
@@ -96,6 +97,23 @@ pub fn tile_size(id: TileId, level_size: [u32; 2]) -> [u32; 2] {
     ]
 }
 
+/// The visible tiles of `level` for the view `t` of a `viewport`, nearest
+/// the middle first.
+pub fn visible_tiles(
+    renderer: &Renderer,
+    doc: &EditDoc,
+    t: &ViewTransform,
+    viewport: [f32; 2],
+    level: u8,
+) -> Vec<TileId> {
+    let (w, h) = renderer.output_size(doc, 0);
+    let (lw, lh) = renderer.output_size(doc, level);
+    let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, [w, h]), level, [lw, lh]);
+    let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
+    nearest_centre_first(&mut ids, t, viewport);
+    ids
+}
+
 // ------------------------------------------------------------ the viewer
 
 /// Uploads tiles as egui textures. Bytes go through unchanged: alpha is
@@ -120,26 +138,6 @@ impl TextureAlloc for EguiTextures {
         let TileId { level, tx, ty } = tile.id;
         self.ctx
             .load_texture(format!("tile {level}/{tx}/{ty}"), image, options)
-    }
-}
-
-/// What the tiles on screen were made for. When it changes, a new
-/// generation starts; the previous one stays on screen until replaced.
-struct Made {
-    photo: u64,
-    /// Held, so that its address cannot be reused by another document while
-    /// it is compared.
-    doc: Arc<EditDoc>,
-    display: u64,
-    linear: bool,
-}
-
-impl Made {
-    fn same_as(&self, other: &Made) -> bool {
-        self.photo == other.photo
-            && Arc::ptr_eq(&self.doc, &other.doc)
-            && self.display == other.display
-            && self.linear == other.linear
     }
 }
 
@@ -191,30 +189,25 @@ impl Placement {
 /// See the module's description.
 pub struct Viewer {
     textures: EguiTextures,
-    gpu: GpuTiles<EguiTextures>,
+    tiles: TileView<EguiTextures>,
     placement: Placement,
     layout: Option<Layout>,
-    made: Option<Made>,
-    generation: u64,
+    /// The view and viewport of the last frame drawn.
+    last_view: Option<(ViewTransform, [f32; 2])>,
     /// The colour profile of the screen the window is on; sRGB until it
     /// has been read.
     display: IccProfile,
-    /// On the last frame drawn, every visible tile was there at the level
-    /// the zoom asks for.
-    sharp: bool,
 }
 
 impl Viewer {
     pub fn new(ctx: egui::Context, texture_budget: u64) -> Self {
         Viewer {
             textures: EguiTextures { ctx },
-            gpu: GpuTiles::new(texture_budget),
+            tiles: TileView::new(texture_budget),
             placement: Placement::default(),
             layout: None,
-            made: None,
-            generation: 0,
+            last_view: None,
             display: IccProfile::srgb(),
-            sharp: false,
         }
     }
 
@@ -228,13 +221,13 @@ impl Viewer {
     /// are drawn from changes (the photo, its edits, the screen's profile,
     /// the filtering). Not the photo's own generation (B7).
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.tiles.generation()
     }
 
     /// Whether every visible tile was drawn at the right level on the last
     /// frame (for the `--debug` readout).
     pub fn sharp(&self) -> bool {
-        self.sharp
+        self.tiles.sharp()
     }
 
     /// The screen's colour profile. A different one starts a new
@@ -246,11 +239,10 @@ impl Viewer {
 
     /// No photo is open: frees every texture.
     pub fn clear(&mut self) {
-        self.gpu.forget_older_than(u64::MAX);
+        self.tiles.clear();
         self.placement = Placement::default();
         self.layout = None;
-        self.made = None;
-        self.sharp = false;
+        self.last_view = None;
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
@@ -356,57 +348,36 @@ impl Viewer {
         // Nearest filtering at 100% and above, linear below; a change of
         // either starts a new generation, as an edit does.
         let linear = t.zoom < 1.0;
-        let made = Made {
-            photo: photo.generation,
-            doc: Arc::clone(doc),
-            display: self.display.hash(),
-            linear,
-        };
-        if !self.made.as_ref().is_some_and(|m| m.same_as(&made)) {
-            self.generation += 1;
-            self.made = Some(made);
-        }
-        let generation = self.generation;
-        if new_layout {
-            self.gpu.forget_older_than(generation);
-        }
-
-        // The visible tiles of the level for this zoom.
         let levels = photo.scan.level_count();
-        let level = level_for(t.zoom, levels);
+        let visible = |level: u8| visible_tiles(renderer, doc, &t, viewport, level);
+        let view_moved = self.last_view != Some((t, viewport));
+        self.last_view = Some((t, viewport));
+        let outcome = self.tiles.frame(
+            &FrameInput {
+                now: Instant::now(),
+                key: DrawKey {
+                    photo: photo.generation,
+                    version: photo.state.current_version(),
+                    display: self.display.hash(),
+                    linear,
+                },
+                doc,
+                renderer: Arc::downgrade(renderer),
+                display: &self.display,
+                new_layout,
+                moved: view_moved,
+                level: level_for(t.zoom, levels),
+                levels,
+                visible: &visible,
+                uploads: UPLOADS_PER_FRAME,
+            },
+            worker,
+            &mut self.textures,
+        );
         let level_size = |level: u8| {
             let (lw, lh) = renderer.output_size(doc, level);
             [lw, lh]
         };
-        let size = level_size(level);
-        let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, image), level, size);
-        let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
-        nearest_centre_first(&mut ids, &t, viewport);
-
-        // Take what has finished; ask for what is missing.
-        for (made_for, tile) in worker.take_tiles(UPLOADS_PER_FRAME) {
-            if made_for == generation {
-                let id = tile.id;
-                self.gpu
-                    .insert(generation, tile, &mut self.textures, linear);
-                self.gpu.retire_older_than(generation, id);
-            }
-        }
-        let missing: Vec<TileId> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.gpu.contains(generation, *id))
-            .collect();
-        self.sharp = missing.is_empty();
-        worker.want_tiles(
-            &TileRequest {
-                generation,
-                renderer: Arc::downgrade(renderer),
-                doc: Arc::clone(doc),
-                display: self.display.clone(),
-            },
-            &missing,
-        );
 
         // Screen edges in points. Snapping is to whole physical pixels of
         // the window, so equal edges stay equal (M2).
@@ -433,27 +404,9 @@ impl Viewer {
             );
         };
 
-        // Under tiles not yet here: the nearest coarser tile already
-        // uploaded. Then the tiles themselves, or their previous version.
-        let mut underneath = HashSet::new();
-        for id in &ids {
-            if self.gpu.best_for(generation, *id).is_some() {
-                continue;
-            }
-            for coarse in coarser(*id, levels) {
-                if underneath.contains(&coarse) {
-                    break;
-                }
-                if let Some(handle) = self.gpu.best_for(generation, coarse) {
-                    draw(coarse, handle);
-                    underneath.insert(coarse);
-                    break;
-                }
-            }
-        }
-        for id in &ids {
-            if let Some(handle) = self.gpu.best_for(generation, *id) {
-                draw(*id, handle);
+        for id in outcome.draw {
+            if let Some(handle) = self.tiles.texture(id) {
+                draw(id, handle);
             }
         }
         self.placement.transform = Some(t);

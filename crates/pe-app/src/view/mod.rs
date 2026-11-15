@@ -4,4 +4,5 @@
 pub mod transform;
 
 pub mod gpu_tiles;
+pub mod pacing;
 pub mod viewer;
