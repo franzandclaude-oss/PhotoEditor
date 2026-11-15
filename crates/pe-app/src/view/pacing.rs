@@ -63,7 +63,9 @@ pub struct FrameInput<'a> {
     pub display: &'a IccProfile,
     /// Another photo, or a turn: older tiles would be in the wrong place.
     pub new_layout: bool,
-    /// The window, zoom or pan changed since the last frame.
+    /// The view changed since the last frame (the window's size, the zoom
+    /// or the pan). It starts a waiting document at once only if the zoom's
+    /// level or the visible tiles changed with it.
     pub moved: bool,
     /// The level the zoom asks for.
     pub level: u8,
@@ -117,15 +119,20 @@ pub struct Resolved {
 pub struct EditsDrawn {
     /// Every visible tile drawn.
     pub drawn: usize,
+    /// Of those, drawn at the coarser level.
+    pub coarse: usize,
     /// Resolved with a tile that couldn't be drawn.
     pub failed: usize,
 }
 
 /// How long a redraw may take during a drag before the next edits are
-/// asked for at the next coarser level; and how long the document must
-/// stay the same for a drag to count as paused, when full sharpness comes
-/// back (S2-M2).
+/// asked for at the next coarser level (S2-M2).
 pub const SLOW_REDRAW: Duration = Duration::from_millis(150);
+
+/// How long the document must stay the same for a drag to count as paused
+/// or ended, when full sharpness comes back (S2-M2). There is no drag
+/// signal yet; Task 11's drag token can replace this rule alone.
+pub const DRAG_PAUSE: Duration = Duration::from_millis(150);
 
 /// The generation being drawn.
 struct Current {
@@ -152,11 +159,13 @@ struct Current {
 /// therefore never holds up the next edit, which tries it again
 /// (S2-M2-R1). Another photo, version, screen profile or filtering, or a
 /// new layout, starts a new generation at once, as in stage 1; so does a
-/// change of window, zoom or pan while a document waits. If a generation
+/// change of zoom level or of the visible tiles while a document waits
+/// (not a pixel's change in the window's own layout). If a generation
 /// takes more than [`SLOW_REDRAW`] to resolve during a drag, the edits
-/// after it are asked for at the next coarser level, until the document
-/// has stayed the same for [`SLOW_REDRAW`]; then the latest document is
-/// drawn at full sharpness.
+/// after it are asked for one level coarser, never more, until the
+/// document has stayed the same for [`DRAG_PAUSE`]; then the latest
+/// document is drawn at full sharpness. When more tiles have finished than
+/// a frame uploads, the view asks for another frame.
 pub struct TileView<A: TextureAlloc> {
     gpu: GpuTiles<A>,
     generation: u64,
@@ -172,7 +181,10 @@ pub struct TileView<A: TextureAlloc> {
     /// zoom asks for (those that failed aside).
     sharp: bool,
     drawn: FrameRate,
+    coarse_drawn: FrameRate,
     failed: FrameRate,
+    /// The zoom's level and its visible tiles on the last frame.
+    last_view: Option<(u8, Vec<TileId>)>,
     /// The current generation's failures, as of the last frame.
     failures: Vec<TileFailure>,
     /// The last resolved generation's failures: their places still show an
@@ -191,7 +203,9 @@ impl<A: TextureAlloc> TileView<A> {
             slow: false,
             sharp: false,
             drawn: FrameRate::default(),
+            coarse_drawn: FrameRate::default(),
             failed: FrameRate::default(),
+            last_view: None,
             failures: Vec::new(),
             carried: Vec::new(),
         }
@@ -217,6 +231,7 @@ impl<A: TextureAlloc> TileView<A> {
     pub fn edits_drawn(&self, now: Instant) -> EditsDrawn {
         EditsDrawn {
             drawn: self.drawn.per_second(now),
+            coarse: self.coarse_drawn.per_second(now),
             failed: self.failed.per_second(now),
         }
     }
@@ -247,13 +262,14 @@ impl<A: TextureAlloc> TileView<A> {
         self.sharp = false;
         self.failures.clear();
         self.carried.clear();
+        self.last_view = None;
     }
 
-    /// The document has changed within [`SLOW_REDRAW`] of `now`.
+    /// The document has changed within [`DRAG_PAUSE`] of `now`.
     fn dragging(&self, now: Instant) -> bool {
         self.latest
             .as_ref()
-            .is_some_and(|(_, at)| now.saturating_duration_since(*at) < SLOW_REDRAW)
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) < DRAG_PAUSE)
     }
 
     fn start(
@@ -290,34 +306,50 @@ impl<A: TextureAlloc> TileView<A> {
     ) -> FrameOutcome {
         let now = input.now;
         let mut outcome = FrameOutcome::default();
+        // The zoom's visible tiles, worked out once a frame.
+        let fine = (input.visible)(input.level);
+        let view = (input.level, fine);
+        let other_tiles = input.moved && self.last_view.as_ref() != Some(&view);
+        let (_, fine) = self.last_view.insert(view);
+        let fine = fine.clone();
         let changed = !self
             .latest
             .as_ref()
             .is_some_and(|(doc, _)| Arc::ptr_eq(doc, input.doc));
-        if changed {
-            self.latest = Some((Arc::clone(input.doc), now));
-        }
+        // A slow redraw belongs to its drag: a drag that has paused, or a
+        // new one, starts at full sharpness.
         if !self.dragging(now) {
             self.slow = false;
         }
+        if changed {
+            self.latest = Some((Arc::clone(input.doc), now));
+        }
+        let can_coarsen = input.level + 1 < input.levels;
 
         // Which generation is drawn.
         let at_once = match &self.current {
             None => true,
             Some(c) => {
-                c.key != input.key || input.new_layout || (input.moved && self.waiting.is_some())
+                c.key != input.key || input.new_layout || (other_tiles && self.waiting.is_some())
             }
         };
         if at_once {
+            // What failed is still missing from the picture of the same
+            // photo and version until a later generation is resolved.
+            let same_photo = self.current.as_ref().is_some_and(|c| {
+                c.key.photo == input.key.photo && c.key.version == input.key.version
+            });
+            if !same_photo {
+                self.carried.clear();
+            }
             self.waiting = None;
-            self.carried.clear();
             self.start(&mut outcome, input, Arc::clone(input.doc), false, false);
         } else if changed && let Some(current) = &self.current {
             if Arc::ptr_eq(&current.doc, input.doc) {
                 // Back to the document being drawn.
                 self.waiting = None;
             } else if current.resolved {
-                let coarse = self.slow;
+                let coarse = self.slow && can_coarsen;
                 self.start(&mut outcome, input, Arc::clone(input.doc), coarse, true);
             } else {
                 self.waiting = Some(Arc::clone(input.doc));
@@ -327,8 +359,11 @@ impl<A: TextureAlloc> TileView<A> {
             self.gpu.forget_older_than(self.generation);
         }
 
-        // Take what has finished.
-        for (made_for, tile) in source.take_tiles(input.uploads) {
+        // Take what has finished. If a frame's worth was taken, more may be
+        // waiting, and the worker won't wake the window for those.
+        let taken = source.take_tiles(input.uploads);
+        let more = input.uploads > 0 && taken.len() == input.uploads;
+        for (made_for, tile) in taken {
             if made_for == self.generation {
                 let id = tile.id;
                 self.gpu
@@ -340,13 +375,18 @@ impl<A: TextureAlloc> TileView<A> {
         // Whether the generation is resolved, and so whether the next one
         // starts; then ask for what is missing.
         let dragging = self.dragging(now);
+        let mut coarse_ids = None;
         loop {
             let generation = self.generation;
             let Some(current) = self.current.as_mut() else {
                 break;
             };
-            let level = level_of(current.coarse, input);
-            let ids = (input.visible)(level);
+            let ids = match current.coarse {
+                false => fine.clone(),
+                true => coarse_ids
+                    .get_or_insert_with(|| (input.visible)(level_of(true, input)))
+                    .clone(),
+            };
             let failures: Vec<TileFailure> = source
                 .tile_failures()
                 .into_iter()
@@ -375,6 +415,9 @@ impl<A: TextureAlloc> TileView<A> {
                         false => self.drawn.tick(now),
                         true => self.failed.tick(now),
                     }
+                    if !resolved.failed && current.coarse {
+                        self.coarse_drawn.tick(now);
+                    }
                 }
                 outcome.resolved = Some(resolved);
                 self.carried.clone_from(&failures);
@@ -386,7 +429,7 @@ impl<A: TextureAlloc> TileView<A> {
             let (resolved, coarse) = (current.resolved, current.coarse);
             if resolved {
                 if let Some(next) = self.waiting.take() {
-                    let coarse = self.slow && dragging;
+                    let coarse = self.slow && dragging && can_coarsen;
                     self.start(&mut outcome, input, next, coarse, true);
                     continue;
                 }
@@ -412,13 +455,18 @@ impl<A: TextureAlloc> TileView<A> {
             );
             break;
         }
+        // Look again when the drag will count as paused, for full
+        // sharpness; and at once if finished tiles are still waiting.
         if (self.slow || self.current.as_ref().is_some_and(|c| c.coarse))
             && let Some((_, at)) = &self.latest
         {
             let since = now.saturating_duration_since(*at);
-            outcome.repaint_after = SLOW_REDRAW.checked_sub(since).map(|d| d.max(MIN_WAIT));
+            outcome.repaint_after = DRAG_PAUSE.checked_sub(since).map(|d| d.max(MIN_WAIT));
         }
-        outcome.draw = self.paint_order(input);
+        if more {
+            outcome.repaint_after = Some(Duration::ZERO);
+        }
+        outcome.draw = self.paint_order(input, &fine);
         outcome
     }
 
@@ -428,9 +476,9 @@ impl<A: TextureAlloc> TileView<A> {
     /// newer generation, the finer if they are alike. They are painted
     /// oldest generation first, and coarser first within one, so the newest
     /// is on top wherever they overlap.
-    fn paint_order(&self, input: &FrameInput<'_>) -> Vec<TileId> {
+    fn paint_order(&self, input: &FrameInput<'_>, fine: &[TileId]) -> Vec<TileId> {
         let mut chosen: Vec<(u64, TileId)> = Vec::new();
-        for place in (input.visible)(input.level) {
+        for &place in fine {
             let best = std::iter::once(place)
                 .chain(coarser(place, input.levels))
                 .filter_map(|id| self.gpu.newest(self.generation, id).map(|g| (g, id)))
@@ -449,10 +497,11 @@ impl<A: TextureAlloc> TileView<A> {
 /// The shortest wait before another look.
 const MIN_WAIT: Duration = Duration::from_millis(1);
 
-/// The level a generation's tiles are asked for at.
+/// The level a generation's tiles are asked for at: the zoom's, or one
+/// coarser (a generation is coarse only where there is a coarser level).
 fn level_of(coarse: bool, input: &FrameInput<'_>) -> u8 {
     match coarse {
-        true => (input.level + 1).min(input.levels.saturating_sub(1)),
+        true => input.level + 1,
         false => input.level,
     }
 }
@@ -483,11 +532,12 @@ mod tests {
     const LEVELS: u8 = 4;
 
     /// At fit, six tiles of level 1 (three by two) are visible; two of
-    /// level 2 and one of level 3 cover them.
-    fn visible(level: u8) -> Vec<TileId> {
+    /// level 2 and one of level 3 cover them. Panned right by `pan` tiles
+    /// of level 1, others are.
+    fn visible_panned(pan: u32, level: u8) -> Vec<TileId> {
         match level {
             1 => (0..2)
-                .flat_map(|ty| (0..3).map(move |tx| id(1, tx, ty)))
+                .flat_map(|ty| (0..3).map(move |tx| id(1, tx + pan, ty)))
                 .collect(),
             2 => vec![id(2, 0, 0), id(2, 1, 0)],
             _ => vec![id(3, 0, 0)],
@@ -516,6 +566,9 @@ mod tests {
         /// their generation had moved on.
         dropped: usize,
         attempts: HashMap<(u64, TileId), usize>,
+        /// A tile has finished since the last frame: the worker asks the
+        /// window for a frame.
+        woke: bool,
     }
 
     /// The worker, standing in: `threads` tiles at a time.
@@ -555,6 +608,7 @@ mod tests {
                 };
                 let (end, generation, id) = st.running.remove(at);
                 self.now.set(end);
+                st.woke = true;
                 if generation != st.generation {
                     st.dropped += 1;
                 } else if (self.fails.borrow())(id) {
@@ -663,6 +717,15 @@ mod tests {
         doc: Arc<EditDoc>,
         gamma: f32,
         uploads: usize,
+        /// The zoom's level, how many levels there are, and the pan.
+        level: u8,
+        levels: u8,
+        pan: u32,
+        /// The view changed this frame (the window's size, the zoom or the
+        /// pan), as the window reports it.
+        moved: bool,
+        /// When the view asked to be looked at again.
+        repaint_at: Option<Duration>,
         frames: Vec<Seen>,
     }
 
@@ -687,6 +750,11 @@ mod tests {
                 doc: doc_with_gamma(1.0),
                 gamma: 1.0,
                 uploads: 8,
+                level: LEVEL,
+                levels: LEVELS,
+                pan: 0,
+                moved: false,
+                repaint_at: None,
                 frames: Vec::new(),
             }
         }
@@ -698,7 +766,10 @@ mod tests {
 
         fn frame(&mut self, at: Duration, new_layout: bool) {
             self.worker.advance(at);
+            self.worker.state.borrow_mut().woke = false;
             let display = IccProfile::srgb();
+            let pan = self.pan;
+            let visible = move |level: u8| visible_panned(pan, level);
             let outcome = self.view.frame(
                 &FrameInput {
                     now: self.t0 + at,
@@ -707,15 +778,16 @@ mod tests {
                     renderer: Weak::new(),
                     display: &display,
                     new_layout,
-                    moved: false,
-                    level: LEVEL,
-                    levels: LEVELS,
+                    moved: std::mem::take(&mut self.moved),
+                    level: self.level,
+                    levels: self.levels,
                     visible: &visible,
                     uploads: self.uploads,
                 },
                 &self.worker,
                 &mut Marked,
             );
+            self.repaint_at = outcome.repaint_after.map(|after| at + after);
             let painted = outcome
                 .draw
                 .iter()
@@ -756,11 +828,18 @@ mod tests {
             }
         }
 
-        /// Frames with no edits from `from` until before `to`.
+        /// No edits from `from` until before `to`. As in the window, a
+        /// frame is drawn (on a 16 ms beat) only when the worker has woken
+        /// it, or when the view asked to be looked at again.
         fn idle(&mut self, from: Duration, to: Duration) {
             let mut at = from;
             while at < to {
-                self.frame(at, false);
+                self.worker.advance(at);
+                let woke = self.worker.state.borrow().woke;
+                let due = self.repaint_at.is_some_and(|when| when <= at);
+                if woke || due {
+                    self.frame(at, false);
+                }
                 at += FRAME;
             }
         }
@@ -965,5 +1044,143 @@ mod tests {
                 assert_eq!(top, *newest, "at {:?}, {place:?}", frame.at);
             }
         }
+    }
+
+    #[test]
+    fn an_upload_backlog_is_drawn_without_another_wake() {
+        // Six tiles finish together; four are uploaded a frame. No tile
+        // finishes after that, so the worker never wakes the window again:
+        // the view must ask for the frame that uploads the rest.
+        let mut run = Run::new(8, |_| 5 * MS);
+        run.uploads = 4;
+        run.frame(Duration::ZERO, false);
+        run.idle(16 * MS, 500 * MS);
+        assert!(
+            run.resolved()
+                .iter()
+                .any(|(_, r)| r.generation == 1 && !r.failed),
+            "the last two tiles were never uploaded"
+        );
+        assert!(run.view.sharp());
+    }
+
+    #[test]
+    fn a_small_resize_while_a_document_waits_keeps_the_generation() {
+        // The window's own layout moves the view by a pixel (the top bar
+        // wrapping when a message appears): the same tiles are visible.
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.drag(Duration::ZERO, 100 * MS);
+        let drawing = run.view.generation();
+        run.edit();
+        run.moved = true;
+        run.frame(100 * MS, false);
+        assert!(run.frames.last().unwrap().outcome.started.is_empty());
+        assert_eq!(run.view.generation(), drawing, "the generation was left");
+        run.drag(116 * MS, 1000 * MS);
+        assert_eq!(run.worker.state.borrow().dropped, 0);
+    }
+
+    #[test]
+    fn a_zoom_or_pan_starts_the_waiting_document_at_once() {
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.drag(Duration::ZERO, 100 * MS);
+        // A pan that brings other tiles into view.
+        let before = run.view.generation();
+        run.edit();
+        run.pan = 1;
+        run.moved = true;
+        run.frame(100 * MS, false);
+        let started = &run.frames.last().unwrap().outcome.started;
+        assert_eq!(
+            started.len(),
+            1,
+            "the pan did not start the waiting document"
+        );
+        assert_eq!(started[0].generation, before + 1);
+        assert!(Arc::ptr_eq(&started[0].doc, &run.doc));
+        // A zoom to another level.
+        run.drag(116 * MS, 200 * MS);
+        let before = run.view.generation();
+        run.edit();
+        run.level = 2;
+        run.moved = true;
+        run.frame(200 * MS, false);
+        let started = &run.frames.last().unwrap().outcome.started;
+        assert_eq!(
+            started.len(),
+            1,
+            "the zoom did not start the waiting document"
+        );
+        assert_eq!(started[0].generation, before + 1);
+    }
+
+    #[test]
+    fn a_slow_drag_goes_one_level_coarser_never_more() {
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.drag(Duration::ZERO, 3000 * MS);
+        let levels: HashSet<u8> = run.started().iter().map(|(_, s)| s.level).collect();
+        assert!(levels.contains(&(LEVEL + 1)), "never coarser: {levels:?}");
+        // The readout counts them among those drawn, and apart.
+        let counts = run.view.edits_drawn(run.now());
+        assert!(
+            counts.coarse > 0 && counts.coarse <= counts.drawn,
+            "{counts:?}"
+        );
+        assert!(
+            levels.iter().all(|l| *l == LEVEL || *l == LEVEL + 1),
+            "{levels:?}"
+        );
+    }
+
+    #[test]
+    fn returning_to_the_document_being_drawn_clears_the_wait() {
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.frame(Duration::ZERO, false);
+        let drawing = Arc::clone(&run.doc);
+        // A slider moved and moved back before the redraw finished.
+        run.edit();
+        run.frame(16 * MS, false);
+        run.doc = Arc::clone(&drawing);
+        run.frame(32 * MS, false);
+        run.idle(48 * MS, 2000 * MS);
+        assert_eq!(run.resolved().len(), 1);
+        assert_eq!(run.started().len(), 1, "the same document was drawn again");
+    }
+
+    #[test]
+    fn at_the_coarsest_level_a_slow_drag_stays_sharp() {
+        // The zoom's level is the last: there is nothing coarser, so every
+        // generation is already sharp, and no document is drawn a second
+        // time for sharpness after the release.
+        let mut run = Run::new(4, |_| 100 * MS);
+        run.levels = LEVEL + 1;
+        run.drag(Duration::ZERO, 300 * MS);
+        run.idle(300 * MS, 2000 * MS);
+        assert!(run.started().iter().all(|(_, s)| s.level == LEVEL));
+        let started = run.started();
+        for (i, (at, s)) in started.iter().enumerate() {
+            assert!(
+                !started[..i]
+                    .iter()
+                    .any(|(_, t)| Arc::ptr_eq(&t.doc, &s.doc)),
+                "at {at:?} a document already drawn was drawn again"
+            );
+        }
+        assert!(run.view.sharp());
+    }
+
+    #[test]
+    fn a_new_drag_starts_at_full_sharpness() {
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.drag(Duration::ZERO, 1000 * MS);
+        assert!(run.started().iter().any(|(_, s)| s.level > LEVEL));
+        run.idle(1000 * MS, 3000 * MS);
+        let seen = run.frames.len();
+        run.drag(3000 * MS, 3100 * MS);
+        let first = run.frames[seen..]
+            .iter()
+            .find_map(|f| f.outcome.started.first())
+            .unwrap();
+        assert_eq!(first.level, LEVEL, "the new drag began coarser");
     }
 }

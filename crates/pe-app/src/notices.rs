@@ -51,6 +51,10 @@ pub fn drawing_badges(
         .into_iter()
         .collect();
     let mut messages: Vec<&str> = Vec::new();
+    // The window passes the viewer's list (`Viewer::tile_failures`), which
+    // is always of the viewer's current generation, so the generation
+    // check never drops one there; it stays as a guard for a list from
+    // anywhere else, such as the worker's own.
     for failure in failures {
         if has_photo && failure.generation == generation && !messages.contains(&&*failure.message) {
             messages.push(&failure.message);
