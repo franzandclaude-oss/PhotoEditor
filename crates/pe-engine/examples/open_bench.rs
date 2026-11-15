@@ -3,20 +3,24 @@
 //! it as the "TIFF 16-bit (print / archive)" preset does and times that too.
 //!
 //! ```text
-//! cargo run --release -p pe-engine --example open_bench -- <file> [--identity] [--export <out.tif>]
+//! cargo run --release -p pe-engine --example open_bench -- <file> [--identity] [--export <out.tif>] [--tone]
 //! ```
 //!
 //! The reduced levels are averaged through the file's embedded profile when
 //! it has one (as the app will), unless `--identity` is given.
 //!
 //! The export holds level 0 alone, as the app's does, and writes 16-bit
-//! LZW at the original size in the scan's own profile.
+//! LZW at the original size in the scan's own profile. With `--tone`, the
+//! document has a tone (balance, Levels, a master curve, saturation and
+//! vibrance: the samples test's colour tone, copied here because
+//! `tests/common` can't be reached from an example), so the export runs
+//! the tone stage (stage 2, Task 9).
 
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
-    Linearizer, OutputProfile, Progress, Renderer, ScanMemory, SourceFile, TileCache, cache_budget,
-    classify, destination_now, export, load_scan, scan_bytes_needed,
+    Linearizer, OutputProfile, Progress, Renderer, ScanMemory, SourceFile, TileCache, Tone,
+    cache_budget, classify, destination_now, export, load_scan, scan_bytes_needed,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,14 +32,16 @@ use std::time::Instant;
 const BUDGET: u64 = 2 << 30;
 
 fn main() -> ExitCode {
-    let usage = "usage: open_bench <file> [--identity] [--export <out.tif>]";
+    let usage = "usage: open_bench <file> [--identity] [--export <out.tif>] [--tone]";
     let mut identity = false;
+    let mut toned = false;
     let mut export_to = None;
     let mut file = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--identity" => identity = true,
+            "--tone" => toned = true,
             "--export" => match args.next() {
                 Some(out) => export_to = Some(PathBuf::from(out)),
                 None => {
@@ -54,7 +60,7 @@ fn main() -> ExitCode {
         eprintln!("{usage}");
         return ExitCode::FAILURE;
     };
-    match run(Path::new(&file), identity, export_to.as_deref()) {
+    match run(Path::new(&file), identity, toned, export_to.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{file}: {message}");
@@ -63,7 +69,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), String> {
+fn run(path: &Path, identity: bool, toned: bool, export_to: Option<&Path>) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let mb = |bytes: u64| bytes as f64 / 1e6;
     let start = Instant::now();
@@ -113,6 +119,11 @@ fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), Stri
             let doc = EditDoc {
                 film: classify(&header.meta, image.channels, None),
                 input_profile: InputProfileChoice::Auto,
+                tone: if toned {
+                    colour_tone()
+                } else {
+                    Tone::default()
+                },
                 ..EditDoc::default()
             };
             let spec = ExportSpec {
@@ -171,7 +182,8 @@ fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), Stri
     println!("load          {seconds:.3} s (open to all levels built)");
     if let Some((dest, export_seconds, size)) = exported {
         println!(
-            "export        {export_seconds:.3} s (16-bit LZW TIFF, original size) to {}, {:.1} MB",
+            "export        {export_seconds:.3} s (16-bit LZW TIFF, original size{}) to {}, {:.1} MB",
+            if toned { ", toned" } else { "" },
             dest.display(),
             mb(size)
         );
@@ -185,6 +197,21 @@ fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), Stri
         None => println!("peak memory   not available on this system"),
     }
     Ok(())
+}
+
+/// Balance, Levels, a master curve, saturation and vibrance.
+fn colour_tone() -> Tone {
+    let mut tone = Tone::default();
+    tone.balance.temperature = 25.0;
+    tone.balance.tint = -10.0;
+    tone.levels.master.in_black = 0.05;
+    tone.levels.master.in_white = 0.92;
+    tone.levels.master.gamma = 1.3;
+    tone.levels.red.gamma = 0.9;
+    tone.curves.master.points = vec![[0.0, 0.0], [0.25, 0.2], [0.75, 0.82], [1.0, 1.0]];
+    tone.saturation.saturation = 25.0;
+    tone.saturation.vibrance = 15.0;
+    tone
 }
 
 /// The most memory this process has had resident, in bytes.
