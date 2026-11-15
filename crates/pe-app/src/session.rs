@@ -121,8 +121,34 @@ pub struct ExportStatus {
     /// The last one's result, until dismissed: where it went, or why not.
     pub last: Option<Result<PathBuf, String>>,
     /// An export whose destination changed after it was chosen, waiting
-    /// for *Replace* or *Cancel* (S2-F1): its destination.
-    pub confirm_again: Option<PathBuf>,
+    /// for *Replace* or *Cancel* (S2-F1).
+    pub confirm_again: Option<AskingAgain>,
+}
+
+/// The question in the top bar about an export whose destination changed
+/// after it was chosen (S2-F1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskingAgain {
+    pub dest: PathBuf,
+    /// The question, as shown.
+    pub text: String,
+}
+
+/// The top-bar question for `dest`. `agreed_to_replace`: the user had
+/// agreed to replace a file there; otherwise the name was free when chosen.
+pub fn ask_again_text(dest: &Path, agreed_to_replace: bool) -> String {
+    let name = file_name(dest);
+    match agreed_to_replace {
+        true => format!("{name} changed since you chose to replace it. Replace it now?"),
+        false => format!("A file called {name} appeared before the export started. Replace it?"),
+    }
+}
+
+/// The file name of `path`, for messages.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 impl fmt::Debug for Action {
@@ -363,7 +389,8 @@ struct Exports {
     last: Option<Result<PathBuf, String>>,
     next_id: u64,
     /// Asked again in the top bar, the first one shown. Each keeps the
-    /// document as it was when the export was asked for (B6).
+    /// document as it was when the export was asked for (B6), but not the
+    /// scan: only while its photo is the one open.
     asking: VecDeque<AskAgain>,
     /// The export window's newest destination check: its token and the
     /// destination. An older one's answer is dropped.
@@ -379,45 +406,65 @@ impl Exports {
     }
 }
 
-/// Everything an export is made from, kept so that it can run again
-/// unchanged (S2-F1). Level 0 only, shared, never copied (R2-B4).
+/// What an export is of, without the scan: kept so that it can be asked
+/// for again with the document as it was (S2-F1, B6).
 #[derive(Clone)]
-struct ExportJob {
-    renderer: Arc<Renderer>,
-    scan: Scan,
+struct Held {
     doc: Arc<EditDoc>,
     spec: ExportSpec,
     meta: Option<ExportMeta>,
     dest: PathBuf,
 }
 
+/// An export waiting its turn. Level 0 only, shared, never copied (R2-B4).
+struct ExportJob {
+    renderer: Arc<Renderer>,
+    scan: Scan,
+    held: Held,
+}
+
 impl ExportJob {
-    fn job(&self, id: u64, expected: Destination) -> Job {
+    /// The export of `held` from `scan`, the open photo's.
+    fn new(scan: &Scan, cache: &Arc<TileCache>, held: Held) -> Self {
+        let scan = scan.level0_only();
+        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(cache)));
+        ExportJob {
+            renderer,
+            scan,
+            held,
+        }
+    }
+
+    fn into_job(self, id: u64, expected: Destination) -> Job {
         Job::Export {
             id,
-            renderer: Arc::clone(&self.renderer),
-            scan: self.scan.clone(),
-            doc: Arc::clone(&self.doc),
-            spec: self.spec.clone(),
-            meta: self.meta.clone(),
-            dest: self.dest.clone(),
+            renderer: self.renderer,
+            scan: self.scan,
+            doc: self.held.doc,
+            spec: self.held.spec,
+            meta: self.held.meta,
+            dest: self.held.dest,
             expected,
         }
     }
 }
 
+/// The export running: only the worker holds its scan.
 struct RunningExport {
     id: u64,
     photo: PhotoId,
     progress: f32,
-    export: ExportJob,
+    held: Held,
+    /// The user had agreed to replace a file at its destination.
+    agreed_to_replace: bool,
 }
 
 /// An export refused because its destination changed after it was chosen
 /// (S2-F1). `check`: the token of the check *Replace* started, if any.
 struct AskAgain {
     photo: PhotoId,
-    export: ExportJob,
+    held: Held,
+    agreed_to_replace: bool,
     check: Option<u64>,
 }
 
@@ -656,6 +703,7 @@ impl Session {
             .as_ref()
             .map(|photo| Arc::clone(photo.state.doc()));
         let effects = self.act_inner(action, now);
+        self.drop_questions_for_closed_photos();
         if let Some(photo) = &mut self.open {
             let profile_changed = doc_before
                 .is_some_and(|before| before.input_profile != photo.state.doc().input_profile);
@@ -793,6 +841,12 @@ impl Session {
             Action::CancelExports => {
                 self.exports.waiting.clear();
                 self.worker.cancel_export();
+                if let Some(asking) = self.exports.asking.front() {
+                    let name = file_name(&asking.held.dest);
+                    let why = format!("{name} wasn't exported: exports were cancelled.");
+                    self.exports.last = Some(Err(why));
+                }
+                self.exports.asking.clear();
             }
             Action::DismissExportResult => self.exports.last = None,
             Action::CancelClose => {
@@ -836,6 +890,7 @@ impl Session {
             .drain(..)
             .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
             .collect();
+        self.drop_questions_for_closed_photos();
         effects.append(&mut self.exports.checked);
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
@@ -922,7 +977,10 @@ impl Session {
                 running: self.exports.running.as_ref().map(|r| r.progress),
                 queued: self.exports.waiting.len(),
                 last: self.exports.last.clone(),
-                confirm_again: self.exports.asking.front().map(|a| a.export.dest.clone()),
+                confirm_again: self.exports.asking.front().map(|a| AskingAgain {
+                    dest: a.held.dest.clone(),
+                    text: ask_again_text(&a.held.dest, a.agreed_to_replace),
+                }),
             },
         }
     }
@@ -970,17 +1028,13 @@ impl Session {
                 seq: self.next_folder_write,
             });
         }
-        // Level 0 only, shared, never copied (R2-B4).
-        let scan = photo.scan.level0_only();
-        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&self.cache)));
-        let export = ExportJob {
-            renderer,
-            scan,
+        let held = Held {
             doc,
             spec: request.spec,
             meta: request.include_details.then_some(request.details),
             dest: request.dest,
         };
+        let export = ExportJob::new(&photo.scan, &self.cache, held);
         self.exports
             .waiting
             .push_back((id, export, request.expected));
@@ -996,13 +1050,36 @@ impl Session {
         };
         self.exports.next_id += 1;
         let id = self.exports.next_id;
-        self.worker.submit(export.job(id, expected));
+        let held = export.held.clone();
+        self.worker.submit(export.into_job(id, expected));
         self.exports.running = Some(RunningExport {
             id,
             photo,
             progress: 0.0,
-            export,
+            held,
+            agreed_to_replace: matches!(expected, Destination::Confirmed(_)),
         });
+    }
+
+    /// Questions in the top bar are only for the photo open: one whose
+    /// photo has gone (another opened, or let go for memory) is dropped,
+    /// and said so.
+    fn drop_questions_for_closed_photos(&mut self) {
+        let open = self.open.as_ref().map(|o| o.state.photo);
+        let mut dropped = None;
+        self.exports.asking.retain(|asking| {
+            let keep = Some(asking.photo) == open;
+            if !keep {
+                dropped.get_or_insert_with(|| asking.held.dest.clone());
+            }
+            keep
+        });
+        if let Some(dest) = dropped {
+            let name = file_name(&dest);
+            self.exports.last = Some(Err(format!(
+                "{name} wasn't exported: the photo was closed before you answered."
+            )));
+        }
     }
 
     /// Asks the worker what is at `dest`, for the export window, making
@@ -1028,20 +1105,21 @@ impl Session {
     fn replace_again(&mut self) {
         self.exports.next_check += 1;
         let token = self.exports.next_check;
-        let Some(asking) = self.exports.asking.front_mut() else {
+        let (Some(asking), Some(open)) = (self.exports.asking.front_mut(), &self.open) else {
             return;
         };
-        if asking.check.is_some() {
+        // Only ever the open photo's (`drop_questions_for_closed_photos`).
+        if asking.check.is_some() || asking.photo != open.state.photo {
             return;
         }
         asking.check = Some(token);
-        let dest = asking.export.dest.clone();
+        let dest = asking.held.dest.clone();
         self.worker.submit(Job::CheckDestination {
             photo: asking.photo,
             folder: dest.parent().map(Path::to_path_buf).unwrap_or_default(),
             dest,
             token,
-            scan: asking.export.scan.clone(),
+            scan: open.scan.level0_only(),
         });
     }
 
@@ -1065,11 +1143,13 @@ impl Session {
             }
             return;
         }
+        // The question's own check, while its photo is the one open.
+        let open = self.open.as_ref().map(|o| o.state.photo);
         let asked = |a: &AskAgain| a.check == Some(token) && a.photo == photo;
-        if !self.exports.asking.front().is_some_and(asked) {
+        if open != Some(photo) || !self.exports.asking.front().is_some_and(asked) {
             return;
         }
-        let Some(asking) = self.exports.asking.pop_front() else {
+        let (Some(asking), Some(open)) = (self.exports.asking.pop_front(), &self.open) else {
             return;
         };
         let expected = match result {
@@ -1077,7 +1157,7 @@ impl Session {
             Ok(DestinationNow::Absent) => Destination::Absent,
             Ok(DestinationNow::Present(stamp)) if room_to_keep => Destination::Confirmed(stamp),
             Ok(DestinationNow::Present(_)) => {
-                let full = EngineError::TooManyKept(asking.export.dest);
+                let full = EngineError::TooManyKept(asking.held.dest);
                 self.exports.last = Some(Err(full.to_string()));
                 return;
             }
@@ -1086,10 +1166,15 @@ impl Session {
                 return;
             }
         };
-        // The same export, of the document as it was.
-        self.exports
-            .waiting
-            .push_back((asking.photo, asking.export, expected));
+        // The same export, of the document as it was, from the photo open,
+        // by the queue's usual rules.
+        let running = self.exports.running.as_ref().map(|r| r.photo);
+        if let QueueAnswer::Refuse(why) = queue_answer(running, self.exports.waiting.len(), photo) {
+            self.exports.last = Some(Err(why.text().into()));
+            return;
+        }
+        let export = ExportJob::new(&open.scan, &self.cache, asking.held);
+        self.exports.waiting.push_back((photo, export, expected));
         if self.exports.running.is_none() {
             self.start_next_export();
         }
@@ -1463,12 +1548,13 @@ impl Session {
             Done::Exported { id, result } => {
                 if let Some(running) = self.exports.running.take_if(|r| r.id == id) {
                     match result {
-                        Ok(()) => self.exports.last = Some(Ok(running.export.dest)),
+                        Ok(()) => self.exports.last = Some(Ok(running.held.dest)),
                         // Kept, to be asked about in the top bar (B6).
                         Err(ExportFailure::ConfirmAgain(_)) => {
                             self.exports.asking.push_back(AskAgain {
                                 photo: running.photo,
-                                export: running.export,
+                                held: running.held,
+                                agreed_to_replace: running.agreed_to_replace,
                                 check: None,
                             });
                         }

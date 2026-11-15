@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use pe_app::export::folder_memory::load_folder_memory;
 use pe_app::export::window::{ExportWindow, ExportWindowResult};
-use pe_app::session::{Action, CloseStep, Effect, ExportRequest};
+use pe_app::session::{Action, CloseStep, Effect, ExportRequest, ask_again_text};
 use pe_app::worker::JobKind;
 use pe_engine::{
     Destination, DestinationNow, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
@@ -284,7 +284,24 @@ fn stamp_now(w: &World, dest: &Path) -> pe_engine::SourceStamp {
 }
 
 fn confirm_again(w: &World) -> Option<PathBuf> {
-    w.session.view().exports.confirm_again.clone()
+    w.session.view().exports.confirm_again.map(|a| a.dest)
+}
+
+fn question(w: &World) -> Option<String> {
+    w.session.view().exports.confirm_again.map(|a| a.text)
+}
+
+/// Opens `scan`, asks for an export to `dest` that waits, puts a file at
+/// `dest` while it waits, and lets it run into the top-bar question.
+fn ask_again_about(w: &mut World, dest: &Path) {
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(request(dest)));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 1
+    });
+    fs::write(dest, b"theirs").unwrap();
+    w.jobs.release(JobKind::Export);
+    w.settle("the question", |w| confirm_again(w).is_some());
 }
 
 #[test]
@@ -403,6 +420,7 @@ fn confirm_again_asks_in_the_top_bar_and_rechecks() {
     w.jobs.release(JobKind::Export);
     w.settle("the question", |w| confirm_again(w).is_some());
     assert_eq!(confirm_again(&w), Some(dest.clone()));
+    assert_eq!(question(&w), Some(ask_again_text(&dest, true)));
     assert!(!running(&w));
     assert_eq!(last(&w), None);
     assert_eq!(fs::read(&dest).unwrap(), b"a different file");
@@ -445,6 +463,7 @@ fn confirm_again_on_a_freed_name_exports_without_asking() {
     fs::write(&dest, b"arrived while waiting").unwrap();
     w.jobs.release(JobKind::Export);
     w.settle("the question", |w| confirm_again(w).is_some());
+    assert_eq!(question(&w), Some(ask_again_text(&dest, false)));
     // Cancel drops it; asked again, it can be answered.
     w.act(Action::CancelReplaceAgain);
     assert_eq!(confirm_again(&w), None);
@@ -488,4 +507,124 @@ fn a_destination_reply_for_another_photo_is_ignored() {
     w.settle("the check to run", |_| out.is_dir());
     w.pump_for(200);
     assert!(!has_checked(&w), "{:?}", w.effects);
+}
+
+#[test]
+fn the_question_says_whether_a_file_was_agreed_to() {
+    let dest = Path::new("/exports/frame.tif");
+    assert_eq!(
+        ask_again_text(dest, true),
+        "frame.tif changed since you chose to replace it. Replace it now?"
+    );
+    assert_eq!(
+        ask_again_text(dest, false),
+        "A file called frame.tif appeared before the export started. Replace it?"
+    );
+}
+
+#[test]
+fn a_question_is_dropped_with_its_level0_when_the_photo_changes() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 320, 200);
+    let out = exports_dir(&w);
+    w.open(&b);
+    let b_alone = w.mem.used();
+    w.open(&a);
+    let dest = out.join("a.tif");
+    ask_again_about(&mut w, &dest);
+    // Another photo: the question goes, and holds nothing of A's.
+    w.open(&b);
+    w.settle("A's level 0 to go", |w| w.mem.used() == b_alone);
+    assert_eq!(confirm_again(&w), None);
+    assert_eq!(
+        last(&w),
+        Some(Err(
+            "a.tif wasn't exported: the photo was closed before you answered.".into()
+        ))
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+}
+
+#[test]
+fn replace_after_the_photo_changed_exports_nothing_and_says_so() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 320, 200);
+    let out = exports_dir(&w);
+    w.open(&a);
+    let dest = out.join("a.tif");
+    ask_again_about(&mut w, &dest);
+    // Replace, and the photo changes while its check is under way.
+    w.jobs.hold(JobKind::CheckDestination);
+    w.act(Action::ReplaceAgain);
+    w.settle("the check to start", |w| {
+        w.jobs.waiting(JobKind::CheckDestination) == 1
+    });
+    w.open(&b);
+    w.jobs.release(JobKind::CheckDestination);
+    w.settle("the check", |w| {
+        w.jobs.count(JobKind::CheckDestination) == 1
+    });
+    w.pump_for(200);
+    assert_eq!(w.jobs.count(JobKind::Export), 1);
+    assert_eq!(
+        last(&w),
+        Some(Err(
+            "a.tif wasn't exported: the photo was closed before you answered.".into()
+        ))
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+    assert!(!out.join("a.tif.replaced").exists());
+}
+
+#[test]
+fn cancelling_exports_drops_the_question_too() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let out = exports_dir(&w);
+    w.open(&a);
+    let dest = out.join("a.tif");
+    ask_again_about(&mut w, &dest);
+    w.act(Action::CancelExports);
+    assert_eq!(confirm_again(&w), None);
+    assert_eq!(
+        last(&w),
+        Some(Err("a.tif wasn't exported: exports were cancelled.".into()))
+    );
+}
+
+#[test]
+fn the_export_window_belongs_to_one_opening_of_the_photo() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    w.open(&a);
+    let mut window = window(&w);
+    assert!(window.is_for(w.session.view().photo.as_ref().unwrap()));
+    // A check under way, then the same file opened again: its answer is
+    // dropped, so the window must go rather than wait for ever.
+    let Some(ExportWindowResult::CheckDestination { folder, dest }) = window.press_export() else {
+        panic!("the window didn't ask the worker");
+    };
+    w.jobs.hold(JobKind::CheckDestination);
+    w.act(Action::CheckDestination { folder, dest });
+    w.settle("the check to start", |w| {
+        w.jobs.waiting(JobKind::CheckDestination) == 1
+    });
+    let before = w.session.view().photo.as_ref().unwrap().state.photo;
+    w.act(Action::Reload);
+    w.settle("the photo to open again", |w| {
+        w.session
+            .view()
+            .photo
+            .as_ref()
+            .is_some_and(|p| p.state.photo != before && !p.frozen)
+    });
+    w.jobs.release(JobKind::CheckDestination);
+    w.settle("the check", |w| {
+        w.jobs.count(JobKind::CheckDestination) == 1
+    });
+    w.pump_for(100);
+    assert!(!has_checked(&w));
+    assert!(!window.is_for(w.session.view().photo.as_ref().unwrap()));
 }

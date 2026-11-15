@@ -306,12 +306,9 @@ impl PhotoEditorApp {
         };
         let image = {
             let view = self.session.view();
-            // The window belongs to the photo it was opened for.
-            let Some(photo) = view
-                .photo
-                .as_ref()
-                .filter(|p| p.state.scan_path == window.scan())
-            else {
+            // The window belongs to the opening of the photo it was opened
+            // for.
+            let Some(photo) = view.photo.as_ref().filter(|p| window.is_for(p)) else {
                 self.export_window = None;
                 return;
             };
@@ -324,7 +321,7 @@ impl PhotoEditorApp {
             (w, h, level.channels)
         };
         let shown = window.show(ctx, image);
-        match self.export_window_reply.take().or(shown) {
+        match window_choice(shown, &mut self.export_window_reply) {
             None => {}
             Some(ExportWindowResult::Close) => self.export_window = None,
             Some(ExportWindowResult::CheckDestination { folder, dest }) => {
@@ -356,16 +353,9 @@ impl PhotoEditorApp {
             }
         }
         // An export whose destination changed while it waited (S2-F1, B6).
-        if let Some(dest) = &status.confirm_again {
-            let name = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("{name} changed since you chose to replace it. Replace it now?"),
-            )
-            .on_hover_text(dest.display().to_string());
+        if let Some(asking) = &status.confirm_again {
+            ui.colored_label(ui.visuals().warn_fg_color, &asking.text)
+                .on_hover_text(asking.dest.display().to_string());
             if ui.small_button("Replace").clicked() {
                 self.act(Action::ReplaceAgain, effects);
             }
@@ -1029,9 +1019,60 @@ impl eframe::App for PhotoEditorApp {
     }
 }
 
+/// What the export window asks for this frame: what the user pressed, or
+/// else the worker's answer that arrived for it.
+fn window_choice(
+    shown: Option<ExportWindowResult>,
+    reply: &mut Option<ExportWindowResult>,
+) -> Option<ExportWindowResult> {
+    match shown {
+        // Closing wins: an answer arriving in the same frame is dropped.
+        Some(ExportWindowResult::Close) => {
+            *reply = None;
+            Some(ExportWindowResult::Close)
+        }
+        // A press first; an answer waiting is used next frame.
+        Some(pressed) => Some(pressed),
+        None => reply.take(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_export_window_wins_over_an_answer_arriving() {
+        use crate::session::ExportRequest;
+        use pe_engine::{Destination, ExportFormat, ExportSize, ExportSpec, OutputProfile};
+        let request = ExportRequest {
+            spec: ExportSpec {
+                format: ExportFormat::Jpeg { quality: 90 },
+                size: ExportSize::Original,
+                profile: OutputProfile::Srgb,
+            },
+            details: Default::default(),
+            include_details: false,
+            dest: PathBuf::from("/exports/a.jpg"),
+            expected: Destination::Absent,
+        };
+        // The user closes the window in the frame an answer is waiting.
+        let mut reply = Some(ExportWindowResult::Export(request.clone()));
+        let chosen = window_choice(Some(ExportWindowResult::Close), &mut reply);
+        assert!(
+            matches!(chosen, Some(ExportWindowResult::Close)),
+            "{chosen:?}"
+        );
+        assert!(reply.is_none());
+        // With nothing pressed, the answer goes ahead.
+        let mut reply = Some(ExportWindowResult::Export(request));
+        let chosen = window_choice(None, &mut reply);
+        assert!(
+            matches!(chosen, Some(ExportWindowResult::Export(_))),
+            "{chosen:?}"
+        );
+        assert!(reply.is_none());
+    }
 
     #[test]
     fn only_tiffs_are_opened_when_dropped() {

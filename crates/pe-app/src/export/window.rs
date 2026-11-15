@@ -4,6 +4,7 @@
 use crate::export::dialog::{default_export_folder, initial_meta};
 use crate::export::presets::{ExportPreset, default_filename, load_presets, save_preset};
 use crate::session::{ExportRequest, PhotoView};
+use crate::worker::PhotoId;
 use eframe::egui::{self, Align2, ComboBox, DragValue, RichText};
 use pe_engine::{
     Destination, DestinationNow, EngineError, ExportFormat, ExportSize, ExportSpec, OutputProfile,
@@ -33,6 +34,8 @@ pub struct ExportWindow {
     new_preset_name: String,
     message: Option<String>,
     scan: PathBuf,
+    /// The opening of the photo the window was opened for.
+    photo: PhotoId,
     version_name: String,
     version_count: usize,
 }
@@ -100,6 +103,7 @@ impl ExportWindow {
             version_count: names.len(),
             version_name,
             scan,
+            photo: photo.state.photo,
             presets,
         };
         window.rename();
@@ -121,6 +125,14 @@ impl ExportWindow {
     /// The scan the window was opened for.
     pub fn scan(&self) -> &Path {
         &self.scan
+    }
+
+    /// Whether the window belongs to `photo`, as it is open now: the same
+    /// opening, not only the same file. The same file opened again (a
+    /// reload) is another photo, and the answer to a check asked for the
+    /// old one never comes.
+    pub fn is_for(&self, photo: &PhotoView<'_>) -> bool {
+        photo.state.photo == self.photo
     }
 
     fn dest(&self) -> PathBuf {

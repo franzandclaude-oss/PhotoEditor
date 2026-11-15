@@ -1046,7 +1046,6 @@ fn rebuild(
     Ok(Rebuilt { scan, renderer })
 }
 
-/// A colour profile from a file, as a choice the document can hold.
 /// Makes `folder`, then says what is at `dest`: the file work the export
 /// window used to do itself (R-C6).
 fn check_destination(folder: &Path, dest: &Path, scan: &Scan) -> Result<DestinationNow, String> {
@@ -1054,6 +1053,7 @@ fn check_destination(folder: &Path, dest: &Path, scan: &Scan) -> Result<Destinat
     Ok(destination_now(dest, scan))
 }
 
+/// A colour profile from a file, as a choice the document can hold.
 fn read_profile(path: &Path) -> Result<InputProfileChoice, String> {
     /// The most a stored profile may be (the sidecar's own limit).
     const MAX_BYTES: u64 = 16 << 20;

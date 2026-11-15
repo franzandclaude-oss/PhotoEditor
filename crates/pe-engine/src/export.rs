@@ -646,10 +646,15 @@ impl TempFile {
             Err(NotPlaced {
                 left: left @ (Left::Emptied | Left::Incomplete),
                 ..
-            }) => Err(EngineError::LeftIncomplete {
-                dest: dest.to_path_buf(),
-                emptied: left == Left::Emptied,
-            }),
+            }) => {
+                // A copy runs only where a move can't, and then setting
+                // aside refused first (`CantReplaceHere`).
+                debug_assert!(aside.is_none(), "a copy ran after setting aside");
+                Err(EngineError::LeftIncomplete {
+                    dest: dest.to_path_buf(),
+                    emptied: left == Left::Emptied,
+                })
+            }
             Err(NotPlaced { err, .. }) => {
                 // What was set aside goes back if its name is free again.
                 let kept_at = aside.filter(|aside| move_no_replace(aside, dest).is_err());

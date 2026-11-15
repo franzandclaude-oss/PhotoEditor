@@ -557,12 +557,26 @@ fn concurrent_exports_to_one_destination() {
     // place; the other then finds a file it did not agree to replace and
     // leaves it (R6-B1). Before, the second replaced the first. If the
     // second starts only after the first is in place, it is refused before
-    // it begins (S2-F1): nothing there was agreed to.
+    // it begins (S2-F1): nothing there was agreed to. Both were asked for
+    // with the name free, so both agree to nothing.
+    let expected = agreed(&f.scan, &dest);
+    assert_eq!(expected, Destination::Absent);
+    let run = |doc: &EditDoc| {
+        let cancel = AtomicBool::new(false);
+        export(
+            &f.renderer,
+            &f.scan,
+            doc,
+            &tiff,
+            None,
+            &dest,
+            expected,
+            &f.mem,
+            &progress(&cancel),
+        )
+    };
     let results: Vec<_> = std::thread::scope(|s| {
-        let runs: Vec<_> = docs
-            .iter()
-            .map(|doc| s.spawn(|| f.export(doc, &tiff, &dest)))
-            .collect();
+        let runs: Vec<_> = docs.iter().map(|doc| s.spawn(|| run(doc))).collect();
         runs.into_iter().map(|run| run.join().unwrap()).collect()
     });
     let done = results.iter().filter(|r| r.is_ok()).count();
