@@ -2,6 +2,22 @@
 
 Read this first on either machine. Started 15 November 2026 with Task 1, on branch `stage-2-tone-colour` (from `1121207`, the accepted plan). The plan is `docs/superpowers/plans/2026-11-14-stage-2-tone-and-colour.md`. The stage 1 handover (`2026-11-12-handover.md`) is kept until Ste says otherwise; its decisions 31 to 36 on export still stand, and decision 36 above all: **export deletes nothing by name except its own `create_new` temporary file.**
 
+## PC test watcher
+
+Latest unattended run on the Windows PC: commit `62b1fde`, 15 November 2026, 14:31 (+0000).
+
+- `cargo fmt --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- `cargo test --workspace`: **failed** (one test, intermittent). Full count with `--no-fail-fast`: **663 passed, 1 failed, 4 ignored** (668 tests).
+- `cargo deny check licenses`: passed (`licenses ok`).
+
+Expected at this head (Task 9 counts): 664 passed, 0 failed, 5 ignored, or 665 passed, 4 ignored once Windows' identity hashes are in. `golden.rs` now ignores `identity_tone_leaves_every_stage_1_output_alone` only on systems other than macOS and Windows, so the hashes look recorded and 665/0/4 (669 tests) is the comparison. **Differs**: one test failed, and the PC ran 668 tests, one fewer than 669; not investigated.
+
+The failure is in `pe-app --lib` (`worker.rs` timing tests) and moved between runs:
+- 1st run (`cargo test --workspace`): `worker::tests::release_and_undo_with_a_failed_tile_start_the_latest_document` panicked at `crates\pe-app\src\worker.rs:1964:9`: `assertion failed: v.resolved().last().unwrap().failed`.
+- 2nd run (`--no-fail-fast`): `worker::tests::a_slow_drag_on_the_real_worker_drops_nothing` panicked at `crates\pe-app\src\worker.rs:2011:9` (the `during >= 2` "generations presented during the drag" assertion).
+- 3rd run (`cargo test -p pe-app --lib`): 181 passed, 0 failed.
+
 ## On the PC, in this order
 
 1. **Get up to date.** `git pull` on `stage-2-tone-colour` (once Ste has said it may be pushed). `samples/` and `spikes/` as before.

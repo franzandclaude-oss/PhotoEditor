@@ -2,6 +2,20 @@
 
 The plain-English companion to `2026-11-14-stage-2-handover.md`. Started 15 November 2026.
 
+## PC test watcher
+
+The latest automatic check on the Windows PC: the version of 15 November called `62b1fde`, checked at 14:31 on 15 November 2026.
+
+- Code layout check: passed.
+- Code quality check: passed.
+- Tests: **one test failed**. 663 passed, 1 failed, 4 skipped on purpose.
+- Licence check: passed.
+
+Billy's notes predicted 665 passing and 4 skipped on this PC, so the result **differs** in two ways:
+
+1. **One test failed, and it was a different test on different runs.** Both are timing tests in the part of the app that redraws the picture while you drag a slider. On a third try they all passed. That looks like a test that's sensitive to how busy the PC is, not a broken photo. Billy should look at it.
+2. **The PC ran one test fewer than expected** (668 instead of 669). Nobody has checked why yet.
+
 ## What has been done: the first job of stage 2
 
 When you accepted stage 1, the independent reviewer asked for three things about exporting to be put right first. Billy has done all three, on the Mac.
