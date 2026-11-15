@@ -23,12 +23,12 @@ This was the fourth thing the independent reviewer asked for. Billy has done it 
 1. **Your screen's colour profile.** Every screen has a colour profile that tells the app how it shows colour. If the app can't use yours (the file is damaged or missing, or it's a black-and-white profile), it shows colours as standard sRGB instead. It already did that, but silently. Now the top bar says so: "Your screen's colour profile can't be used. Showing colours as standard sRGB." The message goes as soon as a usable profile is set, even if that profile is itself standard sRGB. A screen with no profile at all shows nothing, as before.
 2. **A part of the picture that won't draw.** The app draws the photo in squares. If one square fails, before it would quietly try again on every screen refresh, for ever. Now it tries once, and the top bar says "Part of the picture couldn't be drawn:" followed by the reason. It tries again only when something changes (you edit, zoom past 100% or back, open the photo again, or the screen's profile changes), and the message goes once it works.
 
-Both reviews of this job have been through it, and Billy has made the changes they asked for: the app now remembers what kind of problem stopped a square (for example, too little memory, which might work if tried again later), the top bar's messages are worked out in one place that is tested, and the Windows part finds a profile even when its file is in a folder with a very long name. All 552 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+Both reviews of this job have been through it, and Billy has made the changes they asked for: the app now remembers what kind of problem stopped a square (for example, too little memory, which might work if tried again later), the top bar's messages are worked out in one place that is tested, and the Windows part finds a profile even when its file is in a folder with a very long name. All 553 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 548 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 549 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.

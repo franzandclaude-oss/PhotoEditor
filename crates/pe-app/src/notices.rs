@@ -39,7 +39,7 @@ pub fn tile_failure_text(message: &str) -> String {
 /// What the top bar says about drawing the picture (R6-M1): the screen's
 /// profile can't be used, or a tile of the photo on screen couldn't be
 /// drawn in the viewer's current `generation`. One line per different
-/// reason.
+/// reason, in the order `failures` gives them.
 pub fn drawing_badges(
     fell_back: Option<FallbackReason>,
     failures: &[TileFailure],

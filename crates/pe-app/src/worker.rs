@@ -385,9 +385,12 @@ impl Failed {
         self.reasons.clear();
     }
 
+    /// Grouped by reason, in the order the reasons were first seen, so
+    /// the top bar's lines keep their places from frame to frame.
     fn list(&self, generation: u64) -> Vec<TileFailure> {
-        self.ids
-            .iter()
+        let mut ids: Vec<(&TileId, &usize)> = self.ids.iter().collect();
+        ids.sort_by_key(|(id, at)| (**at, id.level, id.ty, id.tx));
+        ids.into_iter()
             .map(|(id, at)| {
                 let (kind, message) = &self.reasons[*at];
                 TileFailure {
@@ -875,7 +878,8 @@ impl Worker {
     }
 
     /// The tiles of the current tile generation that couldn't be drawn.
-    /// One entry per failed tile, in no particular order.
+    /// One entry per failed tile, grouped by reason in the order the
+    /// reasons were first seen.
     pub fn tile_failures(&self) -> Vec<TileFailure> {
         let tiles = lock(&self.shared.tiles);
         tiles.failed.list(tiles.generation)
@@ -1836,6 +1840,40 @@ mod tests {
         h.worker.want_tiles(&request(&photo, 2), &ids[..1]);
         h.wait_for_tiles_to_settle(1);
         assert!(h.worker.tile_failures().is_empty());
+    }
+
+    #[test]
+    fn two_reasons_keep_their_order() {
+        let id = |tx| TileId {
+            level: 0,
+            tx,
+            ty: 0,
+        };
+        let mut failed = Failed::default();
+        failed.insert(id(0), &EngineError::OutOfRange);
+        let reasons = |failed: &Failed| {
+            let mut seen: Vec<Arc<str>> = Vec::new();
+            for failure in failed.list(1) {
+                if !seen.contains(&failure.message) {
+                    seen.push(failure.message);
+                }
+            }
+            seen
+        };
+        let first: Arc<str> = EngineError::OutOfRange.to_string().into();
+        let second: Arc<str> = EngineError::TooLarge { needed_mb: 1 }.to_string().into();
+        // More tiles fail, frame after frame: the reason seen first stays
+        // first, so the top bar's lines never swap places.
+        for tx in 1..60 {
+            failed.insert(id(tx), &EngineError::TooLarge { needed_mb: 1 });
+            for _ in 0..3 {
+                assert_eq!(
+                    reasons(&failed),
+                    [first.clone(), second.clone()],
+                    "after {tx}"
+                );
+            }
+        }
     }
 
     #[test]
