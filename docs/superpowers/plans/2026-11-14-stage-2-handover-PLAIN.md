@@ -46,12 +46,14 @@ After the reviews, Billy prepared these sums to run quickly over a whole picture
 
 The independent review found that the first plan's shortcut for Levels and Curves (a ready-made table of answers) could be badly wrong in one corner: a strong Levels gamma, just above the black point. Billy worked the answers out exactly for every pixel instead, and checked them against a slow, separately written version of the same sums. The worst difference found anywhere is far smaller than the smallest step a 16-bit file can store. The reviewers' own awkward examples now come out right (with an earlier version of the plan, one of them came out about 33 steps too dark in 8-bit terms). Billy also deliberately broke the step in two ways to check the tests would notice; they did.
 
-Nothing on screen changes yet: the next job connects it to the pictures. All 633 automatic tests pass on the Mac.
+Both reviews passed it. After them, Billy made it a little quicker (3 to 13 per cent on most settings, and about a third for Levels alone on a black-and-white film scan) without changing a single answer: he checked that every result is identical, to the last digit, to the version the reviewers passed. He also added a test that feeds it nonsense values (infinities, "not a number") to show it never crashes on them.
+
+Nothing on screen changes yet: the next job connects it to the pictures. All 635 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 629 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 631 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.

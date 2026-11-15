@@ -25,28 +25,36 @@
 //! counting curve's spline, solved once in f64 when it is built; per pixel
 //! it does at most three powers and two cubics per channel.
 //!
-//! [`reference_tone`] and [`reference_levels_curves`] are the slow order
-//! written separately, straight from the definitions, for the tests.
+//! **The hot path.** `apply` picks, once per call, a loop made for the
+//! stage's channel counts (1 or 3 in, 1 or 3 out), so each pixel is a
+//! fixed-size array and a grey stage works on one value. Levels are made
+//! ready in f64 when the stage is built (`LevelsPlan`), doing the same
+//! operations in the same order as `levels_f64`, so the results are the
+//! same bit for bit.
+//!
+//! `reference_tone` and `reference_levels_curves` (in `reference.rs`) are
+//! the slow order written separately, straight from the definitions, for
+//! the tests.
 
 use std::sync::Arc;
 
-use super::colour::{SaturationPlan, ToningPlan, bw_mix, bw_weights, saturate, tone_grey};
-use super::encode::{Encoding, decode_f64, encode_f64};
-use super::{Curve, LevelsChannel, Spline, Tone, balance_gains, levels_f64};
+use super::colour::{SaturationPlan, ToningPlan, bw_weights};
+use super::encode::{Encoding, encode_f64};
+use super::{Curve, LevelsChannel, Spline, Tone, balance_gains};
 
 /// Which groups of a tone count for a scan: the one place the rules live.
 /// `is_identity`, `output_channels`, the stage and the reference all use it.
 #[derive(Clone, Copy, Debug)]
-struct Counts {
+pub(super) struct Counts {
     gray: bool,
-    balance: bool,
+    pub(super) balance: bool,
     /// Levels: master, then red, green, blue.
-    levels: [bool; 4],
+    pub(super) levels: [bool; 4],
     /// Curves: master, then red, green, blue.
-    curves: [bool; 4],
-    saturation: bool,
-    bw: bool,
-    toning: bool,
+    pub(super) curves: [bool; 4],
+    pub(super) saturation: bool,
+    pub(super) bw: bool,
+    pub(super) toning: bool,
 }
 
 impl Counts {
@@ -54,7 +62,7 @@ impl Counts {
     /// scans balance, saturation, the black-and-white mix and the R, G, B
     /// channels of Levels and Curves never count (A5). On colour scans
     /// toning counts only with black-and-white (B9, call C2).
-    fn of(tone: &Tone, gray: bool) -> Counts {
+    pub(super) fn of(tone: &Tone, gray: bool) -> Counts {
         let colour = !gray;
         let neutral = LevelsChannel::default();
         let l = &tone.levels;
@@ -79,7 +87,7 @@ impl Counts {
     }
 
     /// Whether Levels or Curves count in any channel: the exact path.
-    fn levels_or_curves(&self) -> bool {
+    pub(super) fn levels_or_curves(&self) -> bool {
         self.levels.contains(&true) || self.curves.contains(&true)
     }
 
@@ -87,7 +95,7 @@ impl Counts {
         self.balance || self.levels_or_curves() || self.saturation || self.bw || self.toning
     }
 
-    fn in_channels(&self) -> u8 {
+    pub(super) fn in_channels(&self) -> u8 {
         if self.gray { 1 } else { 3 }
     }
 
@@ -103,7 +111,7 @@ impl Counts {
 }
 
 /// `scan_channels` 1 is a grey scan; anything else is taken as colour.
-fn is_gray(scan_channels: u8) -> bool {
+pub(super) fn is_gray(scan_channels: u8) -> bool {
     scan_channels == 1
 }
 
@@ -137,13 +145,14 @@ impl Tone {
 pub struct ToneStage {
     in_channels: u8,
     out_channels: u8,
-    /// Balance gains (colour scans).
-    gains: Option<[f32; 3]>,
+    /// Balance gains (colour scans); 1, 1, 1 when balance doesn't count
+    /// (multiplying by 1 changes nothing, in f32 or f64).
+    gains: [f32; 3],
     /// Whether Levels or Curves count: steps 2 and 3 are then exact, in f64.
     exact: bool,
     /// Each channel's own Levels (colour scans), red, green, blue.
-    own_levels: [Option<LevelsChannel>; 3],
-    master_levels: Option<LevelsChannel>,
+    own_levels: [Option<LevelsPlan>; 3],
+    master_levels: Option<LevelsPlan>,
     /// Each channel's own curve (colour scans), solved.
     own_curves: [Option<Spline>; 3],
     master_curve: Option<Spline>,
@@ -162,21 +171,68 @@ pub struct ToneTrace {
     pub out: [f32; 3],
 }
 
+// One stage is shared between threads (`Arc`): it must stay `Send + Sync`.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<ToneStage>();
+};
+
+/// A Levels channel made ready once, in f64: `levels_f64`'s operations in
+/// the same order, with what depends only on the settings worked out when
+/// the stage is built. The results are the same bit for bit.
+#[derive(Clone, Copy, Debug)]
+struct LevelsPlan {
+    in_black: f64,
+    span: f64,
+    inv_gamma: Option<f64>,
+    out_black: f64,
+    out_range: f64,
+}
+
+impl LevelsPlan {
+    fn new(ch: &LevelsChannel) -> Self {
+        let (in_black, in_white) = (f64::from(ch.in_black), f64::from(ch.in_white));
+        let (out_black, out_white) = (f64::from(ch.out_black), f64::from(ch.out_white));
+        LevelsPlan {
+            in_black,
+            span: (in_white - in_black).max(1.0 / 255.0),
+            // A gamma of exactly 1 skips the power, as `levels_f64` does.
+            inv_gamma: (ch.gamma != 1.0).then(|| 1.0 / f64::from(ch.gamma)),
+            out_black,
+            out_range: out_white - out_black,
+        }
+    }
+
+    fn apply(&self, v: f64) -> f64 {
+        let u = ((v - self.in_black) / self.span).clamp(0.0, 1.0);
+        let t = match self.inv_gamma {
+            Some(inv) => u.powf(inv),
+            None => u,
+        };
+        self.out_black + t * self.out_range
+    }
+}
+
 /// A curve's spline when it counts.
 fn spline_if(counts: bool, curve: &Curve) -> Option<Spline> {
     counts.then(|| curve.spline())
 }
 
-/// A Levels channel when it counts.
-fn levels_if(counts: bool, ch: &LevelsChannel) -> Option<LevelsChannel> {
-    counts.then(|| ch.clone())
+/// A Levels channel, made ready, when it counts.
+fn levels_if(counts: bool, ch: &LevelsChannel) -> Option<LevelsPlan> {
+    counts.then(|| LevelsPlan::new(ch))
 }
 
 impl ToneStage {
     /// `None` when `tone.is_identity(..)`: callers then skip tone entirely.
-    /// `scan_channels` is 1 for a grey scan; any other count is taken as
-    /// colour (3).
+    /// `scan_channels` must be 1 (a grey scan) or 3 (colour); this is
+    /// checked in debug builds, and in a release build any other count is
+    /// taken as colour.
     pub fn new(tone: &Tone, scan_channels: u8) -> Option<Arc<ToneStage>> {
+        debug_assert!(
+            matches!(scan_channels, 1 | 3),
+            "a scan has 1 or 3 channels, not {scan_channels}"
+        );
         let counts = Counts::of(tone, is_gray(scan_channels));
         if !counts.any() {
             return None;
@@ -185,7 +241,11 @@ impl ToneStage {
         Some(Arc::new(ToneStage {
             in_channels: counts.in_channels(),
             out_channels: counts.out_channels(),
-            gains: counts.balance.then(|| balance_gains(&tone.balance)),
+            gains: if counts.balance {
+                balance_gains(&tone.balance)
+            } else {
+                [1.0; 3]
+            },
             exact: counts.levels_or_curves(),
             own_levels: [
                 levels_if(counts.levels[1], &l.red),
@@ -224,16 +284,36 @@ impl ToneStage {
     }
 
     /// `src`: n pixels of linear working data; `dst`: n pixels of
-    /// `out_channels`, linear. If the two hold different numbers of pixels,
-    /// only as many as the shorter holds are done.
+    /// `out_channels`, linear.
+    ///
+    /// The two must hold the same number of whole pixels: this is checked
+    /// in debug builds. In a release build the stage stops at the shorter,
+    /// and values left over after the last whole pixel of `src`
+    /// (`src.len() % in_channels`) are not done.
+    ///
+    /// Values that aren't finite give values that aren't finite, or the
+    /// clip; nothing panics.
     pub fn apply(&self, src: &[f32], dst: &mut [f32]) {
         let inc = usize::from(self.in_channels);
         let outc = usize::from(self.out_channels);
+        debug_assert_eq!(src.len(), src.len() / inc * inc, "part of a pixel");
         debug_assert_eq!(src.len() / inc, dst.len() / outc, "pixel counts differ");
+        match (self.in_channels, self.out_channels) {
+            (1, 1) => self.run::<1, 1>(src, dst),
+            (1, _) => self.run::<1, 3>(src, dst),
+            (_, 1) => self.run::<3, 1>(src, dst),
+            _ => self.run::<3, 3>(src, dst),
+        }
+    }
+
+    /// `apply` for a stage of `IN` channels in and `OUT` out.
+    fn run<const IN: usize, const OUT: usize>(&self, src: &[f32], dst: &mut [f32]) {
         let tables = Encoding::get();
-        for (px, out) in src.chunks_exact(inc).zip(dst.chunks_exact_mut(outc)) {
+        let (pixels, _) = src.as_chunks::<IN>();
+        let (outs, _) = dst.as_chunks_mut::<OUT>();
+        for (px, out) in pixels.iter().zip(outs) {
             let done = self.pixel(tables, px, None);
-            out.copy_from_slice(&done[..outc]);
+            out.copy_from_slice(&done[..OUT]);
         }
     }
 
@@ -242,7 +322,12 @@ impl ToneStage {
     /// worked out by the same steps as [`ToneStage::apply`]. `out` is the
     /// exact encoding of what `apply` gives. Where Levels doesn't count,
     /// `curves_in` is `levels_in`; where neither Levels nor Curves count,
-    /// both are the encoded pixel after balance. A missing channel is NaN.
+    /// both are the encoded pixel after balance, except where saturation is
+    /// the only perceptual step: there they are the table encoding the
+    /// saturation step itself is given. A missing channel is NaN.
+    ///
+    /// Values that aren't finite give values that aren't finite, or the
+    /// clip; nothing panics.
     pub fn trace(&self, px: &[f32]) -> ToneTrace {
         let mut full = [f32::NAN; 3];
         for (slot, v) in full.iter_mut().zip(px) {
@@ -253,13 +338,18 @@ impl ToneStage {
             curves_in: [f32::NAN; 3],
             out: [f32::NAN; 3],
         };
-        let n = usize::from(self.in_channels);
-        let done = self.pixel(Encoding::get(), &full[..n], Some(&mut trace));
-        let m = usize::from(self.out_channels);
+        let tables = Encoding::get();
+        let grey = self.in_channels == 1;
+        let done = if grey {
+            self.pixel(tables, &[full[0]], Some(&mut trace))
+        } else {
+            self.pixel(tables, &full, Some(&mut trace))
+        };
+        let last = usize::from(self.out_channels) - 1;
         for c in 0..3 {
-            trace.out[c] = encode_f64(f64::from(done[c.min(m - 1)])) as f32;
+            trace.out[c] = encode_f64(f64::from(done[c.min(last)])) as f32;
         }
-        if n == 1 {
+        if grey {
             trace.levels_in = [trace.levels_in[0]; 3];
             trace.curves_in = [trace.curves_in[0]; 3];
         }
@@ -269,6 +359,11 @@ impl ToneStage {
     /// The stage's per-channel part (step 3) on a perceptual value, in f64:
     /// channel 0, 1, 2 is red, green, blue (own then master); on a grey
     /// stage, or for any other channel, master only. For tests.
+    ///
+    /// **Grey numbering differs from the reference's.** On a grey stage
+    /// channel 0 is master only, but `reference_levels_curves(tone, 0, v)`
+    /// is red then master: compare a grey stage with the reference's
+    /// channel 3.
     #[doc(hidden)]
     pub fn levels_curves(&self, channel: usize, v: f64) -> f64 {
         self.curves_part(channel, self.levels_part(channel, v))
@@ -286,10 +381,10 @@ impl ToneStage {
     fn levels_part(&self, channel: usize, v: f64) -> f64 {
         let mut v = v.clamp(0.0, 1.0);
         if let Some(own) = self.own_levels.get(channel).and_then(Option::as_ref) {
-            v = levels_f64(own, v);
+            v = own.apply(v);
         }
         if let Some(master) = &self.master_levels {
-            v = levels_f64(master, v);
+            v = master.apply(v);
         }
         v
     }
@@ -308,12 +403,18 @@ impl ToneStage {
         v
     }
 
-    /// The whole order for one pixel of `in_channels` values. Gives the
-    /// linear result in its first `out_channels` places, and fills in
-    /// `trace`'s Levels and Curves inputs when asked.
-    fn pixel(&self, tables: &Encoding, px: &[f32], trace: Option<&mut ToneTrace>) -> [f32; 3] {
-        let n = px.len();
-        let gain = |c: usize| self.gains.map_or(1.0, |g| g[c]);
+    /// The whole order for one pixel of `N` values (`in_channels`). Gives
+    /// the linear result in its first `out_channels` places, and fills in
+    /// `trace`'s Levels and Curves inputs when asked. Works on the first
+    /// `N` places only, so a grey stage encodes and decodes one value.
+    #[inline(always)]
+    fn pixel<const N: usize>(
+        &self,
+        tables: &Encoding,
+        px: &[f32; N],
+        trace: Option<&mut ToneTrace>,
+    ) -> [f32; 3] {
+        let gain = |c: usize| self.gains[c];
         // Steps 1 to 5.
         let lin: [f32; 3] = if self.exact {
             // Balance and the encode in f64, so no rounding comes between
@@ -321,13 +422,13 @@ impl ToneStage {
             let mut enc = [0.0_f64; 3];
             let mut mid = [0.0_f64; 3];
             let mut done = [0.0_f32; 3];
-            for c in 0..n {
+            for c in 0..N {
                 enc[c] = encode_f64(f64::from(px[c]) * f64::from(gain(c)));
                 mid[c] = self.levels_part(c, enc[c]);
                 done[c] = self.curves_part(c, mid[c]) as f32;
             }
             if let Some(t) = trace {
-                for c in 0..n {
+                for c in 0..N {
                     let levels = self.master_levels.is_some() || self.own_levels[c].is_some();
                     t.levels_in[c] = enc[c] as f32;
                     t.curves_in[c] = if levels { mid[c] } else { enc[c] } as f32;
@@ -335,11 +436,17 @@ impl ToneStage {
             }
             match &self.saturation {
                 Some(plan) => plan.apply(done),
-                None => done.map(|v| tables.decode(v)),
+                None => {
+                    let mut lin = [0.0_f32; 3];
+                    for c in 0..N {
+                        lin[c] = tables.decode(done[c]);
+                    }
+                    lin
+                }
             }
         } else {
             let mut balanced = [0.0_f32; 3];
-            for c in 0..n {
+            for c in 0..N {
                 balanced[c] = px[c] * gain(c);
             }
             if let Some(plan) = &self.saturation {
@@ -371,158 +478,50 @@ impl ToneStage {
     }
 }
 
-/// Levels on one perceptual value, from the definition (Task 5), written
-/// apart from the stage's `levels_f64`: clamp the input to 0..=1, subtract
-/// the input black, divide by the span (at least 1/255), clamp, raise to
-/// 1/gamma, and map onto the output points.
-fn reference_levels(ch: &LevelsChannel, v: f64) -> f64 {
-    let black = f64::from(ch.in_black);
-    let span = (f64::from(ch.in_white) - black).max(1.0 / 255.0);
-    let u = ((v.clamp(0.0, 1.0) - black) / span).clamp(0.0, 1.0);
-    let t = u.powf(f64::from(ch.gamma).recip());
-    let (low, high) = (f64::from(ch.out_black), f64::from(ch.out_white));
-    low + t * (high - low)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tone::levels_f64;
 
-/// A curve at one value, from the definition (Task 5), written apart from
-/// the stage's `Spline`: the natural cubic spline through the points (the
-/// second derivatives `m` solved on every call, zero at both ends), in the
-/// textbook form, the result clamped to 0..=1, flat beyond the end points.
-/// Points that aren't finite, or don't rise in x, are left out; no points
-/// is the identity and one point is flat.
-fn reference_curve(curve: &Curve, x: f64) -> f64 {
-    let mut px: Vec<f64> = Vec::new();
-    let mut py: Vec<f64> = Vec::new();
-    for p in &curve.points {
-        let (a, b) = (f64::from(p[0]), f64::from(p[1]));
-        if a.is_finite() && b.is_finite() && px.last().is_none_or(|&last| a > last) {
-            px.push(a);
-            py.push(b);
-        }
-    }
-    if px.is_empty() {
-        return x.clamp(0.0, 1.0);
-    }
-    let n = px.len();
-    if x.is_nan() {
-        return x;
-    }
-    if n == 1 || x <= px[0] {
-        return py[0].clamp(0.0, 1.0);
-    }
-    if x >= px[n - 1] {
-        return py[n - 1].clamp(0.0, 1.0);
-    }
-    // h[i-1] m[i-1] + 2 (h[i-1] + h[i]) m[i] + h[i] m[i+1] = 6 (slope[i] - slope[i-1]),
-    // m[0] = m[n-1] = 0; forward elimination, then back substitution.
-    let h: Vec<f64> = px.windows(2).map(|w| w[1] - w[0]).collect();
-    let mut m = vec![0.0_f64; n];
-    if n > 2 {
-        let mut diag = vec![0.0_f64; n];
-        let mut rhs = vec![0.0_f64; n];
-        for i in 1..n - 1 {
-            diag[i] = 2.0 * (h[i - 1] + h[i]);
-            rhs[i] = 6.0 * ((py[i + 1] - py[i]) / h[i] - (py[i] - py[i - 1]) / h[i - 1]);
-        }
-        for i in 2..n - 1 {
-            let f = h[i - 1] / diag[i - 1];
-            diag[i] -= f * h[i - 1];
-            rhs[i] -= f * rhs[i - 1];
-        }
-        for i in (1..n - 1).rev() {
-            m[i] = (rhs[i] - h[i] * m[i + 1]) / diag[i];
-        }
-    }
-    let mut i = 0;
-    while px[i + 1] <= x {
-        i += 1;
-    }
-    let (a, b) = (px[i + 1] - x, x - px[i]);
-    let hi = h[i];
-    let y = m[i] * a * a * a / (6.0 * hi)
-        + m[i + 1] * b * b * b / (6.0 * hi)
-        + (py[i] / hi - m[i] * hi / 6.0) * a
-        + (py[i + 1] / hi - m[i + 1] * hi / 6.0) * b;
-    y.clamp(0.0, 1.0)
-}
-
-/// Step 3 from the definitions: own Levels, master Levels, own curve,
-/// master curve, each only if it counts; `own` is `None` for master only.
-fn reference_channel(tone: &Tone, counts: &Counts, own: Option<usize>, v: f64) -> f64 {
-    let levels = [&tone.levels.red, &tone.levels.green, &tone.levels.blue];
-    let curves = [&tone.curves.red, &tone.curves.green, &tone.curves.blue];
-    let mut v = v.clamp(0.0, 1.0);
-    if let Some(c) = own.filter(|&c| c < 3 && counts.levels[c + 1]) {
-        v = reference_levels(levels[c], v);
-    }
-    if counts.levels[0] {
-        v = reference_levels(&tone.levels.master, v);
-    }
-    if let Some(c) = own.filter(|&c| c < 3 && counts.curves[c + 1]) {
-        v = reference_curve(curves[c], v);
-    }
-    if counts.curves[0] {
-        v = reference_curve(&tone.curves.master, v);
-    }
-    v
-}
-
-/// The slow order of design 4.2 [C], pixel by pixel, in f64, with the exact
-/// encode and decode functions and no tables. For tests.
-///
-/// Written apart from the stage: Levels and Curves come from their
-/// definitions here (its own clamp, power and spline solve); balance comes
-/// from `balance_gains` (the gains, rounded to f32, are the setting's
-/// definition), and saturation, the black-and-white mix and toning from the
-/// reference free functions (`saturate`, `bw_mix`, `tone_grey`), which take
-/// and give f32. `px` holds the scan's channels; the result holds
-/// `tone.output_channels(scan_channels)` linear values.
-#[doc(hidden)]
-pub fn reference_tone(tone: &Tone, scan_channels: u8, px: &[f32]) -> Vec<f64> {
-    let gray = is_gray(scan_channels);
-    let counts = Counts::of(tone, gray);
-    let n = usize::from(counts.in_channels());
-    let gains = if counts.balance {
-        balance_gains(&tone.balance)
-    } else {
-        [1.0; 3]
-    };
-    let mut lin: Vec<f64> = (0..n)
-        .map(|c| f64::from(px[c]) * f64::from(gains[c]))
-        .collect();
-    if counts.levels_or_curves() || counts.saturation {
-        let mut enc: Vec<f64> = lin.iter().map(|&x| encode_f64(x)).collect();
-        if counts.levels_or_curves() {
-            for (c, e) in enc.iter_mut().enumerate() {
-                *e = reference_channel(tone, &counts, (!gray).then_some(c), *e);
+    #[test]
+    fn levels_plan_is_levels_f64_bit_for_bit() {
+        let points = [
+            0.0,
+            1e-9,
+            0.02,
+            17.0 / 255.0,
+            17.3 / 255.0,
+            0.5,
+            200.7 / 255.0,
+            1.0,
+        ];
+        let gammas = [0.1, 0.37, 1.0, 1.4, 2.2, 9.99];
+        let mut values: Vec<f64> = (0..=2_000)
+            .map(|i| -0.1 + 1.2 * f64::from(i) / 2_000.0)
+            .collect();
+        values.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 1e-300]);
+        for &in_black in &points {
+            for &in_white in &points {
+                for &gamma in &gammas {
+                    for (out_black, out_white) in [(0.0, 1.0), (0.05, 0.95), (1.0, 0.0)] {
+                        let ch = LevelsChannel {
+                            in_black,
+                            in_white,
+                            gamma,
+                            out_black,
+                            out_white,
+                        };
+                        let plan = LevelsPlan::new(&ch);
+                        for &v in &values {
+                            let (a, b) = (plan.apply(v), levels_f64(&ch, v));
+                            assert!(
+                                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                                "{ch:?} at {v}: {a} against {b}"
+                            );
+                        }
+                    }
+                }
             }
         }
-        lin = if counts.saturation {
-            let e = [enc[0] as f32, enc[1] as f32, enc[2] as f32];
-            saturate(e, &tone.saturation).map(f64::from).to_vec()
-        } else {
-            enc.iter().map(|&e| decode_f64(e)).collect()
-        };
     }
-    if counts.bw {
-        let rgb = [lin[0] as f32, lin[1] as f32, lin[2] as f32];
-        lin = vec![f64::from(bw_mix(rgb, &tone.bw))];
-    }
-    if counts.toning {
-        lin = tone_grey(lin[0] as f32, &tone.toning)
-            .map(f64::from)
-            .to_vec();
-    }
-    lin
-}
-
-/// The per-channel part alone (Levels then Curves, call C6) on a perceptual
-/// value, in f64, from the definitions. For tests. `channel` 0, 1, 2 is red,
-/// green, blue: that channel's own Levels and curve, then master's; any
-/// other `channel` gives master's only (a grey scan's path). The groups
-/// that count are those of a colour scan.
-#[doc(hidden)]
-pub fn reference_levels_curves(tone: &Tone, channel: usize, v: f64) -> f64 {
-    let counts = Counts::of(tone, false);
-    reference_channel(tone, &counts, (channel < 3).then_some(channel), v)
 }

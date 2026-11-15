@@ -935,10 +935,10 @@ fn identity_has_no_stage() {
 #[test]
 fn levels_and_curves_are_exact_at_their_steepest() {
     let mut worst = 0.0_f64;
-    let mut check = |tone: &Tone, channels: &[usize], v: f64| {
-        let s3 = stage(tone, 3);
+    // Each tone's stage is built once and checked at many values.
+    let mut check = |s: &ToneStage, tone: &Tone, channels: &[usize], v: f64| {
         for &c in channels {
-            let got = s3.levels_curves(c, v);
+            let got = s.levels_curves(c, v);
             let want = reference_levels_curves(tone, c, v);
             let err = (got - want).abs();
             worst = worst.max(err);
@@ -965,10 +965,11 @@ fn levels_and_curves_are_exact_at_their_steepest() {
             on_master.levels.master = black_gamma(black, gamma);
             let mut on_red = Tone::default();
             on_red.levels.red = black_gamma(black, gamma);
+            let (master_stage, red_stage) = (stage(&on_master, 3), stage(&on_red, 3));
             for d in log_spaced(1e-9, 1.0 / 4096.0, 1_000) {
                 let v = f64::from(black) + d;
-                check(&on_master, &[0, 1, 2], v);
-                check(&on_red, &[0], v);
+                check(&master_stage, &on_master, &[0, 1, 2], v);
+                check(&red_stage, &on_red, &[0], v);
             }
         }
     }
@@ -979,6 +980,7 @@ fn levels_and_curves_are_exact_at_their_steepest() {
         t.levels.master = lv(black, grid(250), 9.99, 0.03, 0.97);
         t.levels.green = lv(black, 1.0, 0.1, 0.0, 1.0);
         let b = f64::from(black);
+        let s = stage(&t, 3);
         let inputs = (-200..=200).map(|k| b + f64::from(k) * 1e-5).chain([
             -0.5,
             -1e-9,
@@ -988,7 +990,7 @@ fn levels_and_curves_are_exact_at_their_steepest() {
             1.5,
         ]);
         for v in inputs {
-            check(&t, &[0, 1, 2], v);
+            check(&s, &t, &[0, 1, 2], v);
         }
     }
 
@@ -1001,12 +1003,13 @@ fn levels_and_curves_are_exact_at_their_steepest() {
             let mut t = Tone::default();
             t.levels.red = lv(red_black, red_white, red_gamma, 0.0, 1.0);
             t.levels.master = black_gamma(master_black, master_gamma);
+            let s = stage(&t, 3);
             for d in log_spaced(1e-9, 1.0 / 4096.0, 1_000) {
                 // The input whose red output is master's black point plus d.
                 let target = f64::from(master_black) + d;
                 let u = target.powf(f64::from(red_gamma));
                 let v = f64::from(red_black) + u * f64::from(red_white - red_black);
-                check(&t, &[0, 1, 2], v);
+                check(&s, &t, &[0, 1, 2], v);
             }
         }
     }
@@ -1017,9 +1020,10 @@ fn levels_and_curves_are_exact_at_their_steepest() {
     steep.curves.red = curve(&[[0.0, 0.0], [grid(100), 0.0], [grid(101), 1.0], [1.0, 1.0]]);
     steep.curves.master = curve(&[[0.0, 0.0], [grid(140), 1.0], [grid(141), 0.0], [1.0, 1.0]]);
     steep.levels.master = black_gamma(grid(17), 9.99);
+    let s = stage(&steep, 3);
     for i in 0..100_000 {
         let v = -0.01 + 1.02 * f64::from(i) / 99_999.0;
-        check(&steep, &[0, 1, 2], v);
+        check(&s, &steep, &[0, 1, 2], v);
     }
     eprintln!("Levels and Curves, stage against reference, worst {worst:e}");
 }
@@ -1496,5 +1500,77 @@ fn balance_alone_does_not_clip() {
             out.iter().any(|&v| v > 1.0) && out.iter().any(|&v| v < 0.0),
             "{out:?}"
         );
+    }
+}
+
+/// Task 6's odd values: not a number, the infinities, the largest f32s,
+/// huge values, minus zero and values below the smallest normal f32.
+const ODD: [f32; 10] = [
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::MAX,
+    -f32::MAX,
+    1e30,
+    -1e30,
+    -0.0,
+    1e-45,
+    f32::MIN_POSITIVE / 2.0,
+];
+
+#[test]
+fn apply_and_trace_take_any_value() {
+    let tiny = |v: f32| v == 0.0 || v.abs() < f32::MIN_POSITIVE;
+    let mut colour: Vec<[f32; 3]> = vec![[0.2, 0.4, 0.6]];
+    for &odd in &ODD {
+        colour.extend([[odd, 0.3, 0.5], [0.2, odd, 0.7], [0.6, 0.1, odd], [odd; 3]]);
+        for &other in &ODD {
+            colour.push([odd, other, 0.4]);
+        }
+    }
+    for (name, tone) in ten_tones() {
+        for channels in [3_u8, 1] {
+            let Some(s) = ToneStage::new(&tone, channels) else {
+                continue;
+            };
+            let (inc, outc) = (usize::from(channels), usize::from(s.out_channels()));
+            let pixels: Vec<Vec<f32>> = colour.iter().map(|p| p[..inc].to_vec()).collect();
+            let src: Vec<f32> = pixels.concat();
+            let mut dst = vec![0.0_f32; pixels.len() * outc];
+            s.apply(&src, &mut dst);
+            for (px, out) in pixels.iter().zip(dst.chunks_exact(outc)) {
+                // One pixel at a time gives the same: odd values never spill
+                // into their neighbours.
+                let alone = apply_one(&s, px);
+                let same = alone
+                    .iter()
+                    .zip(out)
+                    .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+                assert!(
+                    same,
+                    "{name}, {channels}: {px:?} gives {alone:?} and {out:?}"
+                );
+                // Ordinary, zero and below-normal values stay finite.
+                if px
+                    .iter()
+                    .all(|&v| tiny(v) || (v.is_normal() && v.abs() < 2.0))
+                {
+                    assert!(
+                        out.iter().all(|v| v.is_finite()),
+                        "{name}: {px:?} gives {out:?}"
+                    );
+                }
+                let traced = s.trace(px);
+                if px.iter().all(|&v| v.is_finite() && v.abs() < 2.0) {
+                    let all = [traced.levels_in, traced.curves_in, traced.out];
+                    assert!(
+                        all.iter().flatten().all(|v| v.is_finite()),
+                        "{name}: {traced:?}"
+                    );
+                }
+            }
+            // A pixel too short for the stage: its missing channels are NaN.
+            let _ = s.trace(&[]);
+        }
     }
 }
