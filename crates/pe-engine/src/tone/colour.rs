@@ -89,8 +89,11 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
 
 /// Luminance `Y` of a linear working-space colour (A6): the Y row of the
 /// working space's matrix, read from the shipped linear ProPhoto profile.
-/// The weights sum to exactly 1.
-pub fn luminance(linear: [f32; 3]) -> f32 {
+/// The weights sum to exactly 1. (The crate's own `tone::luminance` is the
+/// same in f64.)
+///
+/// A value that isn't finite gives a result that isn't finite.
+pub fn luminance_f32(linear: [f32; 3]) -> f32 {
     luminance_f64(linear.map(f64::from)) as f32
 }
 
@@ -122,8 +125,9 @@ fn hue(linear: [f64; 3]) -> Option<f64> {
 /// HSV hue. Values outside 0..=1 are allowed (the encoding is extended).
 ///
 /// `None` for a neutral: when the encoded sRGB channels are within 1e-4 of
-/// each other (times the largest channel's size, when that is above 1), or
-/// any value isn't a number.
+/// each other (times the largest channel's size, when that is above 1).
+/// Also `None` when any value, or any value after the matrix and the
+/// encoding, isn't finite.
 pub fn srgb_hue(linear: [f32; 3]) -> Option<f32> {
     hue(linear.map(f64::from)).map(|h| {
         let h = h as f32;
@@ -140,14 +144,39 @@ fn skin_factor(hue: Option<f64>) -> f64 {
     1.0 - (1.0 - SKIN_SHARE) * inside
 }
 
+/// The spread (largest minus smallest) of a pixel's perceptual channels:
+/// vibrance's measure of how saturated it already is.
+fn spread(enc: [f64; 3]) -> f64 {
+    enc[0].max(enc[1]).max(enc[2]) - enc[0].min(enc[1]).min(enc[2])
+}
+
+/// A vibrance factor below 0 becomes 0; one that isn't a number stays so
+/// (`f64::max` would have turned it into 0, and so into grey).
+fn at_least_zero(f: f64) -> f64 {
+    if f < 0.0 { 0.0 } else { f }
+}
+
 /// The factor vibrance `v` applies to a pixel's distance from grey (A14):
 /// `1 + v/100 · clamp(1 − sat, 0, 1) · skin`, where `sat` is the spread
-/// (largest minus smallest) of the perceptual channels `enc`, and `skin`
-/// comes from the sRGB hue of the linear `lin`. Never below 0.
+/// of the perceptual channels `enc`, and `skin` comes from the sRGB hue of
+/// the linear `lin`. Never below 0.
 fn vibrance_factor(enc: [f64; 3], lin: [f64; 3], v: f64) -> f64 {
-    let sat = enc[0].max(enc[1]).max(enc[2]) - enc[0].min(enc[1]).min(enc[2]);
-    let weight = (1.0 - sat).clamp(0.0, 1.0) * skin_factor(hue(lin));
-    (1.0 + v / 100.0 * weight).max(0.0)
+    let weight = (1.0 - spread(enc)).clamp(0.0, 1.0) * skin_factor(hue(lin));
+    at_least_zero(1.0 + v / 100.0 * weight)
+}
+
+/// Moves the perceptual `enc` (whose decode is `lin`) `amount` times its
+/// distance from `L`, decodes, and adds the neutral shift. An amount of
+/// exactly 1 gives `lin` itself.
+fn saturate_by(enc: [f64; 3], lin: [f64; 3], amount: f64) -> [f32; 3] {
+    if amount == 1.0 {
+        return lin.map(|c| c as f32);
+    }
+    let y = luminance_f64(lin);
+    let l = encode_f64(y);
+    let moved = enc.map(|c| decode_f64(l + (c - l) * amount));
+    let shift = y - luminance_f64(moved);
+    moved.map(|c| (c + shift) as f32)
 }
 
 /// Saturation and vibrance (A6, A14, S2-M1, call C5). **Perceptual in,
@@ -167,28 +196,91 @@ fn vibrance_factor(enc: [f64; 3], lin: [f64; 3], v: f64) -> f64 {
 /// go below 0; the working space is unbounded.
 ///
 /// Worked in f64 with the exact encoding. Saturation and vibrance both 0
-/// give exactly the plain decode.
+/// give exactly the plain decode. This is the reference;
+/// [`SaturationPlan`] gives the same result, bit for bit, faster.
+///
+/// A value or setting that isn't finite gives a result that isn't finite,
+/// or is unspecified; it never panics. Keeping them finite is
+/// `Tone::make_valid`'s job and the scan data's.
 pub fn saturate(enc: [f32; 3], s: &Saturation) -> [f32; 3] {
     let e = enc.map(f64::from);
     let lin = e.map(decode_f64);
     let amount =
         (1.0 + f64::from(s.saturation) / 100.0) * vibrance_factor(e, lin, f64::from(s.vibrance));
-    if amount == 1.0 {
-        return lin.map(|c| c as f32);
+    saturate_by(e, lin, amount)
+}
+
+/// Saturation and vibrance prepared once for many pixels: [`saturate`]
+/// with the settings' work done up front, giving the same result bit for
+/// bit. It skips the hue and skin work entirely when vibrance is 0, and
+/// for a pixel whose perceptual spread is 1 or more (vibrance's weight is
+/// then 0).
+///
+/// It keeps the exact f64 encoding, as [`saturate`] does. Whether the tone
+/// stage swaps in the `Encoding` tables is for Task 7 to settle against
+/// its accuracy rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaturationPlan {
+    /// `1 + saturation/100`.
+    gain: f64,
+    /// `vibrance/100`.
+    vibrance: f64,
+}
+
+impl SaturationPlan {
+    /// `None` when saturation and vibrance are both 0: the result is then
+    /// the plain decode.
+    pub fn new(s: &Saturation) -> Option<Self> {
+        if s.saturation == 0.0 && s.vibrance == 0.0 {
+            return None;
+        }
+        Some(SaturationPlan {
+            gain: 1.0 + f64::from(s.saturation) / 100.0,
+            vibrance: f64::from(s.vibrance) / 100.0,
+        })
     }
-    let y = luminance_f64(lin);
-    let l = encode_f64(y);
-    let moved = e.map(|c| decode_f64(l + (c - l) * amount));
-    let shift = y - luminance_f64(moved);
-    moved.map(|c| (c + shift) as f32)
+
+    /// [`saturate`] with the plan's settings. Perceptual in, linear out.
+    pub fn apply(&self, enc: [f32; 3]) -> [f32; 3] {
+        let e = enc.map(f64::from);
+        let lin = e.map(decode_f64);
+        let amount = if self.vibrance == 0.0 {
+            self.gain
+        } else {
+            let room = (1.0 - spread(e)).clamp(0.0, 1.0);
+            let factor = if room == 0.0 {
+                1.0
+            } else {
+                at_least_zero(1.0 + self.vibrance * (room * skin_factor(hue(lin))))
+            };
+            self.gain * factor
+        };
+        saturate_by(e, lin, amount)
+    }
 }
 
 /// The black-and-white mix (call C4, A9): the linear working values go
 /// through [`ROMM_TO_SRGB`] (linear Rec.709), then
 /// `(r·red + g·green + b·blue) / 100`. Linear in, one linear channel out.
+///
+/// This is the reference, in f64; [`bw_weights`] folds it into three
+/// weights. A value or setting that isn't finite gives a result that isn't
+/// finite, or is unspecified.
 pub fn bw_mix(px: [f32; 3], m: &BwMix) -> f32 {
     let [r, g, b] = mul(&ROMM_TO_SRGB, px.map(f64::from));
     ((r * f64::from(m.red) + g * f64::from(m.green) + b * f64::from(m.blue)) / 100.0) as f32
+}
+
+/// The black-and-white mix folded into three weights on linear working
+/// values: `w · px` is [`bw_mix`], one dot product per pixel. The weights
+/// are worked out in f64 and rounded to f32, so an f32 dot product agrees
+/// with [`bw_mix`] to a few f32 steps of the terms' size.
+pub fn bw_weights(m: &BwMix) -> [f32; 3] {
+    let share = [m.red, m.green, m.blue].map(|v| f64::from(v) / 100.0);
+    [0, 1, 2].map(|j| {
+        let w: f64 = (0..3).map(|i| share[i] * ROMM_TO_SRGB[i][j]).sum();
+        w as f32
+    })
 }
 
 /// The sRGB colour of hue `hue` at full saturation and value, as **linear**
@@ -229,10 +321,41 @@ fn tint_direction(hue: f64) -> [f64; 3] {
     }
 }
 
-/// One tint, `k·d`, for a pixel whose tint size at full strength is `size`.
-fn tint(t: &Tint, size: f64) -> [f64; 3] {
-    let k = f64::from(t.strength) / 100.0 * size;
-    tint_direction(f64::from(t.hue)).map(|c| k * c)
+/// A tint's direction times its strength as a share: `strength/100 · d`.
+fn scaled_direction(t: &Tint) -> [f64; 3] {
+    let share = f64::from(t.strength) / 100.0;
+    tint_direction(f64::from(t.hue)).map(|c| share * c)
+}
+
+/// Where split toning's crossfade is centred, in `Lc`: `0.5 + balance/200`.
+fn balance_point(balance: f32) -> f64 {
+    0.5 + f64::from(balance) / 200.0
+}
+
+/// `Lc = clamp(encode(Y), 0, 1)` and the tint's size at full strength,
+/// `0.25 × 4·Lc·(1 − Lc) × max(Y, 0)`.
+fn tint_size(y: f64) -> (f64, f64) {
+    let lc = encode_f64(y).clamp(0.0, 1.0);
+    (lc, TINT_SCALE * 4.0 * lc * (1.0 - lc) * y.max(0.0))
+}
+
+/// The toned pixel: `Y` plus the tint (or the crossfade of the shadows and
+/// highlights tints about `point`), each `size` times its scaled direction.
+fn toned(
+    y: f64,
+    lc: f64,
+    size: f64,
+    highlights: [f64; 3],
+    split: Option<([f64; 3], f64)>,
+) -> [f32; 3] {
+    let offset = match split {
+        Some((shadows, point)) => {
+            let w = smoothstep(point - SPLIT_HALF_WIDTH, point + SPLIT_HALF_WIDTH, lc);
+            [0, 1, 2].map(|i| (1.0 - w) * (size * shadows[i]) + w * (size * highlights[i]))
+        }
+        None => highlights.map(|c| size * c),
+    };
+    offset.map(|o| (y + o) as f32)
 }
 
 /// Toning of a grey (A7, S2-M1, call C8): linear grey `Y` in, linear RGB
@@ -245,549 +368,63 @@ fn tint(t: &Tint, size: f64) -> [f64; 3] {
 /// highlights tint is the one tint. With `split`, the shadows and highlights
 /// tints are crossfaded by `smoothstep(b − 0.1, b + 0.1, Lc)`,
 /// `b = 0.5 + balance/200`.
+///
+/// This is the reference; [`ToningPlan`] gives the same result, bit for
+/// bit, faster. A value or setting that isn't finite gives a result that
+/// isn't finite, or is unspecified; it never panics.
 pub fn tone_grey(y: f32, t: &Toning) -> [f32; 3] {
     let y64 = f64::from(y);
-    let lc = encode_f64(y64).clamp(0.0, 1.0);
-    let size = TINT_SCALE * 4.0 * lc * (1.0 - lc) * y64.max(0.0);
+    let (lc, size) = tint_size(y64);
     if size == 0.0 || size.is_nan() {
         return [y; 3];
     }
-    let offset = if t.split {
-        let b = 0.5 + f64::from(t.balance) / 200.0;
-        let w = smoothstep(b - SPLIT_HALF_WIDTH, b + SPLIT_HALF_WIDTH, lc);
-        let shadows = tint(&t.shadows, size);
-        let highlights = tint(&t.highlights, size);
-        [0, 1, 2].map(|i| (1.0 - w) * shadows[i] + w * highlights[i])
-    } else {
-        tint(&t.highlights, size)
-    };
-    offset.map(|o| (y64 + o) as f32)
+    let highlights = scaled_direction(&t.highlights);
+    let split = t
+        .split
+        .then(|| (scaled_direction(&t.shadows), balance_point(t.balance)));
+    toned(y64, lc, size, highlights, split)
+}
+
+/// Toning prepared once for many pixels: [`tone_grey`] with the tint
+/// directions (already scaled by their strengths) and the balance point
+/// worked out up front, giving the same result bit for bit. It keeps the
+/// exact f64 encoding, as [`tone_grey`] does; whether the tone stage swaps
+/// in the `Encoding` tables is for Task 7 to settle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToningPlan {
+    /// The highlights tint (the one tint without split), scaled.
+    highlights: [f64; 3],
+    /// With split: the shadows tint, scaled, and the balance point.
+    split: Option<([f64; 3], f64)>,
+}
+
+impl ToningPlan {
+    /// `None` when toning tints nothing: the strength of the tint in use
+    /// is 0 (both tints' with split). The result is then `[y; 3]`.
+    pub fn new(t: &Toning) -> Option<Self> {
+        let used = t.highlights.strength != 0.0 || (t.split && t.shadows.strength != 0.0);
+        if !used {
+            return None;
+        }
+        Some(ToningPlan {
+            highlights: scaled_direction(&t.highlights),
+            split: t
+                .split
+                .then(|| (scaled_direction(&t.shadows), balance_point(t.balance))),
+        })
+    }
+
+    /// [`tone_grey`] with the plan's settings. Linear grey in, linear RGB
+    /// out.
+    pub fn apply(&self, y: f32) -> [f32; 3] {
+        let y64 = f64::from(y);
+        let (lc, size) = tint_size(y64);
+        if size == 0.0 || size.is_nan() {
+            return [y; 3];
+        }
+        toned(y64, lc, size, self.highlights, self.split)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::ROMM_Y;
-    use super::*;
-
-    type Matrix = [[f64; 3]; 3];
-
-    /// A profile's RGB-to-XYZ matrix, from its colorant tags (s15Fixed16):
-    /// column j is the XYZ of `rXYZ`, `gXYZ`, `bXYZ`.
-    fn colorants(icc: &[u8]) -> Matrix {
-        let n = u32::from_be_bytes(icc[128..132].try_into().unwrap()) as usize;
-        let mut m = [[f64::NAN; 3]; 3];
-        for i in 0..n {
-            let e = 132 + 12 * i;
-            let off = u32::from_be_bytes(icc[e + 4..e + 8].try_into().unwrap()) as usize;
-            let col = match &icc[e..e + 4] {
-                b"rXYZ" => 0,
-                b"gXYZ" => 1,
-                b"bXYZ" => 2,
-                _ => continue,
-            };
-            for (row, line) in m.iter_mut().enumerate() {
-                let at = off + 8 + 4 * row;
-                let v = i32::from_be_bytes(icc[at..at + 4].try_into().unwrap());
-                line[col] = f64::from(v) / 65536.0;
-            }
-        }
-        m
-    }
-
-    fn romm() -> Matrix {
-        colorants(include_bytes!(
-            "../../../pe-color/profiles/linear_prophoto.icc"
-        ))
-    }
-
-    fn srgb() -> Matrix {
-        colorants(include_bytes!("../../../pe-color/profiles/srgb.icc"))
-    }
-
-    fn product(a: &Matrix, b: &Matrix) -> Matrix {
-        let mut p = [[0.0; 3]; 3];
-        for (i, row) in p.iter_mut().enumerate() {
-            for (j, v) in row.iter_mut().enumerate() {
-                *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
-            }
-        }
-        p
-    }
-
-    /// The inverse by cofactors.
-    fn inverse(m: &Matrix) -> Matrix {
-        let c = |i: usize, j: usize| {
-            let (r0, r1) = ((i + 1) % 3, (i + 2) % 3);
-            let (c0, c1) = ((j + 1) % 3, (j + 2) % 3);
-            m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
-        };
-        let det: f64 = (0..3).map(|j| m[0][j] * c(0, j)).sum();
-        let mut inv = [[0.0; 3]; 3];
-        for (i, row) in inv.iter_mut().enumerate() {
-            for (j, v) in row.iter_mut().enumerate() {
-                *v = c(j, i) / det;
-            }
-        }
-        inv
-    }
-
-    fn close(a: &Matrix, b: &Matrix, tol: f64) -> bool {
-        a.iter()
-            .flatten()
-            .zip(b.iter().flatten())
-            .all(|(x, y)| (x - y).abs() <= tol)
-    }
-
-    /// Encoded (perceptual) f32 values of a linear working colour.
-    fn enc(lin: [f64; 3]) -> [f32; 3] {
-        lin.map(|c| encode_f64(c) as f32)
-    }
-
-    /// `Y` of an encoded pixel, decoded exactly.
-    fn y_of(enc: [f32; 3]) -> f64 {
-        luminance_f64(enc.map(|c| decode_f64(f64::from(c))))
-    }
-
-    fn y_out(px: [f32; 3]) -> f64 {
-        luminance_f64(px.map(f64::from))
-    }
-
-    /// A linear working colour from 8-bit sRGB values.
-    fn from_srgb8(rgb: [u8; 3]) -> [f64; 3] {
-        mul(&SRGB_TO_ROMM, rgb.map(|v| decode_f64(f64::from(v) / 255.0)))
-    }
-
-    fn sat(saturation: f32, vibrance: f32) -> Saturation {
-        Saturation {
-            on: true,
-            saturation,
-            vibrance,
-        }
-    }
-
-    fn distance(a: [f32; 3], b: [f32; 3]) -> f64 {
-        (0..3)
-            .map(|i| (f64::from(a[i]) - f64::from(b[i])).powi(2))
-            .sum::<f64>()
-            .sqrt()
-    }
-
-    /// How far vibrance `v` moves a pixel, as a share of how far
-    /// saturation `v` would: the saturation that moves the pixel exactly as
-    /// far (found by bisection on the outputs), divided by `v`. It also
-    /// checks that this saturation gives the same pixel as the vibrance.
-    fn vibrance_share(px: [f32; 3], v: f32) -> f64 {
-        let base = saturate(px, &sat(0.0, 0.0));
-        let target = saturate(px, &sat(0.0, v));
-        let want = distance(target, base);
-        // Further from 0, further from the base pixel.
-        let (mut near, mut far) = (0.0_f32, v);
-        for _ in 0..60 {
-            let mid = (near + far) / 2.0;
-            if distance(saturate(px, &sat(mid, 0.0)), base) < want {
-                near = mid;
-            } else {
-                far = mid;
-            }
-        }
-        let same = distance(saturate(px, &sat(near, 0.0)), target);
-        assert!(
-            same < 1e-5,
-            "{px:?} v {v}: saturation {near} is {same} away"
-        );
-        f64::from(near) / f64::from(v)
-    }
-
-    /// `px`'s perceptual channels moved about their mean so their spread
-    /// (largest minus smallest) is `spread`.
-    fn with_spread(px: [f32; 3], spread: f64) -> [f32; 3] {
-        let e = px.map(f64::from);
-        let mean = (e[0] + e[1] + e[2]) / 3.0;
-        let now = e[0].max(e[1]).max(e[2]) - e[0].min(e[1]).min(e[2]);
-        e.map(|c| (mean + (c - mean) * spread / now) as f32)
-    }
-
-    fn spread(px: [f32; 3]) -> f64 {
-        let e = px.map(f64::from);
-        e[0].max(e[1]).max(e[2]) - e[0].min(e[1]).min(e[2])
-    }
-
-    fn hue_of_enc(px: [f32; 3]) -> f32 {
-        srgb_hue(px.map(|c| decode_f64(f64::from(c)) as f32)).unwrap()
-    }
-
-    // ---- The matrices
-
-    #[test]
-    fn the_matrices_are_pinned_to_the_shipped_profiles() {
-        let (r, s) = (romm(), srgb());
-        assert!(close(&ROMM_TO_SRGB, &product(&inverse(&s), &r), 1e-12));
-        assert!(close(&SRGB_TO_ROMM, &product(&inverse(&r), &s), 1e-12));
-        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        assert!(close(
-            &product(&ROMM_TO_SRGB, &SRGB_TO_ROMM),
-            &identity,
-            1e-12
-        ));
-        // Working white is sRGB white, to the profiles' 1/65536 storage.
-        for c in mul(&ROMM_TO_SRGB, [1.0; 3]) {
-            assert!((c - 1.0).abs() < 1e-4, "{c}");
-        }
-        // sRGB's Y row through the matrix is the working space's Y row.
-        let y_row = product(&s, &ROMM_TO_SRGB)[1];
-        for i in 0..3 {
-            assert!((y_row[i] - ROMM_Y[i]).abs() < 1e-12, "{y_row:?}");
-        }
-    }
-
-    #[test]
-    fn srgb_hue_reads_srgb_primaries_and_neutrals() {
-        let at = |rgb: [u8; 3]| srgb_hue(from_srgb8(rgb).map(|c| c as f32));
-        let near = |h: Option<f32>, want: f32| (h.unwrap() - want).abs() < 0.05;
-        assert!(near(at([255, 0, 0]), 0.0) || near(at([255, 0, 0]), 360.0));
-        assert!(near(at([0, 255, 0]), 120.0));
-        assert!(near(at([0, 0, 255]), 240.0));
-        assert!(near(at([255, 128, 0]), 30.1));
-        for g in [0.0, 1e-6, 0.18, 1.0, 7.5, -0.02] {
-            assert_eq!(srgb_hue([g; 3]), None, "grey {g}");
-        }
-        assert_eq!(srgb_hue([f32::NAN, 0.0, 0.0]), None);
-        assert!(luminance([0.5; 3]) == 0.5);
-    }
-
-    // ---- Saturation and vibrance
-
-    fn test_pixels() -> Vec<[f32; 3]> {
-        let mut px = Vec::new();
-        for r in [-0.1, 0.0, 0.03, 0.2, 0.5, 0.9, 1.0, 1.6] {
-            for g in [-0.05, 0.0, 0.1, 0.4, 0.8, 1.0, 2.5] {
-                for b in [-0.2, 0.0, 0.05, 0.3, 0.7, 1.0, 1.3] {
-                    px.push(enc([r, g, b]));
-                }
-            }
-        }
-        px
-    }
-
-    #[test]
-    fn zero_saturation_is_identity() {
-        for px in test_pixels() {
-            assert_eq!(
-                saturate(px, &sat(0.0, 0.0)),
-                px.map(super::super::encode::decode)
-            );
-        }
-    }
-
-    #[test]
-    fn minus_100_saturation_is_the_true_grey() {
-        for px in test_pixels() {
-            let y = y_of(px);
-            for vibrance in [-100.0, 0.0, 60.0, 100.0] {
-                let out = saturate(px, &sat(-100.0, vibrance));
-                for c in out {
-                    assert!((f64::from(c) - y).abs() < 1e-5, "{px:?} → {out:?}, Y {y}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn saturation_keeps_luminance() {
-        for px in test_pixels() {
-            let y = y_of(px);
-            for s in [-70.0, -20.0, 15.0, 50.0, 100.0] {
-                for v in [-100.0, 0.0, 40.0, 100.0] {
-                    let out = saturate(px, &sat(s, v));
-                    assert!((y_out(out) - y).abs() < 1e-5, "{px:?} s {s} v {v}: {out:?}");
-                }
-            }
-        }
-    }
-
-    /// A blue (sRGB hue near 225°) and a skin tone (sRGB hue 30°).
-    fn blue() -> [f32; 3] {
-        enc(from_srgb8([90, 120, 200]))
-    }
-    fn skin() -> [f32; 3] {
-        enc(from_srgb8([220, 170, 120]))
-    }
-
-    #[test]
-    fn vibrance_moves_muted_more_than_saturated() {
-        for base in [blue(), skin(), enc(from_srgb8([60, 160, 70]))] {
-            let muted = with_spread(base, 0.1);
-            let vivid = with_spread(base, 0.6);
-            for v in [-50.0, 10.0, 50.0] {
-                let (m, s) = (vibrance_share(muted, v), vibrance_share(vivid, v));
-                assert!(m > s + 0.2, "v {v}: muted {m}, saturated {s}");
-            }
-        }
-    }
-
-    #[test]
-    fn vibrance_spares_skin() {
-        for spread_to in [0.05, 0.2, 0.4] {
-            let skin = with_spread(skin(), spread_to);
-            let blue = with_spread(blue(), spread_to);
-            assert!((spread(skin) - spread(blue)).abs() < 1e-6);
-            let (hs, hb) = (hue_of_enc(skin), hue_of_enc(blue));
-            assert!((25.0..35.0).contains(&hs), "skin hue {hs}");
-            assert!((200.0..260.0).contains(&hb), "blue hue {hb}");
-            for v in [10.0, 40.0, -40.0] {
-                let (s, b) = (vibrance_share(skin, v), vibrance_share(blue, v));
-                assert!(
-                    s <= 0.5 * b + 1e-4,
-                    "spread {spread_to} v {v}: skin {s}, blue {b}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn vibrance_factor_never_negative() {
-        let steps = [-1.0, -0.3, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.4, 3.0];
-        for r in steps {
-            for g in steps {
-                for b in steps {
-                    let e = [r, g, b];
-                    for v in [-100.0, -60.0, -1.0, 0.0, 1.0, 100.0] {
-                        let f = vibrance_factor(e, e.map(decode_f64), v);
-                        assert!(f.is_finite() && f >= 0.0, "{e:?} v {v}: {f}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn saturation_is_finite_and_continuous_everywhere() {
-        let pixels = [
-            [0.0, 0.0, 0.0],
-            [0.68, -0.25, 0.58],
-            [0.07119, -0.0288, 0.0],
-            [ROMM_Y[1] * 0.1, -ROMM_Y[0] * 0.1, 0.0],
-            [-0.05, -0.1, -0.02],
-            [-0.2, 0.3, 0.1],
-            [1.5, 2.0, 3.0],
-            [4.0, 0.5, 1.2],
-        ];
-        for lin in pixels {
-            let px = enc(lin);
-            let y = y_of(px);
-            for which in 0..2 {
-                let mut last: Option<[f32; 3]> = None;
-                for i in -10_000..=10_000 {
-                    let amount = i as f32 / 100.0;
-                    let s = if which == 0 {
-                        sat(amount, 0.0)
-                    } else {
-                        sat(0.0, amount)
-                    };
-                    let out = saturate(px, &s);
-                    assert!(out.iter().all(|c| c.is_finite()), "{lin:?} {s:?}: {out:?}");
-                    assert!(
-                        (y_out(out) - y).abs() < 1e-5,
-                        "{lin:?} {s:?}: {out:?}, Y {y}"
-                    );
-                    if let Some(prev) = last {
-                        for c in 0..3 {
-                            let jump = (out[c] - prev[c]).abs();
-                            assert!(jump <= 0.05, "{lin:?} {s:?}: jump {jump}");
-                        }
-                    }
-                    last = Some(out);
-                }
-            }
-        }
-    }
-
-    // ---- Black-and-white mix
-
-    fn mix(red: f32, green: f32, blue: f32) -> BwMix {
-        BwMix {
-            on: true,
-            red,
-            green,
-            blue,
-        }
-    }
-
-    /// Call C4: Neutral, then the Red, Orange, Yellow and Green filters.
-    fn c4_presets() -> [BwMix; 5] {
-        [
-            mix(21.0, 72.0, 7.0),
-            mix(80.0, 30.0, -10.0),
-            mix(60.0, 50.0, -10.0),
-            mix(40.0, 70.0, -10.0),
-            mix(10.0, 100.0, -10.0),
-        ]
-    }
-
-    #[test]
-    fn neutral_mix_of_a_neutral_grey_keeps_it() {
-        for m in c4_presets() {
-            assert_eq!(m.red + m.green + m.blue, 100.0);
-            for g in [0.001, 0.05, 0.18, 0.5, 1.0, 2.0] {
-                let out = f64::from(bw_mix([g as f32; 3], &m));
-                // Within the profiles' 1/65536 storage (see ROMM_TO_SRGB).
-                assert!((out - g).abs() <= 1e-4 * g, "{m:?} grey {g}: {out}");
-            }
-        }
-    }
-
-    #[test]
-    fn red_filter_darkens_an_srgb_sky_by_at_least_a_stop() {
-        let sky = from_srgb8([90, 140, 215]).map(|c| c as f32);
-        let [neutral, red, ..] = c4_presets();
-        let stops = (f64::from(bw_mix(sky, &neutral)) / f64::from(bw_mix(sky, &red))).log2();
-        assert!(stops >= 1.0, "{stops} stops");
-    }
-
-    // ---- Toning
-
-    fn toning(hue: f32, strength: f32) -> Toning {
-        Toning {
-            on: true,
-            highlights: Tint { hue, strength },
-            shadows: Tint::default(),
-            split: false,
-            balance: 0.0,
-        }
-    }
-
-    fn split(shadows: Tint, highlights: Tint, balance: f32) -> Toning {
-        Toning {
-            on: true,
-            highlights,
-            shadows,
-            split: true,
-            balance,
-        }
-    }
-
-    fn greys() -> impl Iterator<Item = f32> {
-        (0..=300).map(|i| -0.05 + i as f32 * 0.01)
-    }
-
-    #[test]
-    fn toning_keeps_linear_luminance() {
-        let mut settings = Vec::new();
-        for h in (0..24).map(|i| i as f32 * 15.0) {
-            settings.push(toning(h, 100.0));
-            settings.push(toning(h, 37.0));
-            for balance in [-100.0, -30.0, 0.0, 70.0] {
-                let shadows = Tint {
-                    hue: (h + 150.0) % 360.0,
-                    strength: 80.0,
-                };
-                settings.push(split(
-                    shadows,
-                    Tint {
-                        hue: h,
-                        strength: 100.0,
-                    },
-                    balance,
-                ));
-            }
-        }
-        for t in &settings {
-            for y in greys() {
-                let out = tone_grey(y, t);
-                let diff = (y_out(out) - f64::from(y)).abs();
-                assert!(diff < 1e-5, "{t:?} Y {y}: {out:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn toning_at_black_below_black_and_above_white_is_untinted() {
-        let t = split(
-            Tint {
-                hue: 210.0,
-                strength: 100.0,
-            },
-            Tint {
-                hue: 35.0,
-                strength: 100.0,
-            },
-            0.0,
-        );
-        for y in [0.0, -0.01, -1.0, 1.0, 1.2, 40.0] {
-            for t in [&t, &toning(320.0, 100.0)] {
-                let out = tone_grey(y, t);
-                assert!(out.iter().all(|c| c.is_finite()), "{y}: {out:?}");
-                assert_eq!(out, [y; 3], "Y {y}");
-            }
-        }
-        // Just inside the range, there is a tint.
-        let out = tone_grey(0.18, &t);
-        assert!(out[0] != out[2], "{out:?}");
-    }
-
-    #[test]
-    fn toning_strength_zero_is_grey() {
-        let t = split(
-            Tint {
-                hue: 120.0,
-                strength: 0.0,
-            },
-            Tint {
-                hue: 35.0,
-                strength: 0.0,
-            },
-            20.0,
-        );
-        for y in greys() {
-            assert_eq!(tone_grey(y, &t), [y; 3]);
-            assert_eq!(tone_grey(y, &toning(35.0, 0.0)), [y; 3]);
-        }
-    }
-
-    #[test]
-    fn split_toning_crosses_smoothly() {
-        let shadows = Tint {
-            hue: 210.0,
-            strength: 100.0,
-        };
-        let highlights = Tint {
-            hue: 35.0,
-            strength: 100.0,
-        };
-        for balance in [-60.0, 0.0, 60.0] {
-            let t = split(shadows.clone(), highlights.clone(), balance);
-            let mut last: Option<[f32; 3]> = None;
-            for i in 0..=2000 {
-                let l = f64::from(i) / 2000.0;
-                let y = decode_f64(l) as f32;
-                // The tint alone: the toned pixel minus its grey.
-                let tinted = tone_grey(y, &t).map(|c| c - y);
-                if let Some(prev) = last {
-                    for c in 0..3 {
-                        let jump = (tinted[c] - prev[c]).abs();
-                        assert!(jump < 2e-3, "balance {balance} L {l}: jump {jump}");
-                    }
-                }
-                last = Some(tinted);
-            }
-            // The two tints both show: shadows blue, highlights warm.
-            let low = tone_grey(decode_f64(0.25) as f32, &t);
-            let high = tone_grey(decode_f64(0.75) as f32, &t);
-            if balance == 0.0 {
-                assert!(low[2] > low[0] && high[0] > high[2], "{low:?} {high:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn preset_hues_read_as_srgb() {
-        // Call C8: Sepia, Selenium, Cyanotype blue.
-        for (hue, strength) in [(35.0, 30.0), (320.0, 15.0), (210.0, 60.0)] {
-            for y in [0.02, 0.05, 0.18, 0.4, 0.7] {
-                let read = srgb_hue(tone_grey(y, &toning(hue, strength))).unwrap();
-                let off = (read - hue + 540.0).rem_euclid(360.0) - 180.0;
-                assert!(off.abs() <= 2.0, "hue {hue} at Y {y} reads {read}");
-            }
-        }
-    }
-}
+mod tests;

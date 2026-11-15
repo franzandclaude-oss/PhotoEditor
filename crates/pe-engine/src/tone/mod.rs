@@ -17,7 +17,7 @@ pub mod encode;
 mod levels;
 
 pub use balance::balance_gains;
-pub use colour::{bw_mix, saturate, srgb_hue, tone_grey};
+pub use colour::{SaturationPlan, ToningPlan, bw_mix, bw_weights, saturate, srgb_hue, tone_grey};
 pub use curve::{Curve, MAX_CURVE_POINTS, Spline};
 pub use levels::{levels, levels_f64};
 
