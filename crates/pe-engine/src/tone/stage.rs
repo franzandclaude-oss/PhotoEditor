@@ -286,17 +286,20 @@ impl ToneStage {
     /// `src`: n pixels of linear working data; `dst`: n pixels of
     /// `out_channels`, linear.
     ///
-    /// The two must hold the same number of whole pixels: this is checked
-    /// in debug builds. In a release build the stage stops at the shorter,
-    /// and values left over after the last whole pixel of `src`
-    /// (`src.len() % in_channels`) are not done.
+    /// The two must hold the same number of whole pixels, with no part of a
+    /// pixel at the end of either: this is checked in debug builds. In a
+    /// release build the stage stops at the shorter; values left over after
+    /// the last whole pixel of `src` (`src.len() % in_channels`) are not
+    /// done, and those after the last whole pixel of `dst`
+    /// (`dst.len() % out_channels`) are left as they were.
     ///
     /// Values that aren't finite give values that aren't finite, or the
     /// clip; nothing panics.
     pub fn apply(&self, src: &[f32], dst: &mut [f32]) {
         let inc = usize::from(self.in_channels);
         let outc = usize::from(self.out_channels);
-        debug_assert_eq!(src.len(), src.len() / inc * inc, "part of a pixel");
+        debug_assert_eq!(src.len() % inc, 0, "part of a pixel in src");
+        debug_assert_eq!(dst.len() % outc, 0, "part of a pixel in dst");
         debug_assert_eq!(src.len() / inc, dst.len() / outc, "pixel counts differ");
         match (self.in_channels, self.out_channels) {
             (1, 1) => self.run::<1, 1>(src, dst),
