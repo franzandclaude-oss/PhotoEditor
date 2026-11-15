@@ -14,9 +14,12 @@ pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
 pub fn levels_f64(ch: &LevelsChannel, v: f64) -> f64 {
     let (in_black, in_white) = (f64::from(ch.in_black), f64::from(ch.in_white));
     let span = (in_white - in_black).max(1.0 / 255.0);
-    let t = ((v - in_black) / span)
-        .clamp(0.0, 1.0)
-        .powf(1.0 / f64::from(ch.gamma));
+    let u = ((v - in_black) / span).clamp(0.0, 1.0);
+    let t = if ch.gamma == 1.0 {
+        u
+    } else {
+        u.powf(1.0 / f64::from(ch.gamma))
+    };
     let (out_black, out_white) = (f64::from(ch.out_black), f64::from(ch.out_white));
     out_black + t * (out_white - out_black)
 }

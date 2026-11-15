@@ -65,7 +65,7 @@ const CURVE_MIN_GAP: f32 = 1.0;
 /// The Y row of the working space's RGB-to-XYZ matrix (linear ProPhoto/ROMM,
 /// D50): the luminance weights of red, green and blue. Read from the
 /// colorants (`rXYZ`, `gXYZ`, `bXYZ`) of `pe-color`'s `linear_prophoto.icc`,
-/// the profile the colour conversions use (the `the weights test` below re-reads them).
+/// the profile the colour conversions use (the test below re-reads them).
 /// They sum to 1, so a neutral grey has the luminance of any of its channels.
 pub(crate) const ROMM_Y: [f64; 3] = [
     0.288_055_419_921_875,
