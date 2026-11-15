@@ -31,7 +31,7 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 | 5 Colour balance, Levels and curves maths | **Built** (Mac, 15 November, `7b0a558`, review fixes `6a5d07a`, `8457b77`): 593 passed, 0 failed, 5 ignored; licences ok; golden files unchanged. Not yet run on the PC |
 | 6 Saturation and vibrance, black-and-white, toning (maths) | **Built** (Mac, 15 November, `3fb404f`), plan-match review passed (decisions 26 to 31 accepted) and code-quality review passed with fixes; the fixes in the next commit: 622 passed, 0 failed, 5 ignored; licences ok; golden files unchanged. Not yet run on the PC |
 | 7 The tone stage | **Built** (Mac, 15 November, `b9671e6`), plan-match review passed (decisions 35 to 41 accepted) and code-quality review passed; the reviews' follow-ups in the next commit: 635 passed, 0 failed, 5 ignored; licences ok; golden files unchanged. Not yet run on the PC |
-| 8 Tone in the screen, export and preview | **Built** (Mac, 15 November): identity hashes first (`10a7b97`, Mac only; Windows' to record on the PC, step 7), then the wiring. 647 passed, 0 failed, 5 ignored; licences ok; stage 1 golden files unchanged; two new golden files written once. Not yet reviewed; not yet run on the PC |
+| 8 Tone in the screen, export and preview | **Built** (Mac, 15 November, `4dda525`): identity hashes first (`10a7b97`, Mac only; Windows' to record on the PC, step 7), then the wiring. 647 passed, 0 failed, 5 ignored; licences ok; stage 1 golden files unchanged; two new golden files written once. Not yet reviewed; not yet run on the PC |
 | 9 onwards | Not started |
 
 **What Task 1 did.**
