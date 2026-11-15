@@ -3,10 +3,11 @@
 //! headlessly, with no GPU (plan, Task 9).
 //!
 //! ```text
-//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--seconds N]
+//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N]
 //! ```
 //!
-//! A 1920 × 1080 window at fit, sRGB screen. The photo is opened as the
+//! A 1920 × 1080 viewer at fit (or `--viewport`, in physical pixels), sRGB
+//! screen. The photo is opened as the
 //! app opens it, given a tone, and drawn sharp. Then:
 //!
 //! 1. **The drag.** The master Levels gamma changes 60 times a second for
@@ -52,13 +53,13 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const VIEWPORT: [f32; 2] = [1920.0, 1080.0];
 /// The window's limit (viewer.rs).
 const UPLOADS_PER_FRAME: usize = 8;
 const FRAME: Duration = Duration::from_micros(16_667);
 
 fn main() -> ExitCode {
-    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--seconds N]";
+    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N]";
+    let mut viewport = [1920.0f32, 1080.0];
     let mut levels_only = false;
     let mut with_histogram = true;
     let mut seconds = 5u64;
@@ -68,6 +69,19 @@ fn main() -> ExitCode {
         match arg.as_str() {
             "--levels-only" => levels_only = true,
             "--no-histogram" => with_histogram = false,
+            "--viewport" => {
+                let size = args.next().and_then(|v| {
+                    let (w, h) = v.split_once(['x', 'X'])?;
+                    Some([w.parse::<u32>().ok()?, h.parse::<u32>().ok()?])
+                });
+                match size {
+                    Some([w, h]) if w > 0 && h > 0 => viewport = [w as f32, h as f32],
+                    _ => {
+                        eprintln!("{usage}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--seconds" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(n) if n > 0 => seconds = n,
                 _ => {
@@ -86,7 +100,7 @@ fn main() -> ExitCode {
         eprintln!("{usage}");
         return ExitCode::FAILURE;
     };
-    match run(&file, levels_only, with_histogram, seconds) {
+    match run(&file, viewport, levels_only, with_histogram, seconds) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{}: {message}", file.display());
@@ -146,6 +160,7 @@ fn open(worker: &Worker, path: &Path) -> Result<LoadedPhoto, String> {
 
 /// The view at fit, and the level and tiles it shows.
 struct Fit {
+    viewport: [f32; 2],
     t: ViewTransform,
     level: u8,
     levels: u8,
@@ -153,14 +168,15 @@ struct Fit {
 }
 
 impl Fit {
-    fn of(photo: &LoadedPhoto) -> Self {
+    fn of(photo: &LoadedPhoto, viewport: [f32; 2]) -> Self {
         let doc = photo.state.doc();
         let (w, h) = photo.renderer.output_size(doc, 0);
-        let t = ViewTransform::fit([w, h], VIEWPORT);
+        let t = ViewTransform::fit([w, h], viewport);
         let levels = photo.scan.level_count();
         let level = level_for(t.zoom, levels);
-        let ids = visible_tiles(&photo.renderer, doc, &t, VIEWPORT, level);
+        let ids = visible_tiles(&photo.renderer, doc, &t, viewport, level);
         Fit {
+            viewport,
             t,
             level,
             levels,
@@ -182,7 +198,7 @@ impl Viewing<'_> {
     fn frame(&mut self, doc: &Arc<EditDoc>, now: Instant) -> FrameOutcome {
         let renderer = &self.renderer;
         let fit = self.fit;
-        let visible = |level: u8| visible_tiles(renderer, doc, &fit.t, VIEWPORT, level);
+        let visible = |level: u8| visible_tiles(renderer, doc, &fit.t, fit.viewport, level);
         self.view.frame(
             &FrameInput {
                 now,
@@ -323,7 +339,13 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn run(path: &Path, levels_only: bool, with_histogram: bool, seconds: u64) -> Result<(), String> {
+fn run(
+    path: &Path,
+    viewport: [f32; 2],
+    levels_only: bool,
+    with_histogram: bool,
+    seconds: u64,
+) -> Result<(), String> {
     let ram = total_ram();
     let home = tempfile::tempdir().map_err(|e| e.to_string())?;
     let home = home.path();
@@ -343,7 +365,7 @@ fn run(path: &Path, levels_only: bool, with_histogram: bool, seconds: u64) -> Re
     let begun = Instant::now();
     let mut photo = open(&worker, path)?;
     let opened = begun.elapsed();
-    let fit = Fit::of(&photo);
+    let fit = Fit::of(&photo, viewport);
     let channels = photo.renderer.channels();
     let (w, h) = photo.renderer.output_size(photo.state.doc(), 0);
     let (lw, lh) = photo.renderer.output_size(photo.state.doc(), fit.level);
@@ -363,7 +385,9 @@ fn run(path: &Path, levels_only: bool, with_histogram: bool, seconds: u64) -> Re
         opened.as_secs_f64()
     );
     println!(
-        "fit view      1920×1080 at {:.1}%: level {} of {} ({lw}×{lh}), {} tiles, {:.2} Mpx",
+        "fit view      {}×{} at {:.1}%: level {} of {} ({lw}×{lh}), {} tiles, {:.2} Mpx",
+        viewport[0],
+        viewport[1],
         fit.t.zoom * 100.0,
         fit.level,
         fit.levels,

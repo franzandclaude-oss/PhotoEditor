@@ -28,6 +28,21 @@ A slider will send about 60 changes a second. Billy's test drive makes exactly t
 - **Toned exports:** `BAD.tif` 5.9 s toned, 2.4 s untoned (peak 320 MB / 282 MB; 271 MB / 138 MB written). The made-up 120 HDRi (`make_hdri_raw`, 5400×6800): 5.9 s toned, 2.4 s untoned (peak 524 MB / 501 MB).
 - **Against the target (30 a second):** missed on all three. Why, in the handover ("What Task 9 did"): the stage's own cost, the screen conversion that was already stage 1's risk, one tile being the smallest piece of work (about 100 ms with the full tone), and at least two frames per redraw.
 
+### macOS, after the review fixes (15 November, at `c75987d` with `--viewport`)
+
+The bench was run again at 1920 × 1080 and at the Mac's own viewer size. The window opens at 1280 × 860 points; the viewer is about 1280 × 676 of them (less the thumbnail strip's 154 and the top bar's ~30); the Retina screen has 2 pixels a point, so **2560 × 1350** physical pixels. At that size each sample fits at the same pyramid level as at 1920 × 1080, so the same tiles are drawn.
+
+| Scan | Viewer | Full tone: edits a second (coarser) | Levels only: edits a second (coarser) |
+|---|---|---|---|
+| `Lots.tif` | 1920×1080 (64%, level 0) | 6.4 (31 of 32) | 11.6 (56 of 58) |
+| | 2560×1350 (80%, level 0) | 6.4 (31 of 32) | 11.6 (55 of 58) |
+| `BAD.tif` | 1920×1080 (14%, level 2) | 6.6 (32 of 33) | 9.6 (none) |
+| | 2560×1350 (18%, level 2) | 6.6 (32 of 33) | 9.6 (none) |
+| the strip | 1920×1080 (7%, level 3) | 20.0 (none) | 20.2 (none) |
+| | 2560×1350 (10%, level 3) | 19.8 (none) | 21.0 (none) |
+
+Full redraws, the stage's share and ns/px are as in the first table within 2%; stage builds median 0.3 to 2.0 µs, longest 3.6 to 54 µs.
+
 ### Windows (15 November, at `62b1fde`; AMD Ryzen 5 5500U, 12 threads, 11 drawing tiles; 8 GB)
 
 | Scan, fit view | Tone | Edits drawn a second | Median edit to drawn | Full redraw, toned / no tone | Stage's share | Stage alone, one core |
