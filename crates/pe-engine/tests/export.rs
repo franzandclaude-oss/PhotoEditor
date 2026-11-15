@@ -204,12 +204,13 @@ fn grey_scan_and_colour_profile_rules() {
 // ------------------------------------------------------------- exporting
 
 mod common;
-use common::{MIB, load, progress, write_file};
+use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_color::precision::{NEAR_BLACK_MAX_ERROR_U16, NEAR_BLACK_THRESHOLD_U16};
 use pe_engine::{
-    Destination, DestinationNow, EditDoc, ExportHooks, Geometry, Linearizer, Renderer, Scan,
-    ScanMemory, SourceStamp, TileCache, can_keep_old, destination_now, export, export_hooked,
+    Destination, DestinationNow, EditDoc, ExportHooks, GUTTER, Geometry, Linearizer, Renderer,
+    Scan, ScanMemory, SourceStamp, TileCache, TileId, Tone, can_keep_old, check_export,
+    destination_now, export, export_hooked, render_preview, resolve_output_profile,
 };
 use pe_io::{SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, pattern, write_tiff};
@@ -452,10 +453,7 @@ fn untagged_grey_exports_gray_gamma22() {
     .unwrap();
     let (tiff, _) = read_tiff(&dest);
     assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
-    assert_eq!(
-        tiff.meta().icc.as_deref(),
-        Some(IccProfile::gray_gamma22().bytes())
-    );
+    assert!(tiff.meta().icc.as_deref() == Some(IccProfile::gray_gamma22().bytes()));
 }
 
 #[test]
@@ -469,10 +467,7 @@ fn raw_colour_source_exports_adobe_rgb() {
     )
     .unwrap();
     let (tiff, _) = read_tiff(&dest);
-    assert_eq!(
-        tiff.meta().icc.as_deref(),
-        Some(IccProfile::adobe_rgb().bytes())
-    );
+    assert!(tiff.meta().icc.as_deref() == Some(IccProfile::adobe_rgb().bytes()));
 }
 
 #[test]
@@ -1427,4 +1422,241 @@ fn kept_copies_are_never_overwritten_and_running_out_says_so() {
         })
         .count();
     assert_eq!(parts, 0);
+}
+
+// ------------------------------------------------- tone (stage 2, Task 8)
+
+const TIFF8: ExportFormat = ExportFormat::Tiff {
+    sixteen_bit: false,
+    lzw: true,
+};
+
+fn toned(tone: Tone) -> EditDoc {
+    EditDoc {
+        tone,
+        ..EditDoc::default()
+    }
+}
+
+/// Some pixel whose channels are more than `by` apart.
+fn has_colour<T: Copy + Into<u32>>(rgb: &[T], by: u32) -> bool {
+    rgb.as_chunks::<3>().0.iter().any(|px| {
+        let [r, g, b] = px.map(Into::into);
+        r.max(g).max(b) - r.min(g).min(b) > by
+    })
+}
+
+/// The sentence for a toned photo in a greyscale profile (call C15).
+const TONED_NEEDS_COLOUR: &str =
+    "A toned photo needs a colour profile. Choose sRGB, Adobe RGB or another colour one.";
+/// Stage 1's, kept for a colour photo with black-and-white off.
+const COLOUR_IN_GREY: &str =
+    "That export size can't be used: a colour scan can't be written in a greyscale profile yet.";
+
+#[test]
+fn screen_and_export_agree_with_tone_set() {
+    let srgb = IccProfile::srgb();
+    let f = Fixture::new(300, 200, Depth::U8, Chan::Rgb, Some(&srgb));
+    let doc = toned(colour_tone());
+    let s = spec(TIFF8, ExportSize::Original, OutputProfile::Srgb);
+    let dest = f.out("toned.tif");
+    f.export(&doc, &s, &dest).unwrap();
+    let (_, Samples::U8(have)) = read_tiff(&dest) else {
+        panic!("not 8-bit")
+    };
+    let plain = f.out("plain.tif");
+    f.export(&EditDoc::default(), &s, &plain).unwrap();
+    let (_, untoned) = read_tiff(&plain);
+    assert!(
+        untoned != Samples::U8(have.clone()),
+        "the export ignores the tone"
+    );
+
+    // The screen's tile at level 0 holds the whole picture.
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let tile = f.renderer.display_tile(&doc, id, &srgb).unwrap();
+    assert_eq!((tile.width, tile.height), (300, 200));
+    let stride = (tile.width + 2 * GUTTER) as usize;
+    for y in 0..200usize {
+        for x in 0..300usize {
+            let at = ((y + GUTTER as usize) * stride + x + GUTTER as usize) * 4;
+            let screen = &tile.rgba[at..at + 3];
+            let file = &have[(y * 300 + x) * 3..][..3];
+            assert_eq!(screen, file, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn toned_grey_scan_becomes_rgb_everywhere() {
+    let f = Fixture::new(120, 80, Depth::U8, Chan::Gray, None);
+    let doc = toned(toned_tone());
+    assert_eq!(doc.tone.output_channels(1), 3);
+
+    // The screen.
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let tile = f
+        .renderer
+        .display_tile(&doc, id, &IccProfile::srgb())
+        .unwrap();
+    let rgb: Vec<u8> = tile
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|px| [px[0], px[1], px[2]])
+        .collect();
+    assert!(has_colour(&rgb, 4), "the screen shows grey");
+
+    // A TIFF under "Source": RGB, in Adobe RGB (call C3).
+    let dest = f.out("toned.tif");
+    let s = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
+    assert_eq!(check_export(&s, &f.scan, &doc).unwrap().out_channels, 3);
+    f.export(&doc, &s, &dest).unwrap();
+    let (tiff, samples) = read_tiff(&dest);
+    assert_eq!(tiff.image_page().channels, pe_io::Channels::Rgb);
+    assert!(tiff.meta().icc.as_deref() == Some(IccProfile::adobe_rgb().bytes()));
+    let Samples::U16(samples) = samples else {
+        panic!("not 16-bit")
+    };
+    assert!(has_colour(&samples, 1000), "the TIFF is grey");
+
+    // A JPEG: RGB, and toned.
+    let dest = f.out("toned.jpg");
+    let s = spec(
+        ExportFormat::Jpeg { quality: 95 },
+        ExportSize::Original,
+        OutputProfile::Srgb,
+    );
+    f.export(&doc, &s, &dest).unwrap();
+    let bytes = fs::read(&dest).unwrap();
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&bytes));
+    let pixels = decoder.decode().unwrap();
+    assert_eq!(decoder.info().unwrap().components, 3);
+    assert!(has_colour(&pixels, 6), "the JPEG is grey");
+
+    // The stored preview.
+    let (input, _) = f.renderer.effective_input_profile(&doc).unwrap();
+    let (_, _, preview) = render_preview(&f.scan.level0, &input, &doc, 256).unwrap();
+    assert!(has_colour(&preview, 4), "the preview is grey");
+}
+
+#[test]
+fn bw_colour_scan_is_one_channel_and_can_be_written_grey() {
+    let adobe = IccProfile::adobe_rgb();
+    let f = Fixture::new(120, 80, Depth::U16, Chan::Rgb, Some(&adobe));
+    let doc = toned(bw_tone());
+    assert_eq!(doc.tone.output_channels(3), 1);
+
+    // Gray Gamma 2.2: a one-channel TIFF.
+    let s = spec(TIFF16, ExportSize::Original, OutputProfile::GrayGamma22);
+    assert_eq!(check_export(&s, &f.scan, &doc).unwrap().out_channels, 1);
+    let dest = f.out("grey.tif");
+    f.export(&doc, &s, &dest).unwrap();
+    let (tiff, samples) = read_tiff(&dest);
+    assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
+    assert!(tiff.meta().icc.as_deref() == Some(IccProfile::gray_gamma22().bytes()));
+    let Samples::U16(grey) = samples else {
+        panic!("not 16-bit")
+    };
+    assert_eq!(grey.len(), 120 * 80);
+    assert!(grey.iter().any(|v| *v != grey[0]), "the picture is flat");
+
+    // sRGB: exact neutrals, R = G = B in every pixel, in 16 and in 8 bits.
+    for format in [TIFF16, TIFF8] {
+        let s = spec(format.clone(), ExportSize::Original, OutputProfile::Srgb);
+        let dest = f.out("neutral.tif");
+        f.export(&doc, &s, &dest).unwrap();
+        let (tiff, samples) = read_tiff(&dest);
+        assert_eq!(tiff.image_page().channels, pe_io::Channels::Rgb);
+        let neutral = match &samples {
+            Samples::U16(v) => v
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2]),
+            Samples::U8(v) => v
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2]),
+        };
+        assert!(neutral, "{format:?}: a pixel is not neutral");
+    }
+}
+
+#[test]
+fn bw_colour_scan_under_source_is_written_grey() {
+    // "Source" follows the photo after tone: a black-and-white colour photo
+    // takes the greyscale default, as a toned grey scan takes Adobe RGB.
+    let adobe = IccProfile::adobe_rgb();
+    let f = Fixture::new(64, 48, Depth::U8, Chan::Rgb, Some(&adobe));
+    let doc = toned(bw_tone());
+    let s = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
+    let profile = resolve_output_profile(&s, &f.scan, &doc).unwrap();
+    assert!(profile.bytes() == IccProfile::gray_gamma22().bytes());
+    let dest = f.out("source.tif");
+    f.export(&doc, &s, &dest).unwrap();
+    let (tiff, _) = read_tiff(&dest);
+    assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
+    // With black-and-white off it is the scan's own, as in stage 1.
+    let profile = resolve_output_profile(&s, &f.scan, &toned(colour_tone())).unwrap();
+    assert!(profile.bytes() == adobe.bytes());
+}
+
+#[test]
+fn toned_photo_in_a_grey_profile_is_refused() {
+    let grey_profiles = [
+        OutputProfile::GrayGamma22,
+        OutputProfile::Custom {
+            name: "My grey".into(),
+            icc_base64: base64_of(IccProfile::gray_gamma22().bytes()),
+        },
+    ];
+    let grey_scan = Fixture::new(64, 48, Depth::U8, Chan::Gray, None);
+    let colour_scan = Fixture::new(64, 48, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let cases = [
+        (&grey_scan, toned_tone(), TONED_NEEDS_COLOUR),
+        (&colour_scan, toned_tone(), TONED_NEEDS_COLOUR),
+        // A colour photo with black-and-white off keeps stage 1's sentence.
+        (&colour_scan, colour_tone(), COLOUR_IN_GREY),
+        (&colour_scan, Tone::default(), COLOUR_IN_GREY),
+    ];
+    for (f, tone, why) in cases {
+        let doc = toned(tone);
+        for profile in &grey_profiles {
+            let s = spec(TIFF16, ExportSize::Original, profile.clone());
+            let refused = |result: Result<(), EngineError>| match result {
+                Err(err) => err.to_string(),
+                Ok(()) => "exported".into(),
+            };
+            assert_eq!(
+                refused(check_export(&s, &f.scan, &doc).map(drop)),
+                why,
+                "{profile:?}"
+            );
+            let dest = f.out("refused.tif");
+            assert_eq!(refused(f.export(&doc, &s, &dest)), why, "{profile:?}");
+            assert!(!dest.exists());
+            assert!(leftovers(f.dir.path()).is_empty());
+        }
+    }
+    // The toned photo in a colour profile is fine.
+    let doc = toned(toned_tone());
+    let s = spec(TIFF16, ExportSize::Original, OutputProfile::Srgb);
+    assert!(grey_scan.export(&doc, &s, &grey_scan.out("ok.tif")).is_ok());
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }

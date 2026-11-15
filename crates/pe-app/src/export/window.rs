@@ -7,8 +7,8 @@ use crate::session::{ExportRequest, PhotoView};
 use crate::worker::PhotoId;
 use eframe::egui::{self, Align2, ComboBox, DragValue, RichText};
 use pe_engine::{
-    Destination, DestinationNow, EngineError, ExportFormat, ExportSize, ExportSpec, OutputProfile,
-    SourceStamp, resolve_export,
+    Destination, DestinationNow, EditDoc, EngineError, ExportFormat, ExportSize, ExportSpec,
+    OutputProfile, ResolvedExport, Scan, SourceStamp, check_export,
 };
 use pe_io::{ExportMeta, parse_filename};
 use std::path::{Path, PathBuf};
@@ -51,6 +51,55 @@ pub enum ExportWindowResult {
     },
     Export(ExportRequest),
     Close,
+}
+
+/// The photo an export is made from, as the window sees it: its scan and
+/// its document now.
+#[derive(Clone, Copy, Debug)]
+pub struct ExportPhoto<'a> {
+    scan: &'a Scan,
+    doc: &'a EditDoc,
+}
+
+impl<'a> ExportPhoto<'a> {
+    /// The photo shown in `photo`.
+    pub fn of(photo: &PhotoView<'a>) -> Self {
+        ExportPhoto {
+            scan: photo.scan,
+            doc: photo.state.doc(),
+        }
+    }
+
+    /// Its width and height as exported (turned), and its channels after
+    /// tone (A2): a colour photo made black-and-white has one, a toned
+    /// grey scan three.
+    pub fn image(&self) -> (u32, u32, u8) {
+        let level = &self.scan.level0;
+        let (w, h) = self.doc.geometry.output_size(level.width, level.height);
+        (w, h, self.doc.tone.output_channels(level.channels))
+    }
+
+    /// What `spec` would export, or why it can't ([`check_export`]: the
+    /// same check the session and the export itself make).
+    pub fn check(&self, spec: &ExportSpec) -> Result<ResolvedExport, EngineError> {
+        check_export(spec, self.scan, self.doc)
+    }
+}
+
+/// The profiles the window offers a TIFF of a photo with `channels`
+/// channels.
+pub fn profile_choices(channels: u8) -> Vec<OutputProfile> {
+    let mut choices = vec![
+        OutputProfile::Source,
+        OutputProfile::Srgb,
+        OutputProfile::AdobeRgb,
+        OutputProfile::ProPhoto,
+        OutputProfile::DisplayP3,
+    ];
+    if channels == 1 {
+        choices.push(OutputProfile::GrayGamma22);
+    }
+    choices
 }
 
 fn profile_label(p: &OutputProfile) -> String {
@@ -139,12 +188,11 @@ impl ExportWindow {
         self.folder.join(self.file_name.trim())
     }
 
-    /// Draws the window. `image`: the photo's size as it will be exported
-    /// (turned) and its channels.
+    /// Draws the window for `photo`, the photo it was opened for.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        image: (u32, u32, u8),
+        photo: ExportPhoto<'_>,
     ) -> Option<ExportWindowResult> {
         let mut result = None;
         let mut open = true;
@@ -157,7 +205,7 @@ impl ExportWindow {
                 if self.confirm_replace.is_some() {
                     result = self.replace_question(ui);
                 } else {
-                    result = self.settings(ui, image);
+                    result = self.settings(ui, photo);
                 }
             });
         if !open {
@@ -261,7 +309,12 @@ impl ExportWindow {
         self.message.as_deref()
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui, image: (u32, u32, u8)) -> Option<ExportWindowResult> {
+    fn settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        photo: ExportPhoto<'_>,
+    ) -> Option<ExportWindowResult> {
+        let image = photo.image();
         let mut changed_format = false;
         egui::Grid::new("export_settings")
             .num_columns(2)
@@ -363,16 +416,7 @@ impl ExportWindow {
                 if jpeg {
                     ui.label("sRGB (JPEGs are always sRGB)");
                 } else {
-                    let mut choices = vec![
-                        OutputProfile::Source,
-                        OutputProfile::Srgb,
-                        OutputProfile::AdobeRgb,
-                        OutputProfile::ProPhoto,
-                        OutputProfile::DisplayP3,
-                    ];
-                    if image.2 == 1 {
-                        choices.push(OutputProfile::GrayGamma22);
-                    }
+                    let choices = profile_choices(image.2);
                     ComboBox::from_id_salt("export_profile")
                         .selected_text(profile_label(&self.spec.profile))
                         .show_ui(ui, |ui| {
@@ -385,7 +429,7 @@ impl ExportWindow {
                 ui.end_row();
 
                 ui.label("");
-                match resolve_export(&self.spec, image.0, image.1, image.2) {
+                match photo.check(&self.spec) {
                     Ok(r) => {
                         ui.label(RichText::new(format!("{} × {} pixels", r.width, r.height)).weak())
                     }
@@ -488,7 +532,7 @@ impl ExportWindow {
         ui.separator();
         let mut result = None;
         ui.horizontal(|ui| {
-            let ok = resolve_export(&self.spec, image.0, image.1, image.2).is_ok()
+            let ok = photo.check(&self.spec).is_ok()
                 && !self.file_name.trim().is_empty()
                 && self.checking.is_none();
             if ui.add_enabled(ok, egui::Button::new("Export")).clicked() {

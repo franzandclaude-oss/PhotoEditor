@@ -9,7 +9,7 @@ use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
     DisplayProfileRead, DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
-use crate::export::window::{ExportWindow, ExportWindowResult};
+use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
@@ -303,7 +303,7 @@ impl PhotoEditorApp {
         let Some(window) = &mut self.export_window else {
             return;
         };
-        let image = {
+        let shown = {
             let view = self.session.view();
             // The window belongs to the opening of the photo it was opened
             // for.
@@ -311,15 +311,8 @@ impl PhotoEditorApp {
                 self.export_window = None;
                 return;
             };
-            let level = &photo.scan.level0;
-            let (w, h) = photo
-                .state
-                .doc()
-                .geometry
-                .output_size(level.width, level.height);
-            (w, h, level.channels)
+            window.show(ctx, ExportPhoto::of(photo))
         };
-        let shown = window.show(ctx, image);
         match window_choice(shown, &mut self.export_window_reply) {
             None => {}
             Some(ExportWindowResult::Close) => self.export_window = None,

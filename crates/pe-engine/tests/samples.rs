@@ -1,7 +1,8 @@
 //! Real-sample checks (plan, Tasks 6b and 17): every scan under `samples/`
 //! opens and loads, is what the plan's table says it is (pages, scan type,
-//! notice), draws a display tile, exports at 512 px and reads back, and is
-//! left byte for byte as it was.
+//! notice), draws a display tile, exports at 512 px and reads back, exports
+//! again with a fixed tone (stage 2) and reads back, and is left byte for
+//! byte as it was.
 //!
 //! The samples are the owner's photographs and are not in the repository.
 //! Without them (as in CI) this test prints a note and passes. Set
@@ -11,12 +12,12 @@
 
 mod common;
 
-use common::{MIB, load, progress};
+use common::{MIB, colour_tone, load, progress, toned_tone};
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
     Linearizer, Notice, OutputProfile, Renderer, ScanMemory, ScanType, SourceFile, TileCache,
-    TileId, classify, destination_now, export, level_dims, output_pixels, peek_meta,
+    TileId, Tone, classify, destination_now, export, level_dims, output_pixels, peek_meta,
     resolve_input_profile, scan_bytes_needed,
 };
 use pe_io::{Channels, PageRole, SampleDepth, Samples, TiffSource};
@@ -133,6 +134,13 @@ fn expected(folder: &str, name: &str) -> Option<Expected> {
         ("souped-bw", _) => row(Gray, U8, Some((23651, 3021)), one, false, dev, gray),
         _ => None,
     }
+}
+
+/// The fixed tone every sample is also exported with.
+fn sample_tone() -> Tone {
+    let mut tone = colour_tone();
+    tone.toning = toned_tone().toning;
+    tone
 }
 
 #[test]
@@ -302,6 +310,44 @@ fn every_sample_opens_and_is_left_untouched() {
             3
         };
         assert_eq!(pixels.len(), (out_w * out_h) as usize * spp, "{shown}");
+        drop(out);
+        fs::remove_file(&dest).unwrap();
+
+        // The same with a fixed tone: balance, Levels, Curves, saturation
+        // and toning (the toning counts on a grey scan, which so becomes
+        // RGB; a colour scan stays colour).
+        let toned = EditDoc {
+            tone: sample_tone(),
+            ..doc.clone()
+        };
+        let channels_after = toned.tone.output_channels(scan.level0.channels);
+        let level0 = scan.level0_only();
+        let exporter = Renderer::new(level0.clone(), Arc::new(TileCache::new(64 * MIB)));
+        export(
+            &exporter,
+            &level0,
+            &toned,
+            &spec,
+            None,
+            &dest,
+            Destination::Absent,
+            &mem,
+            &progress(&cancel),
+        )
+        .unwrap_or_else(|e| panic!("{shown}: toned export: {e}"));
+        drop((exporter, level0));
+        let mut out = TiffSource::open(BufReader::new(File::open(&dest).unwrap())).unwrap();
+        let page = out.image_page().clone();
+        assert_eq!((page.width, page.height), (out_w, out_h), "{shown}: toned");
+        assert_eq!(page.channels, Channels::Rgb, "{shown}: toned");
+        assert_eq!(channels_after, 3, "{shown}");
+        let Samples::U16(toned_pixels) = out.read_rows(page.index, 0, page.height).unwrap() else {
+            panic!("{shown}: the toned export is not 16-bit")
+        };
+        assert_eq!(toned_pixels.len(), (out_w * out_h) as usize * 3, "{shown}");
+        if image.channels == Channels::Rgb {
+            assert!(toned_pixels != pixels, "{shown}: the tone changed nothing");
+        }
         drop(out);
         fs::remove_file(&dest).unwrap();
 

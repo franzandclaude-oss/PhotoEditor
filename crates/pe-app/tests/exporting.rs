@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 use pe_app::export::folder_memory::load_folder_memory;
-use pe_app::export::window::{ExportWindow, ExportWindowResult};
+use pe_app::export::window::{ExportPhoto, ExportWindow, ExportWindowResult, profile_choices};
 use pe_app::session::{Action, CloseStep, Effect, ExportRequest, ask_again_text};
 use pe_app::worker::JobKind;
 use pe_engine::{
@@ -709,4 +709,44 @@ fn a_changed_name_found_after_the_photo_closed_is_not_asked_about() {
         ))
     );
     assert_eq!(not_exported(&w), None);
+}
+
+/// A black-and-white colour photo is one channel from the export window to
+/// the file: the window offers Gray Gamma 2.2, its size line and Export
+/// button accept it, and the session's check before queueing lets it go
+/// (A2).
+#[test]
+fn export_window_uses_the_channels_after_tone() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let grey = ExportSpec {
+        profile: OutputProfile::GrayGamma22,
+        ..tiff()
+    };
+    let channels = |w: &World| {
+        let view = w.session.view();
+        ExportPhoto::of(view.photo.as_ref().unwrap()).image()
+    };
+    assert_eq!(channels(&w), (300, 200, 3));
+    assert!(!profile_choices(3).contains(&OutputProfile::GrayGamma22));
+
+    w.act(Action::Edit(Box::new(|doc| doc.tone.bw.on = true)));
+    assert_eq!(channels(&w), (300, 200, 1));
+    assert!(profile_choices(1).contains(&OutputProfile::GrayGamma22));
+    {
+        let view = w.session.view();
+        let photo = ExportPhoto::of(view.photo.as_ref().unwrap());
+        assert_eq!(photo.check(&grey).unwrap().out_channels, 1);
+    }
+    let dest = exports_dir(&w).join("frame bw.tif");
+    w.act(Action::Export(ExportRequest {
+        spec: grey,
+        ..request(&dest)
+    }));
+    w.settle("the export", |w| last(w).is_some());
+    assert_eq!(last(&w), Some(Ok(dest.clone())));
+    let tiff =
+        pe_io::TiffSource::open(std::io::BufReader::new(fs::File::open(&dest).unwrap())).unwrap();
+    assert_eq!(tiff.image_page().channels, pe_io::Channels::Gray);
 }

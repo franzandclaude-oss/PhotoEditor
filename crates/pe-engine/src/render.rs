@@ -7,7 +7,7 @@ use crate::cache::{CacheKey, TILE, TileCache, TileId};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Geometry;
 use crate::input_profile::resolve_effective_input_profile;
-use crate::{EngineError, Raster, Scan};
+use crate::{EngineError, Raster, Scan, Tone, ToneStage};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
 use std::collections::HashMap;
@@ -21,6 +21,10 @@ pub const GUTTER: u32 = 1;
 /// How many resolved input profiles a renderer remembers.
 const REMEMBERED_PROFILES: usize = 4;
 
+/// How many built tone stages a renderer keeps: two, for before and after
+/// (B2).
+const REMEMBERED_STAGES: usize = 2;
+
 /// Counters for tests.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +33,8 @@ pub struct RenderStats {
     pub working_tiles_made: u64,
     /// Colour transforms built for tiles and rows.
     pub transforms_built: u64,
+    /// Tone stages built.
+    pub tone_stages_built: u64,
 }
 
 /// A finished tile for the screen: RGBA, 8 bits, in the display profile.
@@ -57,9 +63,18 @@ struct Resolved {
     fell_back: bool,
 }
 
+/// A tone stage built for a tone and the channels it was built for.
+#[derive(Debug)]
+struct BuiltStage {
+    tone: Tone,
+    channels: u8,
+    stage: Arc<ToneStage>,
+}
+
 /// Draws one scan. Shares the scan's buffers and the app-wide tile cache,
 /// and keeps its colour transforms: one per input profile and one per
-/// display profile, built on first use, never per tile.
+/// display profile and channel count, built on first use, never per tile;
+/// and the last two tone stages, built when the tone changes.
 ///
 /// Tile bodies run on the caller's thread; callers draw several tiles at
 /// once by calling from several threads.
@@ -68,9 +83,12 @@ pub struct Renderer {
     cache: Arc<TileCache>,
     resolved: Mutex<Vec<Resolved>>,
     to_working: Mutex<HashMap<u64, Arc<ToWorking>>>,
-    from_working: Mutex<HashMap<u64, Arc<FromWorking>>>,
+    from_working: Mutex<HashMap<(u64, u8), Arc<FromWorking>>>,
+    /// The tone stages used last, the most recent at the end.
+    stages: Mutex<Vec<BuiltStage>>,
     working_tiles_made: AtomicU64,
     transforms_built: AtomicU64,
+    tone_stages_built: AtomicU64,
 }
 
 impl fmt::Debug for Renderer {
@@ -111,8 +129,10 @@ impl Renderer {
             resolved: Mutex::new(Vec::new()),
             to_working: Mutex::new(HashMap::new()),
             from_working: Mutex::new(HashMap::new()),
+            stages: Mutex::new(Vec::new()),
             working_tiles_made: AtomicU64::new(0),
             transforms_built: AtomicU64::new(0),
+            tone_stages_built: AtomicU64::new(0),
         }
     }
 
@@ -121,6 +141,7 @@ impl Renderer {
         RenderStats {
             working_tiles_made: self.working_tiles_made.load(Ordering::Relaxed),
             transforms_built: self.transforms_built.load(Ordering::Relaxed),
+            tone_stages_built: self.tone_stages_built.load(Ordering::Relaxed),
         }
     }
 
@@ -223,20 +244,54 @@ impl Renderer {
         Ok(transform)
     }
 
-    /// The transform to `display` (always RGB out), built the first time.
-    fn display_transform(&self, display: &IccProfile) -> Result<Arc<FromWorking>, EngineError> {
+    /// The transform to `display` (always RGB out) from working data of
+    /// `channels` channels, built the first time. A one-channel source
+    /// (a grey scan, or a colour scan made black-and-white) goes grey to
+    /// RGB, whose neutrals are exact.
+    fn display_transform(
+        &self,
+        display: &IccProfile,
+        channels: u8,
+    ) -> Result<Arc<FromWorking>, EngineError> {
+        let key = (display.hash(), channels);
         let mut transforms = lock(&self.from_working);
-        if let Some(transform) = transforms.get(&display.hash()) {
+        if let Some(transform) = transforms.get(&key) {
             return Ok(Arc::clone(transform));
         }
-        let transform = Arc::new(FromWorking::new(
-            display,
-            ch_of_count(self.channels()),
-            Ch::Rgb,
-        )?);
+        let transform = Arc::new(FromWorking::new(display, ch_of_count(channels), Ch::Rgb)?);
         self.transforms_built.fetch_add(1, Ordering::Relaxed);
-        transforms.insert(display.hash(), Arc::clone(&transform));
+        transforms.insert(key, Arc::clone(&transform));
         Ok(transform)
+    }
+
+    /// The tone stage for `tone` on this scan, or `None` when the tone does
+    /// nothing (then tone is skipped entirely). The last two stages used are
+    /// kept (B2), so a stage is built only when the tone changes; it is
+    /// built under the lock, so two threads wanting the same new tone build
+    /// it once (A11).
+    pub fn tone_stage(&self, tone: &Tone) -> Option<Arc<ToneStage>> {
+        let channels = self.channels();
+        let mut stages = lock(&self.stages);
+        if let Some(at) = stages
+            .iter()
+            .position(|s| s.channels == channels && s.tone == *tone)
+        {
+            let used = stages.remove(at);
+            let stage = Arc::clone(&used.stage);
+            stages.push(used);
+            return Some(stage);
+        }
+        let stage = ToneStage::new(tone, channels)?;
+        self.tone_stages_built.fetch_add(1, Ordering::Relaxed);
+        if stages.len() >= REMEMBERED_STAGES {
+            stages.remove(0);
+        }
+        stages.push(BuiltStage {
+            tone: tone.clone(),
+            channels,
+            stage: Arc::clone(&stage),
+        });
+        Some(stage)
     }
 
     /// Working-space tile in *source* orientation: `id` addresses the grid
@@ -296,7 +351,10 @@ impl Renderer {
         let (x0, y0, w, h) =
             tile_rect(out_w, out_h, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
         let profile = self.input_profile(doc)?;
-        let from_working = self.display_transform(display)?;
+        let stage = self.tone_stage(&doc.tone);
+        let ch = usize::from(level.channels);
+        let toned_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
+        let from_working = self.display_transform(display, toned_ch as u8)?;
 
         // The tile and those of its neighbours' pixels that exist.
         let (rx0, ry0) = (x0.saturating_sub(GUTTER), y0.saturating_sub(GUTTER));
@@ -319,9 +377,9 @@ impl Renderer {
             }
         }
 
-        // Each row: gather, convert, dither by position in the output.
-        let ch = usize::from(level.channels);
+        // Each row: gather, tone, convert, dither by position in the output.
         let mut working = vec![0.0f32; rw * ch];
+        let mut toned = vec![0.0f32; if stage.is_some() { rw * toned_ch } else { 0 }];
         let mut encoded = vec![0.0f32; rw * 3];
         let mut real = vec![0u8; rw * rh * 3];
         for (oy, rgb) in (ry0..ry1).zip(real.chunks_exact_mut(rw * 3)) {
@@ -333,7 +391,13 @@ impl Renderer {
                 let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
                 px.copy_from_slice(&tile[at..at + ch]);
             }
-            from_working.apply(&working, &mut encoded);
+            match &stage {
+                Some(stage) => {
+                    stage.apply(&working, &mut toned);
+                    from_working.apply(&toned, &mut encoded);
+                }
+                None => from_working.apply(&working, &mut encoded),
+            }
             quantize_u8(&encoded, rgb, rx0, oy, 3);
         }
 
@@ -442,18 +506,22 @@ fn turn<T: Copy + Default>(
 /// profile its samples are read with, and the document.
 ///
 /// Returns width, height and RGB8 in output orientation. The picture is the
-/// turned level, made smaller (never larger) so that neither side is longer
-/// than `max_edge`; pixels are averaged in linear light.
+/// turned level with the document's tone, made smaller (never larger) so
+/// that neither side is longer than `max_edge`; pixels are averaged in
+/// linear light, after tone, as an export resizes after tone.
 pub fn render_preview(
     level: &Raster,
     input: &IccProfile,
     doc: &EditDoc,
     max_edge: u32,
 ) -> Result<(u32, u32, Vec<u8>), EngineError> {
-    let ch = usize::from(level.channels);
-    let layout = ch_of_count(level.channels);
-    let to_working = ToWorking::new(input, layout)?;
-    let to_srgb = FromWorking::new(&IccProfile::srgb(), layout, Ch::Rgb)?;
+    let scan_ch = usize::from(level.channels);
+    let to_working = ToWorking::new(input, ch_of_count(level.channels))?;
+    let stage = ToneStage::new(&doc.tone, level.channels);
+    let ch = stage
+        .as_ref()
+        .map_or(scan_ch, |s| usize::from(s.out_channels()));
+    let to_srgb = FromWorking::new(&IccProfile::srgb(), ch_of_count(ch as u8), Ch::Rgb)?;
 
     let geometry = &doc.geometry;
     let (full_w, full_h) = geometry.output_size(level.width, level.height);
@@ -481,7 +549,15 @@ pub fn render_preview(
         .ok_or_else(|| EngineError::too_large(bytes))?;
 
     let across = spans(full_w, w);
-    let mut full_row = vec![0.0f32; full_w as usize * ch];
+    let mut full_row = vec![0.0f32; full_w as usize * scan_ch];
+    let mut toned_row = vec![
+        0.0f32;
+        if stage.is_some() {
+            full_w as usize * ch
+        } else {
+            0
+        }
+    ];
     let mut sum = vec![0.0f32; w as usize * ch];
     let mut encoded = vec![0.0f32; w as usize * 3];
     let mut out_row = vec![0u8; w as usize * 3];
@@ -491,9 +567,16 @@ pub fn render_preview(
         sum.fill(0.0);
         for (row, row_weight) in rows.pieces() {
             turned_rows(level, geometry, &to_working, row, &mut full_row);
+            let row_after_tone = match &stage {
+                Some(stage) => {
+                    stage.apply(&full_row, &mut toned_row);
+                    &toned_row
+                }
+                None => &full_row,
+            };
             for (px, columns) in sum.chunks_exact_mut(ch).zip(&across) {
                 for (column, weight) in columns.pieces() {
-                    let source = &full_row[column as usize * ch..][..ch];
+                    let source = &row_after_tone[column as usize * ch..][..ch];
                     for (total, value) in px.iter_mut().zip(source) {
                         *total += value * weight * row_weight;
                     }

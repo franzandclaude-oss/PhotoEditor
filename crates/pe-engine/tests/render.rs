@@ -8,12 +8,12 @@
 
 mod common;
 
-use common::{MIB, load, progress, write_file};
+use common::{MIB, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_engine::{
     CacheKey, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, Linearizer, Raster, Renderer,
-    Scan, ScanMemory, TILE, TileCache, TileId, build_reduced, cache_budget, reduced_bytes_needed,
-    render_preview,
+    Scan, ScanMemory, TILE, TileCache, TileId, Tone, build_reduced, cache_budget,
+    reduced_bytes_needed, render_preview,
 };
 use pe_io::{SampleDepth, Samples};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
@@ -809,4 +809,82 @@ fn wide_strip_tiles() {
         .display_tile(&doc, tiles[46], &IccProfile::srgb())
         .unwrap();
     assert_eq!((last.width, last.height), (64, 99));
+}
+
+// ------------------------------------------------- tone (stage 2, Task 8)
+
+fn with_tone(tone: Tone, quarter_turns: u8) -> EditDoc {
+    EditDoc {
+        tone,
+        ..turned(quarter_turns)
+    }
+}
+
+/// Some pixel whose channels are more than `by` apart.
+fn has_colour(rgb: &[u8], by: u8) -> bool {
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .any(|&[r, g, b]| r.max(g).max(b) - r.min(g).min(b) > by)
+}
+
+#[test]
+fn preview_shows_the_edited_look() {
+    let scan = srgb_scan(300, 200);
+    let r = Renderer::new(scan.clone(), big_cache());
+    let doc = with_tone(colour_tone(), 1);
+    let (input, _) = r.effective_input_profile(&doc).unwrap();
+    let (w, h, toned) = render_preview(&scan.level0, &input, &doc, 512).unwrap();
+    let (_, _, plain) = render_preview(&scan.level0, &input, &turned(1), 512).unwrap();
+    assert!(toned != plain, "the preview ignores the tone");
+    // Not made smaller, the preview is what the screen shows in sRGB, pixel
+    // for pixel: the same tone, conversion and dither.
+    let (tw, th, tiled) = assemble(&r, &doc, 0, &IccProfile::srgb());
+    assert_eq!((w, h), (tw, th));
+    assert!(toned == tiled, "the preview and the screen differ");
+
+    // A toned grey scan's preview is colour.
+    let grey = scan_of(160, 120, Depth::U8, Chan::Gray, None);
+    let r = Renderer::new(grey.clone(), big_cache());
+    let doc = with_tone(toned_tone(), 0);
+    let (input, _) = r.effective_input_profile(&doc).unwrap();
+    let (_, _, rgb) = render_preview(&grey.level0, &input, &doc, 256).unwrap();
+    assert!(has_colour(&rgb, 4), "the toned grey preview is grey");
+    let (_, _, tiled) = assemble(&r, &doc, 0, &IccProfile::srgb());
+    assert!(rgb == tiled, "the preview and the screen differ");
+}
+
+#[test]
+fn a_tone_stage_is_built_only_when_the_tone_changes() {
+    let scan = srgb_scan(600, 400);
+    let r = Renderer::new(scan, big_cache());
+    let srgb = IccProfile::srgb();
+    let draw = |doc: &EditDoc| {
+        for id in r.tiles_in(doc, 0, 0, 0, 600, 400) {
+            r.display_tile(doc, id, &srgb).unwrap();
+        }
+    };
+    let built = || r.stats().tone_stages_built;
+    // No tone: no stage.
+    draw(&EditDoc::default());
+    assert_eq!(built(), 0);
+    let a = with_tone(colour_tone(), 0);
+    let mut b = a.clone();
+    b.tone.levels.master.gamma = 1.5;
+    let mut c = a.clone();
+    c.tone.saturation.saturation = -40.0;
+    // One per tone, however many tiles; the last two are kept (before and
+    // after), the one used longest ago goes first.
+    draw(&a);
+    assert_eq!(built(), 1);
+    draw(&b);
+    draw(&a);
+    draw(&b);
+    assert_eq!(built(), 2);
+    draw(&c);
+    assert_eq!(built(), 3);
+    draw(&b);
+    assert_eq!(built(), 3);
+    draw(&a);
+    assert_eq!(built(), 4);
 }

@@ -4,7 +4,7 @@
 use crate::error::name_of;
 use crate::install::{Left, NotPlaced, Placed, move_no_replace, put_in_place};
 use crate::source::{SourceStamp, stamp_at};
-use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
+use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory, ToneStage};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -203,21 +203,55 @@ pub fn resolve_export(
     })
 }
 
-/// The profile the exported file is written in.
+/// [`resolve_export`] for `doc` applied to `scan`: the picture as it will
+/// be exported, turned, with its channels after tone
+/// ([`Tone::output_channels`](crate::Tone::output_channels)). Export, the
+/// app's check before queueing and the export window all use this.
+///
+/// Where `resolve_export` refuses and [`resolve_output_profile`] refuses
+/// too, the profile's reason is given: `resolve_export` knows only the
+/// channel count, and so can't tell a toned photo in a greyscale profile
+/// (call C15) from a colour one with black-and-white off.
+pub fn check_export(
+    spec: &ExportSpec,
+    scan: &Scan,
+    doc: &EditDoc,
+) -> Result<ResolvedExport, EngineError> {
+    let level = &*scan.level0;
+    let (w, h) = doc.geometry.output_size(level.width, level.height);
+    let channels = doc.tone.output_channels(level.channels);
+    resolve_export(spec, w, h, channels).map_err(|err| {
+        match resolve_output_profile(spec, scan, doc) {
+            Err(why) => why,
+            Ok(_) => err,
+        }
+    })
+}
+
+/// The profile the exported file is written in, for `doc` applied to
+/// `scan`.
+///
+/// "Source" follows the photo after tone (call C3): the scan's own profile
+/// when the photo is still of the scan's kind, otherwise Adobe RGB for a
+/// toned grey scan and Gray Gamma 2.2 for a colour photo made
+/// black-and-white. A photo of three channels after tone can't be written
+/// in a greyscale profile: a toned one says so (call C15), and a colour one
+/// with black-and-white off gives stage 1's sentence.
 pub fn resolve_output_profile(
     spec: &ExportSpec,
     scan: &Scan,
     doc: &EditDoc,
 ) -> Result<IccProfile, EngineError> {
-    let gray = scan.level0.channels == 1;
+    let scan_gray = scan.level0.channels == 1;
+    let gray_after = doc.tone.output_channels(scan.level0.channels) == 1;
     if let ExportFormat::Jpeg { .. } = spec.format {
         return Ok(IccProfile::srgb());
     }
     let profile = match &spec.profile {
         OutputProfile::Source => match &scan.meta.icc {
-            Some(bytes) => IccProfile::from_bytes(bytes)?,
-            None if gray => IccProfile::gray_gamma22(),
-            None => IccProfile::adobe_rgb(),
+            Some(bytes) if scan_gray == gray_after => IccProfile::from_bytes(bytes)?,
+            _ if gray_after => IccProfile::gray_gamma22(),
+            _ => IccProfile::adobe_rgb(),
         },
         OutputProfile::Srgb => IccProfile::srgb(),
         OutputProfile::AdobeRgb => IccProfile::adobe_rgb(),
@@ -226,11 +260,14 @@ pub fn resolve_output_profile(
         OutputProfile::GrayGamma22 => IccProfile::gray_gamma22(),
         OutputProfile::Custom { icc_base64, .. } => custom(icc_base64)?,
     };
-    let _ = doc;
-    if !gray && profile.is_gray() {
-        return Err(bad(
-            "a colour scan can't be written in a greyscale profile yet",
-        ));
+    if !gray_after && profile.is_gray() {
+        // Stage 1's sentence only for a colour photo with black-and-white
+        // off; three channels otherwise means toned.
+        return Err(if !scan_gray && !doc.tone.bw.on {
+            bad("a colour scan can't be written in a greyscale profile yet")
+        } else {
+            EngineError::TonedNeedsColour
+        });
     }
     Ok(profile)
 }
@@ -391,8 +428,9 @@ pub fn export_hooked(
     // created or touched before this.
     let level = &*scan.level0;
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
-    let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
+    let resolved = check_export(spec, scan, doc)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
+    let stage = renderer.tone_stage(&doc.tone);
     // What is at `dest` now. It must be what the user agreed to when
     // choosing the name (S2-F1): an export may wait in a queue, and the
     // file there may have changed meanwhile. A file agreed to and since
@@ -436,6 +474,7 @@ pub fn export_hooked(
         ppi,
         file,
         (src_w, src_h, level.channels),
+        stage.as_deref(),
         p,
     );
     match written {
@@ -690,8 +729,9 @@ fn random(attempt: u64) -> u64 {
     h.finish()
 }
 
-/// Renders, resizes, converts and writes every row into `file`, then
-/// flushes and syncs it.
+/// Renders, tones, resizes, converts and writes every row into `file`,
+/// then flushes and syncs it. `stage` is the document's tone, `None` when
+/// it does nothing.
 #[allow(clippy::too_many_arguments)]
 fn write_pixels(
     renderer: &Renderer,
@@ -702,16 +742,20 @@ fn write_pixels(
     meta: Option<&ExportMeta>,
     ppi: Option<f32>,
     file: std::fs::File,
-    (src_w, src_h, src_ch): (u32, u32, u8),
+    (src_w, src_h, scan_ch): (u32, u32, u8),
+    stage: Option<&ToneStage>,
     p: &Progress,
 ) -> Result<(), EngineError> {
     let out_ch = resolved.out_channels;
     let (out_w, out_h) = (resolved.width, resolved.height);
+    // Channels after tone: what is resized and converted.
+    let src_ch = stage.map_or(scan_ch, ToneStage::out_channels);
     let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
     let to_out = FromWorking::new(profile, ch(src_ch), ch(out_ch))?;
     let mut resizer = Resizer::new(src_w, src_h, out_w, out_h, src_ch)?;
     let mut sink = Sink::new(spec, resolved, profile, meta, ppi, &file)?;
 
+    let working_len = src_w as usize * usize::from(scan_ch);
     let row_len = src_w as usize * usize::from(src_ch);
     // Resized rows wait here until there are enough to convert in parallel.
     let rows = Rows {
@@ -748,13 +792,18 @@ fn write_pixels(
             .par_iter()
             .map(|&y| {
                 let rows = BAND.min(src_h - y);
-                let len = rows as usize * row_len;
-                let mut band = Vec::new();
-                band.try_reserve_exact(len)
-                    .map_err(|_| EngineError::too_large(len as u64 * 4))?;
-                band.resize(len, 0.0);
+                let mut band = buffer(rows as usize * working_len)?;
+                band.resize(rows as usize * working_len, 0.0);
                 renderer.working_rows(doc, y, rows, &mut band)?;
-                Ok(band)
+                // Tone, in design order before the resize, in parallel
+                // (A10).
+                let Some(stage) = stage else {
+                    return Ok(band);
+                };
+                let mut toned = buffer(rows as usize * row_len)?;
+                toned.resize(rows as usize * row_len, 0.0);
+                stage.apply(&band, &mut toned);
+                Ok(toned)
             })
             .collect();
         for band in bands {

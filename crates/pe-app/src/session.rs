@@ -36,8 +36,8 @@ use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailur
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, InputProfileChoice,
-    Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, resolve_effective_input_profile,
-    resolve_export, resolve_input_profile,
+    Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, check_export,
+    resolve_effective_input_profile, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -1035,11 +1035,10 @@ impl Session {
             }
             QueueAnswer::Start | QueueAnswer::Queue => {}
         }
-        // Checked now as well as when it runs (R2-M3).
+        // Checked now as well as when it runs (R2-M3), with the channels
+        // after tone (A2).
         let doc = Arc::clone(photo.state.doc());
-        let level = &photo.scan.level0;
-        let (w, h) = doc.geometry.output_size(level.width, level.height);
-        if let Err(err) = resolve_export(&request.spec, w, h, level.channels) {
+        if let Err(err) = check_export(&request.spec, &photo.scan, &doc) {
             self.exports.last = Some(Err(err.to_string()));
             return;
         }

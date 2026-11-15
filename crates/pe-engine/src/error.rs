@@ -22,6 +22,10 @@ pub enum EngineError {
     SaveFailed(std::path::PathBuf),
     #[error("That export size can't be used: {0}.")]
     BadExportSize(String),
+    /// A toned photo (three channels after tone) in a greyscale profile:
+    /// the toning would be lost (call C15).
+    #[error("A toned photo needs a colour profile. Choose sRGB, Adobe RGB or another colour one.")]
+    TonedNeedsColour,
     /// Replace on a disk that can't move a file without replacing (on the
     /// Mac, exFAT and FAT): refused before anything is changed (R6-B1).
     #[error(

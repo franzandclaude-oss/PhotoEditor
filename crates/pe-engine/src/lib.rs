@@ -39,8 +39,8 @@ pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
 pub use export::{
     Destination, DestinationNow, ExportFormat, ExportHooks, ExportSize, ExportSpec, OutputProfile,
-    ResolvedExport, can_keep_old, destination_now, export, export_hooked, output_pixels,
-    resolve_export, resolve_output_profile, validate_spec,
+    ResolvedExport, can_keep_old, check_export, destination_now, export, export_hooked,
+    output_pixels, resolve_export, resolve_output_profile, validate_spec,
 };
 pub use fingerprint::Fingerprint;
 pub use geometry::Geometry;

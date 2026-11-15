@@ -1,30 +1,34 @@
 //! Golden renders (design 12.1.2; plan, Task 17 step 0).
 //!
-//! Three small generated scans go through `export` with fixed documents,
-//! and each result is compared with a 16-bit TIFF committed in
-//! `tests/golden/`, allowing ±2 of 65535 per sample. The same committed
-//! files must pass on macOS and Windows: that is the check that the two
-//! computers render alike.
+//! Small generated scans go through `export` with fixed documents, and
+//! each result is compared with a 16-bit TIFF committed in `tests/golden/`,
+//! allowing ±2 of 65535 per sample. The same committed files must pass on
+//! macOS and Windows: that is the check that the two computers render
+//! alike. Three are stage 1's; two more (stage 2) have tone set.
 //!
-//! The golden files are only ever replaced on purpose, by a reviewed
-//! commit:
+//! A golden file is only ever written on purpose, by a reviewed commit,
+//! and only the files named, separated by commas (R-C1):
 //!
 //! ```text
-//! PE_REGEN_GOLDEN=1 cargo test -p pe-engine --test golden
+//! PE_REGEN_GOLDEN=tone_colour.tif,tone_bw_toned.tif cargo test --release -p pe-engine --test golden
 //! ```
 //!
-//! Without that variable this test never writes into `tests/golden/`.
+//! A file not named is never written, even when it is missing (that is a
+//! failure), and an existing one is only compared. A name that is not one
+//! of the golden files (the old `PE_REGEN_GOLDEN=1`, say) is refused and
+//! writes nothing. Without the variable this test never writes into
+//! `tests/golden/`.
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
-use common::{MIB, load, progress, write_file};
+use common::{MIB, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry, InputProfileChoice,
-    Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache, Tone, classify, export,
-    render_preview, resolve_input_profile,
+    Levels, Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache, Tone, classify,
+    export, render_preview, resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
@@ -43,12 +47,29 @@ fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
 }
 
-fn regenerating() -> bool {
-    std::env::var_os("PE_REGEN_GOLDEN").is_some_and(|v| v == "1")
+/// Every golden file there is.
+const GOLDEN_FILES: [&str; 5] = [
+    "srgb8_to_adobe16.tif",
+    "adobe16_cw_resized.tif",
+    "gray8_untagged.tif",
+    "tone_colour.tif",
+    "tone_bw_toned.tif",
+];
+
+/// The files `PE_REGEN_GOLDEN` names, separated by commas.
+fn named_for_writing() -> Vec<String> {
+    std::env::var("PE_REGEN_GOLDEN")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// One golden case: the scan it starts from, what is done to it, and the
 /// file it must match.
+#[derive(Clone)]
 struct Case {
     golden: &'static str,
     depth: Depth,
@@ -59,6 +80,7 @@ struct Case {
     profile: OutputProfile,
     /// The notice opening this scan gives.
     notice: Option<Notice>,
+    tone: Tone,
 }
 
 /// Exports the case's scan and returns the exported file. The folder lives
@@ -88,7 +110,7 @@ fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
         },
-        ..EditDoc::default()
+        tone: case.tone.clone(),
     };
     let (_, notice) = resolve_input_profile(&scan.meta, channels, &doc).unwrap();
     assert_eq!(notice, case.notice, "{}", case.golden);
@@ -146,10 +168,26 @@ fn read(path: &Path) -> Picture {
 }
 
 fn check(case: &Case) {
+    check_in(case, &golden_dir(), &named_for_writing());
+}
+
+/// Checks `case` against its file in `dir`, or writes that file if, and
+/// only if, `named` names it.
+///
+/// A name that is not a golden file is refused before anything is written,
+/// so the old `PE_REGEN_GOLDEN=1` writes nothing.
+fn check_in(case: &Case, dir: &Path, named: &[String]) {
+    if let Some(unknown) = named.iter().find(|n| !GOLDEN_FILES.contains(&n.as_str())) {
+        panic!(
+            "PE_REGEN_GOLDEN names {unknown:?}, which is not a golden file. Name the files to \
+             write, separated by commas, from: {}",
+            GOLDEN_FILES.join(", ")
+        );
+    }
     let (_dir, out) = render(case);
-    let golden = golden_dir().join(case.golden);
-    if regenerating() {
-        fs::create_dir_all(golden_dir()).unwrap();
+    let golden = dir.join(case.golden);
+    if named.iter().any(|n| n == case.golden) {
+        fs::create_dir_all(dir).unwrap();
         fs::copy(&out, &golden).unwrap();
         println!("wrote {}", golden.display());
         return;
@@ -191,44 +229,92 @@ fn check(case: &Case) {
 
 #[test]
 fn golden_srgb_8bit_to_adobe_rgb() {
-    check(&Case {
-        golden: "srgb8_to_adobe16.tif",
-        depth: Depth::U8,
-        chan: Chan::Rgb,
-        icc: Some(IccProfile::srgb()),
-        quarter_turns: 0,
-        size: ExportSize::Original,
-        profile: OutputProfile::AdobeRgb,
-        notice: None,
-    });
+    check(&stage_1_cases()[0]);
 }
 
 #[test]
 fn golden_adobe_16bit_turned_and_resized() {
-    check(&Case {
-        golden: "adobe16_cw_resized.tif",
-        depth: Depth::U16,
-        chan: Chan::Rgb,
-        icc: Some(IccProfile::adobe_rgb()),
-        quarter_turns: 1,
-        size: ExportSize::LongEdgePx(72),
-        profile: OutputProfile::Source,
-        notice: None,
-    });
+    check(&stage_1_cases()[1]);
 }
 
 #[test]
 fn golden_untagged_gray_8bit() {
-    check(&Case {
-        golden: "gray8_untagged.tif",
-        depth: Depth::U8,
-        chan: Chan::Gray,
-        icc: None,
-        quarter_turns: 0,
-        size: ExportSize::Original,
-        profile: OutputProfile::Source,
-        notice: Some(Notice::AssumedGrayGamma22),
-    });
+    check(&stage_1_cases()[2]);
+}
+
+/// Balance, Levels, Curves and saturation on the 8-bit sRGB scan.
+fn tone_colour_case() -> Case {
+    Case {
+        golden: "tone_colour.tif",
+        tone: colour_tone(),
+        ..stage_1_cases()[0].clone()
+    }
+}
+
+/// Black-and-white and split toning on the 16-bit scan, turned and
+/// resized: three channels again after the toning.
+fn tone_bw_toned_case() -> Case {
+    let mut tone = toned_tone();
+    tone.levels = Levels::default();
+    Case {
+        golden: "tone_bw_toned.tif",
+        tone,
+        ..stage_1_cases()[1].clone()
+    }
+}
+
+#[test]
+fn golden_tone_colour() {
+    check(&tone_colour_case());
+}
+
+#[test]
+fn golden_tone_bw_toned() {
+    check(&tone_bw_toned_case());
+}
+
+/// Writing one golden file leaves every other alone, and an existing file
+/// that isn't named is compared, never written (R-C1).
+#[test]
+fn regenerating_one_golden_never_touches_the_others() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let [srgb8, _, gray8] = stage_1_cases();
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join(srgb8.golden);
+    let untouched = b"not a TIFF; never to be written";
+    fs::write(&kept, untouched).unwrap();
+    let only = |case: &Case| vec![case.golden.to_string()];
+
+    // Naming one file writes that file.
+    check_in(&gray8, dir.path(), &only(&gray8));
+    assert!(dir.path().join(gray8.golden).is_file());
+    assert_eq!(fs::read(&kept).unwrap(), untouched);
+
+    // An existing file not named is only compared: here it fails, and is
+    // left as it was.
+    let compared = catch_unwind(AssertUnwindSafe(|| {
+        check_in(&srgb8, dir.path(), &only(&gray8));
+    }));
+    assert!(compared.is_err(), "a file that isn't a TIFF matched");
+    assert_eq!(fs::read(&kept).unwrap(), untouched);
+
+    // A missing file not named is a failure, not a new file.
+    let other = tempfile::tempdir().unwrap();
+    let missing = catch_unwind(AssertUnwindSafe(|| {
+        check_in(&gray8, other.path(), &only(&srgb8));
+    }));
+    assert!(missing.is_err());
+    assert!(!other.path().join(gray8.golden).exists());
+
+    // The old `PE_REGEN_GOLDEN=1` names no file: it writes nothing.
+    for case in [&srgb8, &gray8] {
+        let old = catch_unwind(AssertUnwindSafe(|| {
+            check_in(case, other.path(), &["1".to_string()]);
+        }));
+        assert!(old.is_err());
+    }
+    assert_eq!(fs::read(&kept).unwrap(), untouched);
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }
 
 // ------------------------------------- identity (stage 2, Task 8, step 1)
@@ -365,8 +451,14 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Not recorded yet on this system: see the stage 2 handover.
-#[cfg(not(target_os = "macos"))]
+/// Windows: to be recorded on the PC from commit 10a7b97, the code before
+/// Task 8 changed any rendering (the stage 2 handover says how). Until
+/// then the test is ignored there.
+#[cfg(windows)]
+const IDENTITY_HASHES: &[(&str, &str)] = &[];
+
+/// No other system is built for.
+#[cfg(not(any(target_os = "macos", windows)))]
 const IDENTITY_HASHES: &[(&str, &str)] = &[];
 
 /// The three stage 1 golden documents.
@@ -381,6 +473,7 @@ fn stage_1_cases() -> [Case; 3] {
             size: ExportSize::Original,
             profile: OutputProfile::AdobeRgb,
             notice: None,
+            tone: Tone::default(),
         },
         Case {
             golden: "adobe16_cw_resized.tif",
@@ -391,6 +484,7 @@ fn stage_1_cases() -> [Case; 3] {
             size: ExportSize::LongEdgePx(72),
             profile: OutputProfile::Source,
             notice: None,
+            tone: Tone::default(),
         },
         Case {
             golden: "gray8_untagged.tif",
@@ -401,6 +495,7 @@ fn stage_1_cases() -> [Case; 3] {
             size: ExportSize::Original,
             profile: OutputProfile::Source,
             notice: Some(Notice::AssumedGrayGamma22),
+            tone: Tone::default(),
         },
     ]
 }
