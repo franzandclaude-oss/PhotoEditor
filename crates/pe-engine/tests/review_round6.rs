@@ -3,8 +3,8 @@ mod common;
 use common::{MIB, load, progress, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportFormat, ExportSize, ExportSpec, Linearizer, OutputProfile, Renderer, ScanMemory,
-    TileCache, export,
+    Destination, EditDoc, ExportFormat, ExportSize, ExportSpec, Linearizer, OutputProfile,
+    Renderer, ScanMemory, TileCache, export,
 };
 use pe_testkit::{Chan, Depth, Endian, PageSpec, write_tiff};
 use std::fs;
@@ -51,6 +51,7 @@ fn export_keeps_the_loaded_original_safe_after_it_is_renamed() {
         &spec,
         None,
         &moved_original,
+        Destination::Absent,
         &mem,
         &progress(&cancel),
     );

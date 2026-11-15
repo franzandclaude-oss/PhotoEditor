@@ -14,9 +14,10 @@ mod common;
 use common::{MIB, load, progress};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice, Linearizer, Notice,
-    OutputProfile, Renderer, ScanMemory, ScanType, SourceFile, TileCache, TileId, classify, export,
-    level_dims, output_pixels, peek_meta, resolve_input_profile, scan_bytes_needed,
+    Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
+    Linearizer, Notice, OutputProfile, Renderer, ScanMemory, ScanType, SourceFile, TileCache,
+    TileId, classify, destination_now, export, level_dims, output_pixels, peek_meta,
+    resolve_input_profile, scan_bytes_needed,
 };
 use pe_io::{Channels, PageRole, SampleDepth, Samples, TiffSource};
 use std::fs::{self, File};
@@ -276,6 +277,11 @@ fn every_sample_opens_and_is_left_untouched() {
             &spec,
             None,
             &dest,
+            // The previous sample's export is replaced.
+            match destination_now(&dest, &level0) {
+                DestinationNow::Present(stamp) => Destination::Confirmed(stamp),
+                _ => Destination::Absent,
+            },
             &mem,
             &progress(&cancel),
         )

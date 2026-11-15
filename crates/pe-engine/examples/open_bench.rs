@@ -14,9 +14,9 @@
 
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice, Linearizer, OutputProfile,
-    Progress, Renderer, ScanMemory, SourceFile, TileCache, cache_budget, classify, export,
-    load_scan, scan_bytes_needed,
+    Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
+    Linearizer, OutputProfile, Progress, Renderer, ScanMemory, SourceFile, TileCache, cache_budget,
+    classify, destination_now, export, load_scan, scan_bytes_needed,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -128,8 +128,13 @@ fn run(path: &Path, identity: bool, export_to: Option<&Path>) -> Result<(), Stri
             let cache = Arc::new(TileCache::new(cache_budget(8 << 30)));
             let renderer = Renderer::new(level0.clone(), cache);
             let begun = Instant::now();
+            // An earlier run's export is replaced.
+            let expected = match destination_now(dest, &level0) {
+                DestinationNow::Present(stamp) => Destination::Confirmed(stamp),
+                _ => Destination::Absent,
+            };
             export(
-                &renderer, &level0, &doc, &spec, None, dest, &memory, &progress,
+                &renderer, &level0, &doc, &spec, None, dest, expected, &memory, &progress,
             )
             .map_err(|e| format!("export: {e}"))?;
             let size = std::fs::metadata(dest).map_err(|e| text(&e))?.len();

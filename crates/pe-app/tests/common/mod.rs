@@ -110,7 +110,7 @@ impl DiskControl {
 /// Holds back or fails the worker's jobs, by kind, and counts them.
 #[derive(Default)]
 pub struct JobControl {
-    gates: [Gate; 5],
+    gates: [Gate; 6],
     held: Mutex<Vec<JobKind>>,
     failing: Mutex<Vec<(JobKind, String)>>,
     /// The `n`th job of a kind (counting from 0) fails, whatever else.
@@ -127,6 +127,7 @@ fn slot(kind: JobKind) -> usize {
         JobKind::Rebuild => 2,
         JobKind::ReadProfile => 3,
         JobKind::Export => 4,
+        JobKind::CheckDestination => 5,
     }
 }
 
@@ -256,6 +257,9 @@ pub struct World {
     pub now: Instant,
     /// The window has been told to close.
     pub closed: bool,
+    /// Every effect but `Repaint` the session has asked of the window, in
+    /// order, until a test takes them.
+    pub effects: Vec<Effect>,
     budget: u64,
     /// Last, so that it is deleted after the session has stopped: fields
     /// are dropped in order, and the save queue finishes what it owns when
@@ -285,6 +289,7 @@ impl World {
             mem,
             now: Instant::now(),
             closed: false,
+            effects: Vec::new(),
             budget,
         }
     }
@@ -337,13 +342,21 @@ impl World {
     // ------------------------------------------------------------ driving
 
     pub fn act(&mut self, action: Action) {
-        self.session.act(action, self.now);
+        let effects = self.session.act(action, self.now);
+        self.keep(effects);
     }
 
     pub fn pump(&mut self) {
-        if self.session.pump(self.now).contains(&Effect::CloseWindow) {
+        let effects = self.session.pump(self.now);
+        if effects.contains(&Effect::CloseWindow) {
             self.closed = true;
         }
+        self.keep(effects);
+    }
+
+    fn keep(&mut self, effects: Vec<Effect>) {
+        let wanted = effects.into_iter().filter(|e| *e != Effect::Repaint);
+        self.effects.extend(wanted);
     }
 
     /// Lets the autosave's clock run on by `ms`, and pumps.

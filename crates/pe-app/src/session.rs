@@ -32,11 +32,12 @@ use crate::photo_state::{
     Unsaved, may_leave,
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
-use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
+use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportSpec, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
-    ScanType, TileCache, resolve_effective_input_profile, resolve_export, resolve_input_profile,
+    Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, InputProfileChoice,
+    Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, resolve_effective_input_profile,
+    resolve_export, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -77,8 +78,20 @@ pub enum Action {
     CloseAnyway,
     /// The user thought better of closing.
     CancelClose,
+    /// Say what is at `dest` before exporting there, making `folder` first
+    /// (S2-F1): the export window's file work, done by the worker. The
+    /// answer comes back as [`Effect::DestinationChecked`].
+    CheckDestination {
+        folder: PathBuf,
+        dest: PathBuf,
+    },
     /// Export the open photo (Task 16).
     Export(ExportRequest),
+    /// *Replace* in the top bar, for an export whose destination changed
+    /// after it was chosen (S2-F1): check it again, then export.
+    ReplaceAgain,
+    /// *Cancel* there: that export is dropped.
+    CancelReplaceAgain,
     /// Stop the running export and drop those waiting.
     CancelExports,
     /// The last export's result has been seen.
@@ -94,6 +107,8 @@ pub struct ExportRequest {
     /// Whether to write the details into the file.
     pub include_details: bool,
     pub dest: PathBuf,
+    /// What the user agreed to at `dest` when choosing it (S2-F1).
+    pub expected: Destination,
 }
 
 /// Where exporting stands, for the window.
@@ -105,6 +120,9 @@ pub struct ExportStatus {
     pub queued: usize,
     /// The last one's result, until dismissed: where it went, or why not.
     pub last: Option<Result<PathBuf, String>>,
+    /// An export whose destination changed after it was chosen, waiting
+    /// for *Replace* or *Cancel* (S2-F1): its destination.
+    pub confirm_again: Option<PathBuf>,
 }
 
 impl fmt::Debug for Action {
@@ -129,7 +147,10 @@ impl fmt::Debug for Action {
             Action::RequestClose => "RequestClose",
             Action::CloseAnyway => "CloseAnyway",
             Action::CancelClose => "CancelClose",
+            Action::CheckDestination { .. } => "CheckDestination",
             Action::Export(_) => "Export",
+            Action::ReplaceAgain => "ReplaceAgain",
+            Action::CancelReplaceAgain => "CancelReplaceAgain",
             Action::CancelExports => "CancelExports",
             Action::DismissExportResult => "DismissExportResult",
         };
@@ -147,6 +168,13 @@ pub enum Effect {
     DisplayProfileRead {
         monitor: MonitorId,
         profile: IccProfile,
+    },
+    /// What is at `dest`, as asked by [`Action::CheckDestination`] for the
+    /// open photo (S2-F1); whether a `.replaced` name is left (S2-F3).
+    DestinationChecked {
+        dest: PathBuf,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
     },
 }
 
@@ -326,13 +354,23 @@ pub struct SessionView<'a> {
 }
 
 /// Exports: the one running and those waiting behind it, all from the
-/// same opening (Task 16).
+/// same opening (Task 16); those whose destination changed while they
+/// waited, until answered (S2-F1); and the destination checks asked for.
 #[derive(Default)]
 struct Exports {
     running: Option<RunningExport>,
-    waiting: VecDeque<(PhotoId, Job)>,
+    waiting: VecDeque<(PhotoId, ExportJob, Destination)>,
     last: Option<Result<PathBuf, String>>,
     next_id: u64,
+    /// Asked again in the top bar, the first one shown. Each keeps the
+    /// document as it was when the export was asked for (B6).
+    asking: VecDeque<AskAgain>,
+    /// The export window's newest destination check: its token and the
+    /// destination. An older one's answer is dropped.
+    window_check: Option<(u64, PathBuf)>,
+    next_check: u64,
+    /// Answers for the window, handed over at the next pump.
+    checked: Vec<Effect>,
 }
 
 impl Exports {
@@ -341,10 +379,46 @@ impl Exports {
     }
 }
 
+/// Everything an export is made from, kept so that it can run again
+/// unchanged (S2-F1). Level 0 only, shared, never copied (R2-B4).
+#[derive(Clone)]
+struct ExportJob {
+    renderer: Arc<Renderer>,
+    scan: Scan,
+    doc: Arc<EditDoc>,
+    spec: ExportSpec,
+    meta: Option<ExportMeta>,
+    dest: PathBuf,
+}
+
+impl ExportJob {
+    fn job(&self, id: u64, expected: Destination) -> Job {
+        Job::Export {
+            id,
+            renderer: Arc::clone(&self.renderer),
+            scan: self.scan.clone(),
+            doc: Arc::clone(&self.doc),
+            spec: self.spec.clone(),
+            meta: self.meta.clone(),
+            dest: self.dest.clone(),
+            expected,
+        }
+    }
+}
+
 struct RunningExport {
     id: u64,
     photo: PhotoId,
     progress: f32,
+    export: ExportJob,
+}
+
+/// An export refused because its destination changed after it was chosen
+/// (S2-F1). `check`: the token of the check *Replace* started, if any.
+struct AskAgain {
+    photo: PhotoId,
+    export: ExportJob,
+    check: Option<u64>,
 }
 
 struct OpenPhoto {
@@ -709,7 +783,13 @@ impl Session {
                     }
                 }
             }
+            Action::CheckDestination { folder, dest } => self.check_destination(folder, dest),
             Action::Export(request) => self.export(request, now),
+            Action::ReplaceAgain => self.replace_again(),
+            Action::CancelReplaceAgain => {
+                // A check already under way is answered to nobody.
+                self.exports.asking.pop_front();
+            }
             Action::CancelExports => {
                 self.exports.waiting.clear();
                 self.worker.cancel_export();
@@ -756,6 +836,7 @@ impl Session {
             .drain(..)
             .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
             .collect();
+        effects.append(&mut self.exports.checked);
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
         }
@@ -841,6 +922,7 @@ impl Session {
                 running: self.exports.running.as_ref().map(|r| r.progress),
                 queued: self.exports.waiting.len(),
                 last: self.exports.last.clone(),
+                confirm_again: self.exports.asking.front().map(|a| a.export.dest.clone()),
             },
         }
     }
@@ -891,9 +973,7 @@ impl Session {
         // Level 0 only, shared, never copied (R2-B4).
         let scan = photo.scan.level0_only();
         let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&self.cache)));
-        self.exports.next_id += 1;
-        let job = Job::Export {
-            id: self.exports.next_id,
+        let export = ExportJob {
             renderer,
             scan,
             doc,
@@ -901,7 +981,9 @@ impl Session {
             meta: request.include_details.then_some(request.details),
             dest: request.dest,
         };
-        self.exports.waiting.push_back((id, job));
+        self.exports
+            .waiting
+            .push_back((id, export, request.expected));
         if self.exports.running.is_none() {
             self.start_next_export();
         }
@@ -909,18 +991,108 @@ impl Session {
     }
 
     fn start_next_export(&mut self) {
-        let Some((photo, job)) = self.exports.waiting.pop_front() else {
+        let Some((photo, export, expected)) = self.exports.waiting.pop_front() else {
             return;
         };
-        let Job::Export { id, .. } = &job else {
-            return;
-        };
+        self.exports.next_id += 1;
+        let id = self.exports.next_id;
+        self.worker.submit(export.job(id, expected));
         self.exports.running = Some(RunningExport {
-            id: *id,
+            id,
             photo,
             progress: 0.0,
+            export,
         });
-        self.worker.submit(job);
+    }
+
+    /// Asks the worker what is at `dest`, for the export window, making
+    /// `folder` first (S2-F1, R-C6). The answer is for the open photo only.
+    fn check_destination(&mut self, folder: PathBuf, dest: PathBuf) {
+        let Some(photo) = &self.open else {
+            return;
+        };
+        self.exports.next_check += 1;
+        let token = self.exports.next_check;
+        self.exports.window_check = Some((token, dest.clone()));
+        self.worker.submit(Job::CheckDestination {
+            photo: photo.state.photo,
+            folder,
+            dest,
+            token,
+            scan: photo.scan.level0_only(),
+        });
+    }
+
+    /// *Replace*, for the export asked about in the top bar: its
+    /// destination is checked again before it runs again (S2-F1, B6).
+    fn replace_again(&mut self) {
+        self.exports.next_check += 1;
+        let token = self.exports.next_check;
+        let Some(asking) = self.exports.asking.front_mut() else {
+            return;
+        };
+        if asking.check.is_some() {
+            return;
+        }
+        asking.check = Some(token);
+        let dest = asking.export.dest.clone();
+        self.worker.submit(Job::CheckDestination {
+            photo: asking.photo,
+            folder: dest.parent().map(Path::to_path_buf).unwrap_or_default(),
+            dest,
+            token,
+            scan: asking.export.scan.clone(),
+        });
+    }
+
+    /// The worker's answer about a destination: for the window, if it is
+    /// the window's newest check and the photo is still the one open; for
+    /// the export asked about in the top bar, if it is that one's check.
+    fn destination_checked(
+        &mut self,
+        photo: PhotoId,
+        token: u64,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
+    ) {
+        if let Some((_, dest)) = self.exports.window_check.take_if(|(t, _)| *t == token) {
+            if self.open.as_ref().is_some_and(|o| o.state.photo == photo) {
+                self.exports.checked.push(Effect::DestinationChecked {
+                    dest,
+                    result,
+                    room_to_keep,
+                });
+            }
+            return;
+        }
+        let asked = |a: &AskAgain| a.check == Some(token) && a.photo == photo;
+        if !self.exports.asking.front().is_some_and(asked) {
+            return;
+        }
+        let Some(asking) = self.exports.asking.pop_front() else {
+            return;
+        };
+        let expected = match result {
+            // The name is free now: no question to ask.
+            Ok(DestinationNow::Absent) => Destination::Absent,
+            Ok(DestinationNow::Present(stamp)) if room_to_keep => Destination::Confirmed(stamp),
+            Ok(DestinationNow::Present(_)) => {
+                let full = EngineError::TooManyKept(asking.export.dest);
+                self.exports.last = Some(Err(full.to_string()));
+                return;
+            }
+            Ok(DestinationNow::Unusable(why)) | Err(why) => {
+                self.exports.last = Some(Err(why));
+                return;
+            }
+        };
+        // The same export, of the document as it was.
+        self.exports
+            .waiting
+            .push_back((asking.photo, asking.export, expected));
+        if self.exports.running.is_none() {
+            self.start_next_export();
+        }
     }
 
     /// Whether the open photo may be exported, and if not, why.
@@ -1289,12 +1461,28 @@ impl Session {
                 }
             }
             Done::Exported { id, result } => {
-                if self.exports.running.as_ref().is_some_and(|r| r.id == id) {
-                    self.exports.running = None;
-                    self.exports.last = Some(result);
+                if let Some(running) = self.exports.running.take_if(|r| r.id == id) {
+                    match result {
+                        Ok(()) => self.exports.last = Some(Ok(running.export.dest)),
+                        // Kept, to be asked about in the top bar (B6).
+                        Err(ExportFailure::ConfirmAgain(_)) => {
+                            self.exports.asking.push_back(AskAgain {
+                                photo: running.photo,
+                                export: running.export,
+                                check: None,
+                            });
+                        }
+                        Err(ExportFailure::Other(why)) => self.exports.last = Some(Err(why)),
+                    }
                     self.start_next_export();
                 }
             }
+            Done::DestinationChecked {
+                photo,
+                token,
+                result,
+                room_to_keep,
+            } => self.destination_checked(photo, token, result, room_to_keep),
             Done::DisplayProfile { monitor, profile } => {
                 self.display_reads.push((monitor, profile));
             }

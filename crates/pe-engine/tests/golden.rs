@@ -22,8 +22,8 @@ mod common;
 use common::{MIB, load, progress, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry, InputProfileChoice, Linearizer,
-    Notice, OutputProfile, Renderer, ScanMemory, TileCache, classify, export,
+    Destination, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry, InputProfileChoice,
+    Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache, classify, export,
     resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
@@ -110,6 +110,7 @@ fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
         &spec,
         None,
         &dest,
+        Destination::Absent,
         &mem,
         &progress(&cancel),
     )

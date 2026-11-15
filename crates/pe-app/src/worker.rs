@@ -26,10 +26,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice, Linearizer, LoadHooks,
-    Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp,
-    TileCache, TileId, build_reduced, export, hash_source, load_scan_hooked, reduced_bytes_needed,
-    resolve_effective_input_profile, scan_bytes_needed,
+    Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice,
+    Linearizer, LoadHooks, Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory,
+    SourceFile, SourceStamp, TileCache, TileId, build_reduced, can_keep_old, destination_now,
+    export, hash_source, load_scan_hooked, reduced_bytes_needed, resolve_effective_input_profile,
+    scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -107,8 +108,9 @@ pub enum Job {
         request: u64,
         path: PathBuf,
     },
-    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`. The
-    /// session runs one at a time.
+    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`, if
+    /// what is there is still what the user agreed to (`expected`, S2-F1).
+    /// The session runs one at a time.
     Export {
         id: u64,
         renderer: Arc<Renderer>,
@@ -117,6 +119,18 @@ pub enum Job {
         spec: ExportSpec,
         meta: Option<ExportMeta>,
         dest: PathBuf,
+        expected: Destination,
+    },
+    /// Before an export is asked for: make `folder`, then say what is at
+    /// `dest` (S2-F1, R-C6), so the window does no file work. `scan`
+    /// (level 0 only) is the photo's, for refusing the scan itself by its
+    /// identity; it is let go before the answer is sent.
+    CheckDestination {
+        photo: PhotoId,
+        folder: PathBuf,
+        dest: PathBuf,
+        token: u64,
+        scan: Scan,
     },
     /// Remember `memory` for the folder of scans `folder`. `seq` orders the
     /// writes: one that has been overtaken by a newer one for the same
@@ -132,6 +146,17 @@ pub enum Job {
         monitor: MonitorId,
         source: ProfileSource,
     },
+}
+
+/// Why an export wasn't written. Typed, so that the session can ask again
+/// (B6).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportFailure {
+    /// What is at the name is not what was agreed to (S2-F1). Nothing was
+    /// written.
+    ConfirmAgain(PathBuf),
+    /// Anything else, as a sentence for the user.
+    Other(String),
 }
 
 /// Why a scan could not be checked against its stored hash.
@@ -199,10 +224,18 @@ pub enum Done {
         id: u64,
         fraction: f32,
     },
-    /// Where the export went, or why it didn't.
+    /// Whether the export was written, or why it wasn't.
     Exported {
         id: u64,
-        result: Result<PathBuf, String>,
+        result: Result<(), ExportFailure>,
+    },
+    /// What is at the destination asked about with `token`; whether a
+    /// `.replaced` name is left for a file there (S2-F3).
+    DestinationChecked {
+        photo: PhotoId,
+        token: u64,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
     },
     /// The colour profile of `monitor`'s screen (sRGB when it has none).
     DisplayProfile {
@@ -220,6 +253,7 @@ pub enum JobKind {
     Rebuild,
     ReadProfile,
     Export,
+    CheckDestination,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -552,6 +586,7 @@ impl Worker {
                 spec,
                 meta,
                 dest,
+                expected,
             } => {
                 let cancel = Arc::new(AtomicBool::new(false));
                 *lock(&self.shared.export) = Some(Arc::clone(&cancel));
@@ -560,19 +595,27 @@ impl Worker {
                 // hold a pool thread that tiles need. It renders its bands
                 // on the pool itself.
                 let spawned = thread::Builder::new().name("export".into()).spawn(move || {
-                    let result = shared.before_job(JobKind::Export, id).and_then(|()| {
-                        let report = |fraction: f32| {
-                            shared.send(Done::ExportProgress { id, fraction });
-                        };
-                        let p = Progress {
-                            report: &report,
-                            cancel: &cancel,
-                        };
-                        let meta = meta.as_ref();
-                        export(&renderer, &scan, &doc, &spec, meta, &dest, &shared.mem, &p)
-                            .map(|()| dest.clone())
-                            .map_err(|err| err.to_string())
-                    });
+                    let result = shared
+                        .before_job(JobKind::Export, id)
+                        .map_err(ExportFailure::Other)
+                        .and_then(|()| {
+                            let report = |fraction: f32| {
+                                shared.send(Done::ExportProgress { id, fraction });
+                            };
+                            let p = Progress {
+                                report: &report,
+                                cancel: &cancel,
+                            };
+                            let meta = meta.as_ref();
+                            let (mem, dest) = (&shared.mem, dest.as_path());
+                            export(&renderer, &scan, &doc, &spec, meta, dest, expected, mem, &p)
+                                .map_err(|err| match err {
+                                    EngineError::ConfirmAgain(at) => {
+                                        ExportFailure::ConfirmAgain(at)
+                                    }
+                                    err => ExportFailure::Other(err.to_string()),
+                                })
+                        });
                     // Level 0 is let go before the result is reported.
                     drop((renderer, scan, doc));
                     *lock(&shared.export) = None;
@@ -582,9 +625,33 @@ impl Worker {
                     *lock(&self.shared.export) = None;
                     self.shared.send(Done::Exported {
                         id,
-                        result: Err("Couldn't start the export.".into()),
+                        result: Err(ExportFailure::Other("Couldn't start the export.".into())),
                     });
                 }
+            }
+            Job::CheckDestination {
+                photo,
+                folder,
+                dest,
+                token,
+                scan,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.pool.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::CheckDestination, photo)
+                        .and_then(|()| check_destination(&folder, &dest, &scan));
+                    // Level 0 is let go before the answer is sent.
+                    drop(scan);
+                    let room_to_keep =
+                        !matches!(result, Ok(DestinationNow::Present(_))) || can_keep_old(&dest);
+                    shared.send(Done::DestinationChecked {
+                        photo,
+                        token,
+                        result,
+                        room_to_keep,
+                    });
+                });
             }
             Job::RememberFolder {
                 folder,
@@ -980,6 +1047,13 @@ fn rebuild(
 }
 
 /// A colour profile from a file, as a choice the document can hold.
+/// Makes `folder`, then says what is at `dest`: the file work the export
+/// window used to do itself (R-C6).
+fn check_destination(folder: &Path, dest: &Path, scan: &Scan) -> Result<DestinationNow, String> {
+    std::fs::create_dir_all(folder).map_err(|err| format!("Couldn't make the folder: {err}."))?;
+    Ok(destination_now(dest, scan))
+}
+
 fn read_profile(path: &Path) -> Result<InputProfileChoice, String> {
     /// The most a stored profile may be (the sidecar's own limit).
     const MAX_BYTES: u64 = 16 << 20;

@@ -1,7 +1,8 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
-use crate::install::{Placed, move_no_replace, put_in_place};
+use crate::error::name_of;
+use crate::install::{Left, NotPlaced, Placed, move_no_replace, put_in_place};
 use crate::source::{SourceStamp, stamp_at};
 use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
@@ -245,6 +246,85 @@ pub struct ExportHooks<'a> {
     /// For Replace: after the old file is set aside, before the export is
     /// put in its place.
     pub before_install: Option<&'a dyn Fn()>,
+    /// Put the export in place by copying, as on a disk that can't move
+    /// without replacing, from a source whose reads fail after the new
+    /// file is made (S2-F2, R-C7). Unix only: elsewhere the copy fails
+    /// before making its file.
+    #[doc(hidden)]
+    pub force_copy_failing_read: bool,
+}
+
+/// What is at an export's name now, by the export's own rules (S2-F1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DestinationNow {
+    Absent,
+    /// A file whose identity and modified time are known.
+    Present(SourceStamp),
+    /// Something there that can't be replaced safely: a folder, a broken
+    /// link, a file whose identity or time the system won't give, or the
+    /// scan itself. Why, as a sentence for the user.
+    Unusable(String),
+}
+
+/// What the user agreed to when choosing the export's name (S2-F1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Destination {
+    /// Nothing was there: nothing may be replaced.
+    Absent,
+    /// This file was there, and the user agreed to replace it.
+    Confirmed(SourceStamp),
+}
+
+/// What is at `dest` now, by the export's own rules (`symlink_metadata`,
+/// stamp, the scan's identity). Reads the disk: for the worker (R-C6).
+pub fn destination_now(dest: &Path, scan: &Scan) -> DestinationNow {
+    use std::io::ErrorKind;
+    let name = name_of(dest);
+    let unusable = DestinationNow::Unusable;
+    let link = match std::fs::symlink_metadata(dest) {
+        Ok(link) => link,
+        Err(err) if err.kind() == ErrorKind::NotFound => return DestinationNow::Absent,
+        Err(err) => {
+            return unusable(format!(
+                "Couldn't look at {name}: {err}. Choose a different name or folder."
+            ));
+        }
+    };
+    // What a link leads to; for anything else, the thing itself.
+    let target = match std::fs::metadata(dest) {
+        Ok(target) => target,
+        Err(_) if link.file_type().is_symlink() => {
+            return unusable(format!(
+                "{name} is a link to something that isn't there, so it can't be replaced. Choose a different name."
+            ));
+        }
+        Err(err) => {
+            return unusable(format!(
+                "Couldn't look at {name}: {err}. Choose a different name or folder."
+            ));
+        }
+    };
+    if link.is_dir() || target.is_dir() {
+        return unusable(format!(
+            "There is a folder called {name} there. Choose a different name."
+        ));
+    }
+    match known_stamp_at(dest) {
+        None => unusable(format!(
+            "This computer won't say exactly which file {name} is, so it can't be replaced safely. Choose a different name."
+        )),
+        Some(there) if may_be_the_scan(dest, scan, &there) => {
+            unusable(EngineError::WouldOverwriteScan.to_string())
+        }
+        Some(there) => DestinationNow::Present(there),
+    }
+}
+
+/// Whether a free `.replaced` name is left for `dest` (S2-F3, R-C18).
+/// Advisory: a name can be taken after this answer, so the export still
+/// decides when it sets the old file aside.
+pub fn can_keep_old(dest: &Path) -> bool {
+    (1..=MAX_KEPT).any(|n| std::fs::symlink_metadata(replaced_name(dest, n)).is_err())
 }
 
 /// Rows rendered together, in parallel.
@@ -260,6 +340,12 @@ const BANDS_AT_ONCE: usize = 4;
 /// or cancel that file, and only that file, is deleted (B3). `dest` is
 /// refused if it is the scan itself, checked by file identity before
 /// anything is written and again just before the rename.
+///
+/// `expected` is what the user agreed to at `dest` (S2-F1). If what is
+/// there when the export starts is not that (something there when nothing
+/// was, or a file other than the one agreed to, or that file changed),
+/// `ConfirmAgain` before anything is written. A file agreed to and since
+/// gone leaves nothing to replace.
 #[allow(clippy::too_many_arguments)]
 pub fn export(
     renderer: &Renderer,
@@ -268,6 +354,7 @@ pub fn export(
     spec: &ExportSpec,
     meta: Option<&ExportMeta>,
     dest: &Path,
+    expected: Destination,
     mem: &Arc<ScanMemory>,
     p: &Progress,
 ) -> Result<(), EngineError> {
@@ -278,6 +365,7 @@ pub fn export(
         spec,
         meta,
         dest,
+        expected,
         mem,
         p,
         &ExportHooks::default(),
@@ -294,6 +382,7 @@ pub fn export_hooked(
     spec: &ExportSpec,
     meta: Option<&ExportMeta>,
     dest: &Path,
+    expected: Destination,
     mem: &Arc<ScanMemory>,
     p: &Progress,
     hooks: &ExportHooks,
@@ -304,8 +393,19 @@ pub fn export_hooked(
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
     let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
-    // What is at `dest` now, which the user has agreed to replace.
+    // What is at `dest` now. It must be what the user agreed to when
+    // choosing the name (S2-F1): an export may wait in a queue, and the
+    // file there may have changed meanwhile. A file agreed to and since
+    // gone leaves nothing to replace.
     let approved = refuse_the_scan(dest, scan)?;
+    let as_agreed = match (expected, &approved) {
+        (_, None) => true,
+        (Destination::Absent, Some(_)) => false,
+        (Destination::Confirmed(agreed), Some(there)) => there.is_same_file(&agreed),
+    };
+    if !as_agreed {
+        return Err(EngineError::ConfirmAgain(dest.to_path_buf()));
+    }
     // Windows: the scan is held open without delete sharing, so the system
     // itself refuses a rename over it while the export runs.
     let _held = hold_scan(&scan.path);
@@ -370,18 +470,32 @@ fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<Option<SourceStamp>, Engi
     if std::fs::symlink_metadata(dest).is_err() {
         return Ok(None);
     }
-    let there = stamp_at(dest).filter(|s| s.modified_ms.is_some() && s.file_id.is_some());
-    let may_be_opened = match (scan.source.file_id, there.and_then(|s| s.file_id)) {
+    match known_stamp_at(dest) {
+        Some(there) if !may_be_the_scan(dest, scan, &there) => Ok(Some(there)),
+        _ => Err(EngineError::WouldOverwriteScan),
+    }
+}
+
+/// The file at `dest` now, if the system gives both its identity and its
+/// modified time.
+fn known_stamp_at(dest: &Path) -> Option<SourceStamp> {
+    stamp_at(dest).filter(|s| s.modified_ms.is_some() && s.file_id.is_some())
+}
+
+/// Whether `there`, the file at `dest`, is or may be the scan: the file
+/// opened, wherever it is now, or whatever has its name. Without the
+/// opened file's identity, any file may be.
+fn may_be_the_scan(dest: &Path, scan: &Scan, there: &SourceStamp) -> bool {
+    let may_be_opened = match (scan.source.file_id, there.file_id) {
         (Some(opened), Some(there)) => opened == there,
         _ => true,
     };
-    let has_its_name = same_file::is_same_file(dest, &scan.path).unwrap_or(false);
-    if may_be_opened || has_its_name {
-        Err(EngineError::WouldOverwriteScan)
-    } else {
-        Ok(there)
-    }
+    may_be_opened || same_file::is_same_file(dest, &scan.path).unwrap_or(false)
 }
+
+/// How many names a replaced file can be kept under: `.replaced` and
+/// `.replaced.2` to `.replaced.1000` (S2-F3).
+const MAX_KEPT: u32 = 1000;
 
 /// The `n`th name for a file set aside: `<dest>.replaced`, `.replaced.2`, …
 fn replaced_name(dest: &Path, n: u32) -> PathBuf {
@@ -393,24 +507,30 @@ fn replaced_name(dest: &Path, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Why the file at `dest` could not be set aside.
+enum NotSetAside {
+    /// Every `.replaced` name is taken (S2-F3).
+    NoNameLeft,
+    /// `Unsupported` on a disk that can't move without replacing.
+    Io(std::io::Error),
+}
+
 /// Moves what is at `dest` to the first free `.replaced` name, never
 /// replacing anything: where it is now and, if the system says, what it
-/// is. `None` if nothing is at `dest` now. `Unsupported` on a disk that
-/// can't move without replacing.
-fn set_aside(dest: &Path) -> std::io::Result<Option<(PathBuf, Option<SourceStamp>)>> {
+/// is. `None` if nothing is at `dest` now. A name taken is never
+/// overwritten, however late it was taken.
+fn set_aside(dest: &Path) -> Result<Option<(PathBuf, Option<SourceStamp>)>, NotSetAside> {
     use std::io::ErrorKind;
-    for n in 1..=1000 {
+    for n in 1..=MAX_KEPT {
         let aside = replaced_name(dest, n);
         match move_no_replace(dest, &aside) {
             Ok(moved) => return Ok(Some((aside, moved))),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
+            Err(err) => return Err(NotSetAside::Io(err)),
         }
     }
-    Err(std::io::Error::other(
-        "no free name to set the old file aside",
-    ))
+    Err(NotSetAside::NoNameLeft)
 }
 
 #[cfg(windows)]
@@ -501,23 +621,36 @@ impl TempFile {
                 // Gone: nothing to replace.
                 Ok(None) => None,
                 // Before anything has changed.
-                Err(err) if err.kind() == ErrorKind::Unsupported => {
+                Err(NotSetAside::NoNameLeft) => {
+                    return Err(EngineError::TooManyKept(dest.to_path_buf()));
+                }
+                Err(NotSetAside::Io(err)) if err.kind() == ErrorKind::Unsupported => {
                     return Err(EngineError::CantReplaceHere(dest.to_path_buf()));
                 }
-                Err(_) => return Err(failed()),
+                Err(NotSetAside::Io(_)) => return Err(failed()),
             },
         };
         if let Some(hook) = hooks.before_install {
             hook();
         }
-        match put_in_place(&self.path, dest) {
+        match put_in_place(&self.path, dest, hooks.force_copy_failing_read) {
             Ok(placed) => {
                 // A copy leaves this export's own temporary file, removed
                 // on drop; a move leaves nothing to remove.
                 self.committed = placed == Placed::Moved;
                 Ok(())
             }
-            Err(err) => {
+            // A copy that made its file and then failed (S2-F2). The file
+            // is left, emptied through its handle if it could be; a copy
+            // only runs where nothing could be set aside, so nothing was.
+            Err(NotPlaced {
+                left: left @ (Left::Emptied | Left::Incomplete),
+                ..
+            }) => Err(EngineError::LeftIncomplete {
+                dest: dest.to_path_buf(),
+                emptied: left == Left::Emptied,
+            }),
+            Err(NotPlaced { err, .. }) => {
                 // What was set aside goes back if its name is free again.
                 let kept_at = aside.filter(|aside| move_no_replace(aside, dest).is_err());
                 if err.kind() == ErrorKind::AlreadyExists || kept_at.is_some() {

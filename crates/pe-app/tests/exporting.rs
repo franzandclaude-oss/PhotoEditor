@@ -3,9 +3,13 @@
 mod common;
 use common::*;
 use pe_app::export::folder_memory::load_folder_memory;
-use pe_app::session::{Action, CloseStep, ExportRequest};
+use pe_app::export::window::{ExportWindow, ExportWindowResult};
+use pe_app::session::{Action, CloseStep, Effect, ExportRequest};
 use pe_app::worker::JobKind;
-use pe_engine::{ExportFormat, ExportSize, ExportSpec, InputProfileChoice, OutputProfile};
+use pe_engine::{
+    Destination, DestinationNow, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
+    OutputProfile, destination_now,
+};
 use pe_io::ExportMeta;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +34,7 @@ fn request(dest: &Path) -> ExportRequest {
         },
         include_details: true,
         dest: dest.to_path_buf(),
+        expected: Destination::Absent,
     }
 }
 
@@ -222,4 +227,265 @@ fn closing_while_exporting_asks_and_cancelling_leaves_no_part_file() {
     w.settle("the window to close", |w| w.closed);
     assert!(!out.join("a.tif").exists());
     assert_eq!(parts(&out), 0);
+}
+
+// S2-F1: the window does no file work; the session asks again when the
+// destination changed while the export waited.
+
+type Checked = (PathBuf, Result<DestinationNow, String>, bool);
+
+/// Takes the first destination answer the session has passed on, if any.
+fn take_checked(w: &mut World) -> Option<Checked> {
+    let at = w
+        .effects
+        .iter()
+        .position(|e| matches!(e, Effect::DestinationChecked { .. }))?;
+    match w.effects.remove(at) {
+        Effect::DestinationChecked {
+            dest,
+            result,
+            room_to_keep,
+        } => Some((dest, result, room_to_keep)),
+        _ => None,
+    }
+}
+
+fn has_checked(w: &World) -> bool {
+    w.effects
+        .iter()
+        .any(|e| matches!(e, Effect::DestinationChecked { .. }))
+}
+
+/// The export window for the open photo.
+fn window(w: &World) -> ExportWindow {
+    let view = w.session.view();
+    let photo = view.photo.as_ref().unwrap();
+    ExportWindow::new(photo, w.root.path().join("Export Presets"))
+}
+
+/// Presses *Export* in `window`, which must ask for a check, runs the
+/// check on the worker, and hands the answer back to the window.
+fn press_export(w: &mut World, window: &mut ExportWindow) -> Option<ExportWindowResult> {
+    let Some(ExportWindowResult::CheckDestination { folder, dest }) = window.press_export() else {
+        panic!("the window didn't ask the worker");
+    };
+    w.act(Action::CheckDestination { folder, dest });
+    w.settle("the destination check", has_checked);
+    let (dest, result, room_to_keep) = take_checked(w).unwrap();
+    window.destination_checked(&dest, result, room_to_keep)
+}
+
+fn stamp_now(w: &World, dest: &Path) -> pe_engine::SourceStamp {
+    let view = w.session.view();
+    match destination_now(dest, view.photo.unwrap().scan) {
+        DestinationNow::Present(stamp) => stamp,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn confirm_again(w: &World) -> Option<PathBuf> {
+    w.session.view().exports.confirm_again.clone()
+}
+
+#[test]
+fn export_window_does_no_file_work_on_the_ui_thread() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+
+    // A folder that isn't there yet: the window only asks.
+    let folder = w.root.path().join("not yet").join("made");
+    window.set_destination(&folder, "frame export.tif");
+    let dest = folder.join("frame export.tif");
+    let asked = window.press_export();
+    assert!(
+        matches!(
+            &asked,
+            Some(ExportWindowResult::CheckDestination { folder: f, dest: d })
+                if *f == folder && *d == dest
+        ),
+        "{asked:?}"
+    );
+    assert!(!folder.exists(), "the window made the folder itself");
+    // The worker makes it and says the name is free: export at once.
+    w.act(Action::CheckDestination {
+        folder: folder.clone(),
+        dest: dest.clone(),
+    });
+    w.settle("the destination check", has_checked);
+    assert_eq!(w.jobs.count(JobKind::CheckDestination), 1);
+    assert!(folder.is_dir());
+    let (at, result, room) = take_checked(&mut w).unwrap();
+    assert_eq!((&at, &result), (&dest, &Ok(DestinationNow::Absent)));
+    let go = window.destination_checked(&at, result, room);
+    let Some(ExportWindowResult::Export(request)) = go else {
+        panic!("{go:?}");
+    };
+    assert_eq!(
+        (request.dest.as_path(), request.expected),
+        (dest.as_path(), Destination::Absent)
+    );
+
+    // A file there: the window asks, and Replace agrees to that file.
+    fs::write(&dest, b"an old export").unwrap();
+    window.set_destination(&folder, "frame export.tif");
+    assert!(press_export(&mut w, &mut window).is_none());
+    let stamp = stamp_now(&w, &dest);
+    let go = window.press_replace();
+    let Some(ExportWindowResult::Export(request)) = go else {
+        panic!("{go:?}");
+    };
+    assert_eq!(request.expected, Destination::Confirmed(stamp));
+
+    // The scan itself, by the worker's identity check: refused, with why.
+    window.set_destination(scan.parent().unwrap(), "frame.tif");
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(
+        window
+            .message()
+            .is_some_and(|m| m.contains("original scan")),
+        "{:?}",
+        window.message()
+    );
+    assert!(window.press_replace().is_none());
+}
+
+#[test]
+fn a_full_set_of_kept_copies_is_said_before_exporting() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let out = exports_dir(&w);
+    let dest = out.join("full.tif");
+    fs::write(&dest, b"an old export").unwrap();
+    fs::write(out.join("full.tif.replaced"), b"kept").unwrap();
+    for n in 2..=1000 {
+        fs::write(out.join(format!("full.tif.replaced.{n}")), b"kept").unwrap();
+    }
+    window.set_destination(&out, "full.tif");
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(
+        window
+            .message()
+            .is_some_and(|m| m.starts_with("There are already 1,000 kept copies of full.tif")),
+        "{:?}",
+        window.message()
+    );
+    assert!(window.press_replace().is_none());
+}
+
+#[test]
+fn confirm_again_asks_in_the_top_bar_and_rechecks() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let out = exports_dir(&w);
+    let dest = out.join("old.tif");
+    fs::write(&dest, b"the one shown").unwrap();
+    let confirmed = ExportRequest {
+        expected: Destination::Confirmed(stamp_now(&w, &dest)),
+        ..request(&dest)
+    };
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(confirmed));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 1
+    });
+    // The photo is turned after the export was asked for: the export, and
+    // the one asked again, are of the photo as it was.
+    w.rotate();
+    // While it waits, another file takes the name.
+    let moved = out.join("moved away.tif");
+    fs::rename(&dest, &moved).unwrap();
+    fs::write(&dest, b"a different file").unwrap();
+    w.jobs.release(JobKind::Export);
+    w.settle("the question", |w| confirm_again(w).is_some());
+    assert_eq!(confirm_again(&w), Some(dest.clone()));
+    assert!(!running(&w));
+    assert_eq!(last(&w), None);
+    assert_eq!(fs::read(&dest).unwrap(), b"a different file");
+    assert_eq!(fs::read(&moved).unwrap(), b"the one shown");
+
+    // Replace: checked again on the worker, then exported over the file
+    // there now, which is kept.
+    w.act(Action::ReplaceAgain);
+    w.settle("the export", |w| last(w).is_some());
+    assert_eq!(last(&w), Some(Ok(dest.clone())));
+    assert_eq!(confirm_again(&w), None);
+    assert_eq!(w.jobs.count(JobKind::CheckDestination), 1);
+    assert_eq!(w.jobs.count(JobKind::Export), 2);
+    assert_eq!(
+        fs::read(out.join("old.tif.replaced")).unwrap(),
+        b"a different file"
+    );
+    assert_eq!(fs::read(&moved).unwrap(), b"the one shown");
+    let exported = pe_io::TiffSource::open(std::io::BufReader::new(fs::File::open(&dest).unwrap()))
+        .unwrap()
+        .image_page()
+        .clone();
+    assert_eq!((exported.width, exported.height), (300, 200));
+    // Nothing went to the window: this was the session's own check.
+    assert!(!has_checked(&w));
+}
+
+#[test]
+fn confirm_again_on_a_freed_name_exports_without_asking() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let out = exports_dir(&w);
+    let dest = out.join("new.tif");
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(request(&dest)));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 1
+    });
+    fs::write(&dest, b"arrived while waiting").unwrap();
+    w.jobs.release(JobKind::Export);
+    w.settle("the question", |w| confirm_again(w).is_some());
+    // Cancel drops it; asked again, it can be answered.
+    w.act(Action::CancelReplaceAgain);
+    assert_eq!(confirm_again(&w), None);
+    assert_eq!(fs::read(&dest).unwrap(), b"arrived while waiting");
+
+    w.jobs.hold(JobKind::Export);
+    w.act(Action::Export(request(&dest)));
+    w.settle("the export to start", |w| {
+        w.jobs.waiting(JobKind::Export) == 2
+    });
+    w.jobs.release(JobKind::Export);
+    w.settle("the question", |w| confirm_again(w).is_some());
+    // The file goes before Replace is pressed: the name is free, so it is
+    // exported without asking, and nothing is kept.
+    fs::remove_file(&dest).unwrap();
+    w.act(Action::ReplaceAgain);
+    w.settle("the export", |w| last(w).is_some());
+    assert_eq!(last(&w), Some(Ok(dest.clone())));
+    assert!(!out.join("new.tif.replaced").exists());
+    assert_eq!(parts(&out), 0);
+}
+
+#[test]
+fn a_destination_reply_for_another_photo_is_ignored() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 300, 200);
+    let b = w.scan("b.tif", 310, 200);
+    w.open(&a);
+    let out = w.root.path().join("made by the check");
+    let dest = out.join("a.tif");
+    w.jobs.hold(JobKind::CheckDestination);
+    w.act(Action::CheckDestination {
+        folder: out.clone(),
+        dest: dest.clone(),
+    });
+    w.settle("the check to start", |w| {
+        w.jobs.waiting(JobKind::CheckDestination) == 1
+    });
+    w.open(&b);
+    w.jobs.release(JobKind::CheckDestination);
+    w.settle("the check to run", |_| out.is_dir());
+    w.pump_for(200);
+    assert!(!has_checked(&w), "{:?}", w.effects);
 }

@@ -5,7 +5,10 @@ use crate::export::dialog::{default_export_folder, initial_meta};
 use crate::export::presets::{ExportPreset, default_filename, load_presets, save_preset};
 use crate::session::{ExportRequest, PhotoView};
 use eframe::egui::{self, Align2, ComboBox, DragValue, RichText};
-use pe_engine::{ExportFormat, ExportSize, ExportSpec, OutputProfile, resolve_export};
+use pe_engine::{
+    Destination, DestinationNow, EngineError, ExportFormat, ExportSize, ExportSpec, OutputProfile,
+    SourceStamp, resolve_export,
+};
 use pe_io::{ExportMeta, parse_filename};
 use std::path::{Path, PathBuf};
 
@@ -23,8 +26,10 @@ pub struct ExportWindow {
     include_details: bool,
     /// The details were guessed from the file name.
     guessed: bool,
-    /// Asking "Replace <name>?".
-    confirm_replace: bool,
+    /// Waiting for the worker to say what is at this destination (S2-F1).
+    checking: Option<PathBuf>,
+    /// Asking "Replace <name>?" about this file, the one the worker found.
+    confirm_replace: Option<SourceStamp>,
     new_preset_name: String,
     message: Option<String>,
     scan: PathBuf,
@@ -33,7 +38,14 @@ pub struct ExportWindow {
 }
 
 /// What the window asks for.
+#[derive(Debug)]
 pub enum ExportWindowResult {
+    /// Make `folder` and say what is at `dest` (on the worker, S2-F1);
+    /// the answer goes to [`ExportWindow::destination_checked`].
+    CheckDestination {
+        folder: PathBuf,
+        dest: PathBuf,
+    },
     Export(ExportRequest),
     Close,
 }
@@ -81,7 +93,8 @@ impl ExportWindow {
             include_details: !photo.remembered.meta.is_empty(),
             details,
             guessed,
-            confirm_replace: false,
+            checking: None,
+            confirm_replace: None,
             new_preset_name: String::new(),
             message: None,
             version_count: names.len(),
@@ -129,7 +142,7 @@ impl ExportWindow {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                if self.confirm_replace {
+                if self.confirm_replace.is_some() {
                     result = self.replace_question(ui);
                 } else {
                     result = self.settings(ui, image);
@@ -149,22 +162,91 @@ impl ExportWindow {
         let mut result = None;
         ui.horizontal(|ui| {
             if ui.button("Replace").clicked() {
-                result = Some(ExportWindowResult::Export(self.request()));
+                result = self.replace_clicked();
             }
             if ui.button("Cancel").clicked() {
-                self.confirm_replace = false;
+                self.confirm_replace = None;
             }
         });
         result
     }
 
-    fn request(&self) -> ExportRequest {
+    /// Replace pressed: export, agreeing to replace the file the worker
+    /// found there, and only that file (S2-F1).
+    fn replace_clicked(&mut self) -> Option<ExportWindowResult> {
+        let stamp = self.confirm_replace.take()?;
+        Some(ExportWindowResult::Export(
+            self.request(Destination::Confirmed(stamp)),
+        ))
+    }
+
+    fn request(&self, expected: Destination) -> ExportRequest {
         ExportRequest {
             spec: self.spec.clone(),
             details: self.details.clone(),
             include_details: self.include_details,
             dest: self.dest(),
+            expected,
         }
+    }
+
+    /// The worker's answer to [`ExportWindowResult::CheckDestination`].
+    pub fn destination_checked(
+        &mut self,
+        dest: &Path,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
+    ) -> Option<ExportWindowResult> {
+        // Only the answer for what is being asked about now.
+        if self.checking.as_deref() != Some(dest) {
+            return None;
+        }
+        self.checking = None;
+        if dest != self.dest() {
+            return None;
+        }
+        match result {
+            Ok(DestinationNow::Absent) => Some(ExportWindowResult::Export(
+                self.request(Destination::Absent),
+            )),
+            Ok(DestinationNow::Present(stamp)) if room_to_keep => {
+                self.confirm_replace = Some(stamp);
+                None
+            }
+            Ok(DestinationNow::Present(_)) => {
+                self.message = Some(EngineError::TooManyKept(dest.to_path_buf()).to_string());
+                None
+            }
+            Ok(DestinationNow::Unusable(why)) | Err(why) => {
+                self.message = Some(why);
+                None
+            }
+        }
+    }
+
+    /// Tests: where to export, as if chosen.
+    #[doc(hidden)]
+    pub fn set_destination(&mut self, folder: &Path, file_name: &str) {
+        self.folder = folder.to_path_buf();
+        self.file_name = file_name.to_string();
+    }
+
+    /// Tests: *Export* pressed.
+    #[doc(hidden)]
+    pub fn press_export(&mut self) -> Option<ExportWindowResult> {
+        self.export_clicked()
+    }
+
+    /// Tests: *Replace* pressed, while the window asks.
+    #[doc(hidden)]
+    pub fn press_replace(&mut self) -> Option<ExportWindowResult> {
+        self.replace_clicked()
+    }
+
+    /// Tests: the message the window shows, if any.
+    #[doc(hidden)]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, image: (u32, u32, u8)) -> Option<ExportWindowResult> {
@@ -395,9 +477,13 @@ impl ExportWindow {
         let mut result = None;
         ui.horizontal(|ui| {
             let ok = resolve_export(&self.spec, image.0, image.1, image.2).is_ok()
-                && !self.file_name.trim().is_empty();
+                && !self.file_name.trim().is_empty()
+                && self.checking.is_none();
             if ui.add_enabled(ok, egui::Button::new("Export")).clicked() {
                 result = self.export_clicked();
+            }
+            if self.checking.is_some() {
+                ui.label(RichText::new("Checking…").weak());
             }
             if ui.button("Cancel").clicked() {
                 result = Some(ExportWindowResult::Close);
@@ -406,32 +492,20 @@ impl ExportWindow {
         result
     }
 
-    /// Export pressed: refuses the scan itself, makes the folder, and asks
-    /// before replacing a file.
+    /// Export pressed: no file work here (R-C6, B6). The worker makes the
+    /// folder and says what is at the name; the answer comes back to
+    /// [`Self::destination_checked`], which exports, asks before replacing,
+    /// or says why not (the scan itself, a folder, a broken link).
     fn export_clicked(&mut self) -> Option<ExportWindowResult> {
+        if self.checking.is_some() {
+            return None;
+        }
         let dest = self.dest();
-        if is_the_scan(&dest, &self.scan) {
-            self.message = Some(
-                "That would overwrite your original scan. Choose a different name or folder."
-                    .into(),
-            );
-            return None;
-        }
-        if let Err(err) = std::fs::create_dir_all(&self.folder) {
-            self.message = Some(format!("Couldn't make the folder: {err}."));
-            return None;
-        }
-        if dest.exists() {
-            self.confirm_replace = true;
-            return None;
-        }
-        Some(ExportWindowResult::Export(self.request()))
+        self.message = None;
+        self.checking = Some(dest.clone());
+        Some(ExportWindowResult::CheckDestination {
+            folder: self.folder.clone(),
+            dest,
+        })
     }
-}
-
-/// Whether `dest` names the scan, as far as the paths show. The export
-/// itself checks by file identity as well.
-fn is_the_scan(dest: &Path, scan: &Path) -> bool {
-    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
-    dest == scan || (canonical(dest).is_some() && canonical(dest) == canonical(scan))
 }

@@ -208,8 +208,8 @@ use common::{MIB, load, progress, write_file};
 use pe_color::IccProfile;
 use pe_color::precision::{NEAR_BLACK_MAX_ERROR_U16, NEAR_BLACK_THRESHOLD_U16};
 use pe_engine::{
-    EditDoc, ExportHooks, Geometry, Linearizer, Renderer, Scan, ScanMemory, TileCache, export,
-    export_hooked,
+    Destination, DestinationNow, EditDoc, ExportHooks, Geometry, Linearizer, Renderer, Scan,
+    ScanMemory, SourceStamp, TileCache, can_keep_old, destination_now, export, export_hooked,
 };
 use pe_io::{SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, pattern, write_tiff};
@@ -263,6 +263,7 @@ impl Fixture {
             spec,
             None,
             dest,
+            agreed(&self.scan, dest),
             &self.mem,
             &progress(&cancel),
         )
@@ -287,6 +288,15 @@ fn read_tiff(path: &Path) -> (TiffSource<BufReader<fs::File>>, Samples) {
     let page = tiff.image_page().clone();
     let samples = tiff.read_rows(page.index, 0, page.height).unwrap();
     (tiff, samples)
+}
+
+/// What a user choosing `dest` now agrees to: the file there, if it may be
+/// replaced, or nothing.
+fn agreed(scan: &Scan, dest: &Path) -> Destination {
+    match destination_now(dest, scan) {
+        DestinationNow::Present(stamp) => Destination::Confirmed(stamp),
+        _ => Destination::Absent,
+    }
 }
 
 fn leftovers(dir: &Path) -> Vec<String> {
@@ -525,6 +535,7 @@ fn failed_export_leaves_no_partial_file() {
         &tiff,
         None,
         &dest,
+        agreed(&f.scan, &dest),
         &f.mem,
         &p,
     );
@@ -544,7 +555,9 @@ fn concurrent_exports_to_one_destination() {
     });
     // Both start with the name free. Whichever finishes first is put in
     // place; the other then finds a file it did not agree to replace and
-    // leaves it (R6-B1). Before, the second replaced the first.
+    // leaves it (R6-B1). Before, the second replaced the first. If the
+    // second starts only after the first is in place, it is refused before
+    // it begins (S2-F1): nothing there was agreed to.
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = docs
             .iter()
@@ -559,13 +572,11 @@ fn concurrent_exports_to_one_destination() {
             matches!(
                 r,
                 Err(EngineError::DestinationChanged { kept_at: None, .. })
+                    | Err(EngineError::ConfirmAgain(_))
             )
         })
         .count();
-    assert!(
-        (done, kept) == (1, 1) || (done, kept) == (2, 0),
-        "{results:?}"
-    );
+    assert_eq!((done, kept), (1, 1), "{results:?}");
     let (tiff_file, _) = read_tiff(&dest);
     let page = tiff_file.image_page();
     assert!(matches!((page.width, page.height), (120, 80) | (80, 120)));
@@ -592,6 +603,7 @@ fn cancelled_export(f: &Fixture, dest: &Path) -> Result<(), EngineError> {
         &tiff,
         None,
         dest,
+        agreed(&f.scan, dest),
         &f.mem,
         &p,
     )
@@ -642,6 +654,7 @@ fn hooked(f: &Fixture, dest: &Path, hooks: &ExportHooks) -> Result<(), EngineErr
         &tiff,
         None,
         dest,
+        agreed(&f.scan, dest),
         &f.mem,
         &progress(&cancel),
         hooks,
@@ -773,6 +786,7 @@ fn without_the_scans_identity_an_existing_file_is_never_replaced() {
             &tiff,
             None,
             dest,
+            agreed(&scan, dest),
             &f.mem,
             &progress(&cancel),
         )
@@ -1001,6 +1015,7 @@ fn oversized_jpeg_is_refused_before_allocation() {
         &jpeg,
         None,
         &dest,
+        Destination::Absent,
         &small,
         &progress(&cancel),
     );
@@ -1018,6 +1033,7 @@ fn oversized_jpeg_is_refused_before_allocation() {
         &tiff,
         None,
         &tiff_dest,
+        Destination::Absent,
         &small,
         &progress(&cancel),
     )
@@ -1162,4 +1178,239 @@ fn export_rows_match_one_row_at_a_time() {
         let (_, have) = read_tiff(&dest);
         assert!(have == want, "{depth:?} {chan:?} → {:?}", s.profile);
     }
+}
+
+// S2-F1 to S2-F3: the stage 1 sign-off's conditions for export.
+
+/// Exports with what the user agreed to when choosing `dest`.
+fn agreed_to(
+    f: &Fixture,
+    dest: &Path,
+    expected: Destination,
+    hooks: &ExportHooks,
+) -> Result<(), EngineError> {
+    let cancel = AtomicBool::new(false);
+    let tiff = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
+    export_hooked(
+        &f.renderer,
+        &f.scan,
+        &EditDoc::default(),
+        &tiff,
+        None,
+        dest,
+        expected,
+        &f.mem,
+        &progress(&cancel),
+        hooks,
+    )
+}
+
+/// What the window would be told about `dest` now: it must be a file that
+/// may be replaced.
+fn present(f: &Fixture, dest: &Path) -> SourceStamp {
+    match destination_now(dest, &f.scan) {
+        DestinationNow::Present(stamp) => stamp,
+        other => panic!("{dest:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn confirmed_replace_refuses_a_file_changed_while_waiting() {
+    // The reviewer's check: Replace confirmed on old.tif, then, while the
+    // job waits, another file takes its name.
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("old.tif");
+    fs::write(&dest, b"the one shown").unwrap();
+    let confirmed = Destination::Confirmed(present(&f, &dest));
+    let moved = f.out("moved away.tif");
+    fs::rename(&dest, &moved).unwrap();
+    fs::write(&dest, b"a different file").unwrap();
+    let got = agreed_to(&f, &dest, confirmed, &ExportHooks::default());
+    assert!(
+        matches!(&got, Err(EngineError::ConfirmAgain(at)) if *at == dest),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&moved).unwrap(), b"the one shown");
+    assert_eq!(fs::read(&dest).unwrap(), b"a different file");
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn the_same_file_changed_in_place_while_waiting_is_asked_again() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("old.tif");
+    fs::write(&dest, b"the one shown").unwrap();
+    let confirmed = Destination::Confirmed(present(&f, &dest));
+    // The same file, written to: only its modified time changes.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&dest)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let got = agreed_to(&f, &dest, confirmed, &ExportHooks::default());
+    assert!(
+        matches!(&got, Err(EngineError::ConfirmAgain(at)) if *at == dest),
+        "{got:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"the one shown");
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn absent_destination_refuses_a_file_that_appeared() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("new.tif");
+    assert_eq!(destination_now(&dest, &f.scan), DestinationNow::Absent);
+    fs::write(&dest, b"arrived while waiting").unwrap();
+    let got = agreed_to(&f, &dest, Destination::Absent, &ExportHooks::default());
+    assert!(
+        matches!(&got, Err(EngineError::ConfirmAgain(at)) if *at == dest),
+        "{got:?}"
+    );
+    assert!(got.unwrap_err().to_string().contains("new.tif"));
+    assert_eq!(fs::read(&dest).unwrap(), b"arrived while waiting");
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn a_confirmed_file_gone_while_waiting_is_simply_not_there_to_replace() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("old.tif");
+    fs::write(&dest, b"the one shown").unwrap();
+    let confirmed = Destination::Confirmed(present(&f, &dest));
+    fs::remove_file(&dest).unwrap();
+    agreed_to(&f, &dest, confirmed, &ExportHooks::default()).unwrap();
+    assert!(is_tiff_export(&dest));
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn destination_now_names_folders_broken_links_and_the_scan_unusable() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let unusable = |dest: &Path| match destination_now(dest, &f.scan) {
+        DestinationNow::Unusable(why) => why,
+        other => panic!("{dest:?}: {other:?}"),
+    };
+    // Nothing there, and an ordinary file.
+    assert_eq!(
+        destination_now(&f.out("free.tif"), &f.scan),
+        DestinationNow::Absent
+    );
+    let file = f.out("file.tif");
+    fs::write(&file, b"an old export").unwrap();
+    assert!(matches!(
+        destination_now(&file, &f.scan),
+        DestinationNow::Present(s) if s.len == 13
+    ));
+    // A folder.
+    let folder = f.out("folder.tif");
+    fs::create_dir(&folder).unwrap();
+    assert!(unusable(&folder).contains("folder"));
+    // A link to nothing.
+    #[cfg(unix)]
+    {
+        let dangling = f.out("dangling.tif");
+        std::os::unix::fs::symlink(f.out("nowhere.tif"), &dangling).unwrap();
+        assert!(unusable(&dangling).contains("link"));
+    }
+    // The scan itself, by its name and through a hard link.
+    let scan = EngineError::WouldOverwriteScan.to_string();
+    assert_eq!(unusable(&f.scan.path), scan);
+    let hard = f.out("hard link.tif");
+    fs::hard_link(&f.scan.path, &hard).unwrap();
+    assert_eq!(unusable(&hard), scan);
+    // A file whose identity is unknown could be the scan.
+    let mut unknown = f.scan.clone();
+    unknown.source.file_id = None;
+    assert!(matches!(
+        destination_now(&file, &unknown),
+        DestinationNow::Unusable(_)
+    ));
+}
+
+/// S2-F2, by the hook that makes the export copy into place from a source
+/// whose reads fail after the new file is made (R-C7).
+#[cfg(unix)]
+#[test]
+fn a_failed_copy_names_what_it_left() {
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    let dest = f.out("copied.tif");
+    let hooks = ExportHooks {
+        force_copy_failing_read: true,
+        ..ExportHooks::default()
+    };
+    let got = agreed_to(&f, &dest, Destination::Absent, &hooks);
+    assert!(
+        matches!(
+            &got,
+            Err(EngineError::LeftIncomplete { dest: at, emptied: true }) if *at == dest
+        ),
+        "{got:?}"
+    );
+    let message = got.unwrap_err().to_string();
+    assert_eq!(
+        message,
+        "Couldn't finish saving copied.tif: an empty file was left with that name. \
+         Delete it, or export under a new name."
+    );
+    // Empty, or not there at all; never a part of the export.
+    assert!(fs::metadata(&dest).map_or(true, |m| m.len() == 0));
+    assert_eq!(fs::read(&f.scan.path).unwrap(), before);
+    // The export's own temporary file is gone; nothing else was touched.
+    assert!(leftovers(f.dir.path()).is_empty());
+}
+
+#[test]
+fn kept_copies_are_never_overwritten_and_running_out_says_so() {
+    // The reviewer's check: with every `.replaced` name taken, Replace is
+    // refused, and no kept copy is overwritten.
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let dest = f.out("dest.tif");
+    fs::write(&dest, b"old export").unwrap();
+    let kept: Vec<(PathBuf, Vec<u8>)> = (1..=1000u32)
+        .map(|n| {
+            let name = match n {
+                1 => "dest.tif.replaced".to_string(),
+                n => format!("dest.tif.replaced.{n}"),
+            };
+            (f.out(&name), format!("kept {n}").into_bytes())
+        })
+        .collect();
+    // Room while one name is free.
+    for (path, bytes) in &kept[..999] {
+        fs::write(path, bytes).unwrap();
+    }
+    assert!(can_keep_old(&dest));
+    let (last, bytes) = &kept[999];
+    fs::write(last, bytes).unwrap();
+    assert!(!can_keep_old(&dest));
+    let confirmed = Destination::Confirmed(present(&f, &dest));
+    let got = agreed_to(&f, &dest, confirmed, &ExportHooks::default());
+    assert!(
+        matches!(&got, Err(EngineError::TooManyKept(at)) if *at == dest),
+        "{got:?}"
+    );
+    assert_eq!(
+        got.unwrap_err().to_string(),
+        "There are already 1,000 kept copies of dest.tif (files ending .replaced). \
+         Delete some, or export under a new name."
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"old export");
+    for (path, bytes) in &kept {
+        assert_eq!(&fs::read(path).unwrap(), bytes, "{path:?}");
+    }
+    let parts = fs::read_dir(f.dir.path())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".part")
+        })
+        .count();
+    assert_eq!(parts, 0);
 }

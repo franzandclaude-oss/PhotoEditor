@@ -52,6 +52,9 @@ pub struct PhotoEditorApp {
     strip: Strip,
     /// The export window, while it is open (Task 16).
     export_window: Option<ExportWindow>,
+    /// What the export window asks for after the worker's answer about
+    /// its destination, acted on at the next frame (S2-F1).
+    export_window_reply: Option<ExportWindowResult>,
     /// Last frame: whether the window was in front, and whether the save
     /// queue was busy.
     was_focused: bool,
@@ -141,6 +144,7 @@ impl PhotoEditorApp {
             version_dialog: None,
             strip: Strip::default(),
             export_window: None,
+            export_window_reply: None,
             was_focused: true,
             was_saving: false,
             debug: None,
@@ -290,6 +294,8 @@ impl PhotoEditorApp {
         let view = self.session.view();
         if let Some(photo) = &view.photo {
             self.export_window = Some(ExportWindow::new(photo, presets));
+            // An answer meant for an earlier window is not this one's.
+            self.export_window_reply = None;
         }
     }
 
@@ -317,9 +323,13 @@ impl PhotoEditorApp {
                 .output_size(level.width, level.height);
             (w, h, level.channels)
         };
-        match window.show(ctx, image) {
+        let shown = window.show(ctx, image);
+        match self.export_window_reply.take().or(shown) {
             None => {}
             Some(ExportWindowResult::Close) => self.export_window = None,
+            Some(ExportWindowResult::CheckDestination { folder, dest }) => {
+                self.act(Action::CheckDestination { folder, dest }, effects);
+            }
             Some(ExportWindowResult::Export(request)) => {
                 self.export_window = None;
                 self.act(Action::Export(request), effects);
@@ -343,6 +353,24 @@ impl PhotoEditorApp {
             }
             if ui.button("Cancel").clicked() {
                 self.act(Action::CancelExports, effects);
+            }
+        }
+        // An export whose destination changed while it waited (S2-F1, B6).
+        if let Some(dest) = &status.confirm_again {
+            let name = dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{name} changed since you chose to replace it. Replace it now?"),
+            )
+            .on_hover_text(dest.display().to_string());
+            if ui.small_button("Replace").clicked() {
+                self.act(Action::ReplaceAgain, effects);
+            }
+            if ui.small_button("Cancel").clicked() {
+                self.act(Action::CancelReplaceAgain, effects);
             }
         }
         match &status.last {
@@ -983,6 +1011,17 @@ impl eframe::App for PhotoEditorApp {
                 }
                 Effect::DisplayProfileRead { monitor, profile } => {
                     self.display_read(monitor, profile);
+                    ctx.request_repaint();
+                }
+                Effect::DestinationChecked {
+                    dest,
+                    result,
+                    room_to_keep,
+                } => {
+                    if let Some(window) = &mut self.export_window {
+                        self.export_window_reply =
+                            window.destination_checked(&dest, result, room_to_keep);
+                    }
                     ctx.request_repaint();
                 }
             }
