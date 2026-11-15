@@ -92,7 +92,7 @@ So an older build refuses a format 3 file as too new and opens the photo read-on
 - **Any new field in the document bumps `FORMAT_VERSION`.** Unknown fields are ignored when read, so a format 3 build would open a file with the new field and silently drop it on its next save; the bump makes that build refuse the file as too new instead.
 - **Format 4 must give formats 2 and 3 their own frozen shapes in `migrate`.** Today's `2 =>` arm (and the format 3 read) go through the current `Sidecar` and `EditDoc` shapes, which is right only while those shapes are format 3's.
 - **For Task 11 (the Levels panel):** a handle being dragged must stop 2/255 short of the other handle by itself. `make_valid` swaps reversed input points only as a safety net; relying on it would make the white handle jump to where the black one was dragged.
-- **For Task 13 (the curve editor):** the editor must stop a dragged point 1/255 short of its neighbours by itself, and track points by identity, not by index. `Curve::make_valid` keeps points greedily from the left and could drop the dragged point or change its index.
+- **For Tasks 13 and 14 (the curve editor, and dragging a curve point on the image):** each must stop a dragged point 1/255 short of its neighbours by itself, and track points by identity, not by index. `Curve::make_valid` keeps points greedily from the left and could drop the dragged point or change its index.
 
 ## Open items
 
