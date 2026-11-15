@@ -61,6 +61,31 @@ Nothing on screen changes yet: the next job connects it to the pictures. All 635
 
 After the first review, Billy also added checks that tone always comes before resizing (in exports and in the strip's preview) and that the screen copes when a photo switches between colour and black-and-white. After the second review, the export window also tidies itself: if you had picked greyscale and then turn black-and-white off while the window is open, it goes back to "The scan's own" rather than showing an error (a saved setting that asks for greyscale on a colour photo is left as it is, and the window says why it can't be used, as before), and for a toned black-and-white film scan "The scan's own" now says it will be Adobe RGB. All 657 automatic tests pass on the Mac.
 
+## The ninth job: keeping the picture moving while a slider moves (first half)
+
+There are no sliders yet; this job gets the screen ready for them, and measures how fast it is, before any panel is built.
+
+**The problem it fixes.** A slider sends about 60 small changes a second. Before, every change told the app to throw away the picture it was halfway through drawing and start again. If drawing took longer than a sixtieth of a second, the picture never caught up: it stayed as it was until you let go.
+
+**What happens now.** Once the app starts drawing a version of the picture, it always finishes it and puts it on screen. Changes that arrive meanwhile wait, and only the newest one is kept. As soon as the picture is on screen, the app starts on the newest change. So the picture keeps moving while you drag, a step behind your hand rather than frozen.
+
+- If drawing is slow (more than about a seventh of a second), the app draws the next changes at half the detail, so they come quicker; full detail comes back as soon as you stop for a moment.
+- If one square of the picture can't be drawn, it no longer holds things up: the rest is shown, the next change tries that square again, and the top bar keeps saying a part couldn't be drawn until it works.
+- Opening another photo, switching version, or changing the screen still starts straight away, as before.
+- With `--debug`, two new lines count the changes that reached the screen in the last second, and, separately, those that reached it with a square missing (never counted as drawn).
+
+**How fast it is on the Mac.** Billy wrote a test drive that does exactly what a slider will do (60 changes a second for 5 seconds, on the real drawing path) and counts how many reach the screen. The target is 30 a second on the Mac (15 on the laptop).
+
+| Scan | With balance, Levels, a curve and saturation | With Levels alone |
+|---|---|---|
+| 35mm colour (`Lots.tif`) | 6.4 a second | 12 a second |
+| 120 colour (`BAD.tif`) | 6.4 a second | 9.8 a second |
+| the long black-and-white strip | 19.8 a second | 20 a second |
+
+**So the Mac misses its target**, by a long way with several tools on. The target stays as it is; the numbers are reported as they are. Most of the time goes on the tone sums themselves (about 60% with several tools on), and the rest on converting the picture for the screen, which was already the slow part in stage 1. Exporting `BAD.tif` with tone set takes 5.9 seconds on the Mac (2.4 without tone).
+
+**What happens next.** The laptop runs the same test drive (below). With its numbers, Billy and you decide how to speed it up (the plan's next step: a faster way to convert for the screen, and showing half detail from the start of every drag). Nothing about how pictures look has changed: all 669 automatic tests pass on the Mac, and the check pictures are untouched.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -77,8 +102,10 @@ After the first review, Billy also added checks that tone always comes before re
 
 7. **Task 8: the PC's own fingerprints, first.** Billy sets aside a copy of the "before" version on the PC, takes its fingerprints (as was done on the Mac), adds them to the test, and checks that the new version matches them. Only then does he run Task 8's other checks. Until this is done, that one test is skipped on Windows (it would have nothing to compare with), so the PC's expected count is 652 passing and 5 skipped, then 653 and 4 once the fingerprints are in. Worked out from the Mac's, not yet seen.
 
+8. **Task 9: the speed test on the laptop.** Billy runs the same test drive on the three scans (each with several tools and with Levels alone), and times exporting `BAD.tif` and the made-up 120 HDRi file with tone set. He expects 664 automatic tests to pass on Windows, with 5 skipped (665 and 4 after step 7); that is worked out from the Mac's, not yet seen on the PC. If you like, open `BAD.tif` with `--debug` and check it opens and fits sharply as before (the Mac's screen was asleep, so this wasn't looked at there). The laptop's numbers come to you before any slider is built.
+
 ## Still to come in stage 2
 
-- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. Next is making the screen redraw quickly enough while a slider moves.
+- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves; how fast, and whether it needs speeding up, waits on the laptop's numbers.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.
