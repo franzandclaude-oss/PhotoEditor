@@ -10,10 +10,14 @@
 //! rounded, never as exact differences of floats, so every value a panel
 //! makes in steps of 1/255 is valid however the arithmetic rounds.
 
+mod balance;
 mod curve;
 pub mod encode;
+mod levels;
 
-pub use curve::{Curve, MAX_CURVE_POINTS};
+pub use balance::balance_gains;
+pub use curve::{Curve, MAX_CURVE_POINTS, Spline};
+pub use levels::{levels, levels_f64};
 
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;

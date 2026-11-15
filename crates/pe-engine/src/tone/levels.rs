@@ -1,0 +1,109 @@
+//! Levels on perceptual values.
+
+use super::LevelsChannel;
+
+/// One Levels channel on a perceptual value: clamp((v − in_black) /
+/// max(in_white − in_black, 1/255), 0, 1) raised to 1/gamma, then mapped
+/// onto out_black..out_white (either order).
+pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
+    levels_f64(ch, f64::from(v)) as f32
+}
+
+/// [`levels`] in f64, for the exact per-pixel path.
+pub fn levels_f64(ch: &LevelsChannel, v: f64) -> f64 {
+    let (in_black, in_white) = (f64::from(ch.in_black), f64::from(ch.in_white));
+    let span = (in_white - in_black).max(1.0 / 255.0);
+    let t = ((v - in_black) / span)
+        .clamp(0.0, 1.0)
+        .powf(1.0 / f64::from(ch.gamma));
+    let (out_black, out_white) = (f64::from(ch.out_black), f64::from(ch.out_white));
+    out_black + t * (out_white - out_black)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(
+        in_black: f32,
+        in_white: f32,
+        gamma: f32,
+        out_black: f32,
+        out_white: f32,
+    ) -> LevelsChannel {
+        LevelsChannel {
+            in_black,
+            in_white,
+            gamma,
+            out_black,
+            out_white,
+        }
+    }
+
+    #[test]
+    fn identity_levels_is_identity_within_0_to_1() {
+        let c = LevelsChannel::default();
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            assert_eq!(levels(&c, v), v);
+            assert_eq!(levels_f64(&c, f64::from(v)), f64::from(v));
+        }
+        assert_eq!(levels(&c, -0.5), 0.0);
+        assert_eq!(levels(&c, 1.5), 1.0);
+    }
+
+    #[test]
+    fn levels_known_values() {
+        let c = ch(0.2, 0.8, 1.0, 0.0, 1.0);
+        assert!((levels(&c, 0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(levels(&c, 0.2), 0.0);
+        assert!((levels(&c, 0.8) - 1.0).abs() < 1e-6);
+        let g = ch(0.2, 0.8, 2.0, 0.0, 1.0);
+        assert!((levels(&g, 0.5) - 0.5f32.powf(0.5)).abs() < 1e-6);
+        let o = ch(0.0, 1.0, 1.0, 0.2, 0.6);
+        assert!((levels(&o, 0.5) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn levels_edges() {
+        for gamma in [0.10, 9.99] {
+            let c = ch(0.0, 1.0, gamma, 0.0, 1.0);
+            for i in 0..=100 {
+                let r = levels(&c, i as f32 / 100.0);
+                assert!((0.0..=1.0).contains(&r), "gamma {gamma}: {r}");
+            }
+            assert_eq!(levels(&c, 0.0), 0.0);
+            assert_eq!(levels(&c, 1.0), 1.0);
+        }
+        // in_black == in_white: no division by zero; a hard threshold.
+        let t = ch(0.5, 0.5, 1.0, 0.0, 1.0);
+        for v in [0.0, 0.49, 0.5, 0.51, 1.0] {
+            assert!(levels(&t, v).is_finite());
+        }
+        assert_eq!(levels(&t, 0.4), 0.0);
+        assert_eq!(levels(&t, 0.6), 1.0);
+        // Output black above output white inverts.
+        let inv = ch(0.0, 1.0, 1.0, 1.0, 0.0);
+        assert_eq!(levels(&inv, 0.0), 1.0);
+        assert_eq!(levels(&inv, 1.0), 0.0);
+        assert!((levels(&inv, 0.25) - 0.75).abs() < 1e-6);
+        // Outside the input range clips.
+        let c = ch(0.2, 0.8, 1.0, 0.1, 0.9);
+        assert_eq!(levels(&c, 0.0), 0.1);
+        assert_eq!(levels(&c, 1.0), 0.9);
+    }
+
+    #[test]
+    fn levels_f32_matches_f64() {
+        let mut worst = 0.0f64;
+        for gamma in [0.1f32, 0.5, 1.0, 2.0, 9.99] {
+            let c = ch(0.1, 0.9, gamma, 0.05, 0.95);
+            for i in 0..=10_000 {
+                let v = i as f32 / 10_000.0;
+                let d = (f64::from(levels(&c, v)) - levels_f64(&c, f64::from(v))).abs();
+                worst = worst.max(d);
+            }
+        }
+        assert!(worst < 1e-6, "worst {worst}");
+    }
+}

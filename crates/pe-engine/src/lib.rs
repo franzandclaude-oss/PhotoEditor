@@ -58,6 +58,6 @@ pub use scan::{
 pub use source::{ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked};
 pub use tone::encode;
 pub use tone::{
-    Balance, BwMix, Curve, Curves, Levels, LevelsChannel, MAX_CURVE_POINTS, Saturation, Tint, Tone,
-    ToneError, Toning,
+    Balance, BwMix, Curve, Curves, Levels, LevelsChannel, MAX_CURVE_POINTS, Saturation, Spline,
+    Tint, Tone, ToneError, Toning, balance_gains, levels, levels_f64,
 };

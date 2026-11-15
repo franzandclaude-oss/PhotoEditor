@@ -36,12 +36,14 @@ This is the first piece of the tone work itself. Nothing new shows on screen yet
 
 **What Task 4 did.** It added the way the tone tools will see brightness (the same curve screens use), so that Levels and Curves behave the way people expect. Nothing shows on screen yet.
 
-All 573 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+**What Task 5 did.** It added the sums behind the colour tools: warmer/cooler and green/magenta balance (keeping overall brightness), the Levels sliders, and the curve line that passes smoothly through the points you place. Nothing shows on screen yet.
+
+All 587 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 569 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 583 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
