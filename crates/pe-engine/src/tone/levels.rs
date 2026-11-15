@@ -4,12 +4,13 @@ use super::LevelsChannel;
 
 /// One Levels channel on a perceptual value: clamp((v − in_black) /
 /// max(in_white − in_black, 1/255), 0, 1) raised to 1/gamma, then mapped
-/// onto out_black..out_white (either order).
+/// onto out_black..out_white (either order). NaN in gives NaN out.
 pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
     levels_f64(ch, f64::from(v)) as f32
 }
 
-/// [`levels`] in f64, for the exact per-pixel path.
+/// [`levels`] in f64, for the exact per-pixel path. NaN in gives NaN out;
+/// nothing panics. A gamma of exactly 1 skips the power (an exact identity).
 pub fn levels_f64(ch: &LevelsChannel, v: f64) -> f64 {
     let (in_black, in_white) = (f64::from(ch.in_black), f64::from(ch.in_white));
     let span = (in_white - in_black).max(1.0 / 255.0);
@@ -91,6 +92,25 @@ mod tests {
         let c = ch(0.2, 0.8, 1.0, 0.1, 0.9);
         assert_eq!(levels(&c, 0.0), 0.1);
         assert_eq!(levels(&c, 1.0), 0.9);
+    }
+
+    #[test]
+    fn nan_in_gives_nan_out() {
+        let c = ch(0.1, 0.9, 2.0, 0.0, 1.0);
+        assert!(levels_f64(&c, f64::NAN).is_nan());
+        assert!(levels(&c, f32::NAN).is_nan());
+        assert!(levels_f64(&LevelsChannel::default(), f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn gamma_one_is_an_exact_identity_inside_the_input_range() {
+        let c = ch(0.25, 0.75, 1.0, 0.0, 1.0);
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let v = 0.25 + t * 0.5;
+            let want = (v - 0.25) / 0.5;
+            assert_eq!(levels_f64(&c, v), want.clamp(0.0, 1.0));
+        }
     }
 
     #[test]

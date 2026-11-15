@@ -62,6 +62,23 @@ const LEVELS_MIN_GAP: f32 = 2.0;
 /// Neighbouring curve points are at least this many steps of 1/255 apart.
 const CURVE_MIN_GAP: f32 = 1.0;
 
+/// The Y row of the working space's RGB-to-XYZ matrix (linear ProPhoto/ROMM,
+/// D50): the luminance weights of red, green and blue. Read from the
+/// colorants (`rXYZ`, `gXYZ`, `bXYZ`) of `pe-color`'s `linear_prophoto.icc`,
+/// the profile the colour conversions use (the `the weights test` below re-reads them).
+/// They sum to 1, so a neutral grey has the luminance of any of its channels.
+pub(crate) const ROMM_Y: [f64; 3] = [
+    0.288_055_419_921_875,
+    0.711_868_286_132_812_5,
+    0.000_076_293_945_312_5,
+];
+
+/// Luminance of a linear working-space colour: the dot product with
+/// [`ROMM_Y`].
+pub(crate) fn luminance(rgb: [f64; 3]) -> f64 {
+    ROMM_Y[0] * rgb[0] + ROMM_Y[1] * rgb[1] + ROMM_Y[2] * rgb[2]
+}
+
 /// All the tone and colour settings of one version of a photo.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -522,5 +539,38 @@ impl Tone {
             fix(&mut tint.strength, default.strength, &STRENGTH);
         }
         fix(&mut self.toning.balance, default.toning.balance, &PERCENT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ICC colorant Y values of `linear_prophoto.icc` (s15Fixed16).
+    fn icc_y_row() -> [f64; 3] {
+        let d = include_bytes!("../../../pe-color/profiles/linear_prophoto.icc");
+        let n = u32::from_be_bytes(d[128..132].try_into().unwrap()) as usize;
+        let mut row = [f64::NAN; 3];
+        for i in 0..n {
+            let e = 132 + 12 * i;
+            let off = u32::from_be_bytes(d[e + 4..e + 8].try_into().unwrap()) as usize;
+            let slot = match &d[e..e + 4] {
+                b"rXYZ" => 0,
+                b"gXYZ" => 1,
+                b"bXYZ" => 2,
+                _ => continue,
+            };
+            let y = i32::from_be_bytes(d[off + 12..off + 16].try_into().unwrap());
+            row[slot] = f64::from(y) / 65536.0;
+        }
+        row
+    }
+
+    #[test]
+    fn the_luminance_weights_sum_to_one_and_match_the_profile() {
+        let sum: f64 = ROMM_Y.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-7, "{sum}");
+        assert_eq!(ROMM_Y, icc_y_row());
+        assert!((luminance([1.0, 1.0, 1.0]) - 1.0).abs() < 1e-7);
     }
 }

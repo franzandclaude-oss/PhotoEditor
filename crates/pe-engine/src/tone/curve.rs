@@ -43,7 +43,10 @@ impl Curve {
     /// ends), the result clamped to 0..=1. Below the first point's x it gives
     /// the first point's y; above the last, the last's.
     ///
-    /// Solved in f64 and rounded once, so it agrees with [`Spline::eval`].
+    /// This rebuilds the spline on every call, so it is for tests, the UI
+    /// and one-off use. Per-pixel code must call [`Curve::spline`] once and
+    /// reuse the [`Spline`]. Solved in f64 and rounded once, so it agrees with
+    /// [`Spline::eval`]. NaN in gives NaN out.
     pub fn eval(&self, x: f32) -> f32 {
         self.spline().eval(f64::from(x)) as f32
     }
@@ -51,8 +54,8 @@ impl Curve {
     /// The spline solved once, in f64, for the tone stage (S2-B1): at most 15
     /// segments of four coefficients. [`Spline::eval`] finds the segment by
     /// binary search and evaluates its cubic; it gives the same values as
-    /// [`Curve::eval`]. Points whose x does not rise above the previous
-    /// point's (or is not finite) are ignored; a curve with no points is the
+    /// [`Curve::eval`]. A point is skipped if its x or y is not finite, or its x
+    /// does not exceed the previous kept x. A curve with no points is the
     /// identity and one with a single point is flat.
     pub fn spline(&self) -> Spline {
         let mut xs: Vec<f64> = Vec::with_capacity(self.points.len());
@@ -128,7 +131,11 @@ pub struct Spline {
 
 impl Spline {
     /// The curve's output at `x`, clamped to 0..=1; flat beyond the end points.
+    /// NaN in gives NaN out; nothing panics.
     pub fn eval(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         if x <= self.xs[0] {
             return self.ends[0];
         }
@@ -196,7 +203,31 @@ mod tests {
             curve(&[[0.1, 0.3], [0.9, 0.6]]),
             curve(&[[0.0, 1.0], [1.0, 0.0]]),
             curve(&[[0.3, 0.3]]),
+            one_step_apart(),
+            tight_sixteen(),
         ]
+    }
+
+    /// Points exactly 1/255 apart (the closest a valid curve may be).
+    fn one_step_apart() -> Curve {
+        curve(&[
+            [0.0, 0.0],
+            [100.0 / 255.0, 0.2],
+            [101.0 / 255.0, 0.8],
+            [102.0 / 255.0, 0.3],
+            [1.0, 1.0],
+        ])
+    }
+
+    /// Sixteen points within a few steps of each other, zig-zagging.
+    fn tight_sixteen() -> Curve {
+        let points = (0..16)
+            .map(|i| {
+                let x = (100 + 2 * i) as f32 / 255.0;
+                [x, if i % 2 == 0 { 0.3 } else { 0.6 } + 0.01 * i as f32]
+            })
+            .collect();
+        Curve { points }
     }
 
     #[test]
@@ -349,5 +380,38 @@ mod tests {
         eprintln!("worst spline vs eval {worst_spline:e}, eval vs reference {worst_ref:e}");
         assert!(worst_spline < 1e-6, "{worst_spline}");
         assert!(worst_ref < 1e-6, "{worst_ref}");
+    }
+
+    #[test]
+    fn spline_eval_matches_the_dense_reference_in_f64() {
+        let mut worst = 0.0f64;
+        for c in all() {
+            let s = c.spline();
+            for i in 0..10_000 {
+                let x = f64::from(i) / 9_999.0 * 1.2 - 0.1;
+                worst = worst.max((s.eval(x) - reference(&c.points, x)).abs());
+            }
+        }
+        eprintln!("worst Spline::eval vs dense reference {worst:e}");
+        assert!(worst < 1e-9, "{worst}");
+    }
+
+    #[test]
+    fn spline_eval_at_interior_knots_hits_the_points() {
+        for c in all() {
+            let s = c.spline();
+            for p in &c.points {
+                let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+                assert!((s.eval(x) - y).abs() < 1e-12, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nan_in_gives_nan_out() {
+        for c in all() {
+            assert!(c.spline().eval(f64::NAN).is_nan());
+            assert!(c.eval(f32::NAN).is_nan());
+        }
     }
 }

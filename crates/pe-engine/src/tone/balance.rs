@@ -1,6 +1,6 @@
 //! Colour balance: temperature and tint as linear gains (call C7).
 
-use super::Balance;
+use super::{Balance, luminance};
 
 /// Linear gains for R, G, B (call C7): temperature t gives red 2^(t/200) and
 /// blue 2^(−t/200); tint m gives green 2^(−m/200). The three are then divided
@@ -10,22 +10,13 @@ pub fn balance_gains(b: &Balance) -> [f32; 3] {
     let r = (f64::from(b.temperature) / 200.0).exp2();
     let blue = (-f64::from(b.temperature) / 200.0).exp2();
     let g = (-f64::from(b.tint) / 200.0).exp2();
-    let y = ROMM_Y[0] * r + ROMM_Y[1] * g + ROMM_Y[2] * blue;
+    let y = luminance([r, g, blue]);
     [(r / y) as f32, (g / y) as f32, (blue / y) as f32]
 }
-
-/// The Y row of the ROMM (linear ProPhoto) matrix: the luminance weights of
-/// red, green and blue in the working space.
-const ROMM_Y: [f64; 3] = [0.2880, 0.7119, 0.0001];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Y row of the ROMM (ProPhoto) matrix.
-    fn luminance(g: [f32; 3]) -> f64 {
-        0.2880 * f64::from(g[0]) + 0.7119 * f64::from(g[1]) + 0.0001 * f64::from(g[2])
-    }
 
     fn bal(temperature: f32, tint: f32) -> Balance {
         Balance {
@@ -61,7 +52,7 @@ mod tests {
         for ti in -20..=20 {
             for mi in -20..=20 {
                 let g = balance_gains(&bal(ti as f32 * 5.0, mi as f32 * 5.0));
-                let y = luminance(g);
+                let y = luminance(g.map(f64::from));
                 assert!((y - 1.0).abs() < 1e-6, "t {ti} m {mi}: {y}");
             }
         }
