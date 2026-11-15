@@ -124,7 +124,8 @@ There are no sliders yet; this job gets the screen ready for them, and measures 
 - **Fingerprints (step 7):** the PC's 30 "before" fingerprints turned out identical to the Mac's, and the new version matches them. Tone changes nothing you already do on the PC either.
 - **Speed (step 8):** on the laptop, dragging gives about **5 updates a second with several tools** on the colour scans, **8 with Levels alone**, and **12 on the long strip**. The target is 15, so it's missed, as on the Mac. Toned exports take 10 seconds (`BAD.tif`) and 9 (the made-up 120), well under 30.
 - **In the app:** `BAD.tif` opens and goes sharp in about a second, as before.
-- **Not yet done:** trying the export questions by hand (step 4) and the screen-profile message (step 5).
+- **The export questions by hand (step 4):** all as described. A new name exports at once; the same name asks "Replace …?" and keeps the old file as `.replaced`; the scan's own name is refused with "That would overwrite your original scan" and the scan isn't touched. The new question, "A file called … appeared before the export started. Replace it?", appears; *Replace* keeps the first file as `.replaced`, *Cancel* leaves it alone, and opening another photo instead says it "wasn't exported: the photo was closed before you answered." Two small things seen: the "would overwrite" line stays after you change the name until you press Export again, and a scan added to the open folder didn't show up in the thumbnail strip.
+- **Not yet done:** the screen-profile message (step 5).
 
 ## Still to come in stage 2
 
