@@ -299,7 +299,7 @@ pub struct EditDoc { pub film: FilmSetup, pub input_profile: InputProfileChoice,
 **Rules:**
 - `EditDoc` drops `Eq` (floats). `FilmSetup` and `Geometry` keep it, since they have no floats *(R-C15)*. Nothing needs `Eq` on `EditDoc`: `History` and `PhotoState::edit` use `PartialEq`. Confirm with `cargo check`.
 - **Validation** compares spacing and gaps on the 0–255 grid: `((x1 − x0) * 255).round() >= 1`, and the same for Levels' 2/255 gap. Never as exact float differences *(A1)*.
-- **Bounded reading.** `bounded` moves to pe-engine as a public helper. pe-sidecar's lists and the new `Curve` deserialiser both use it, and so do presets (Task 18). The 64-point limit is therefore enforced while the list is read *(R-C3)*.
+- **Bounded reading.** `bounded` moves to pe-engine as a public helper. pe-sidecar's lists and the new `Curve` deserialiser both use it, and so do presets (Task 18). The 16-point limit is therefore enforced while the list is read *(R-C3)*.
 - **Validation on read.** `Tone::validate` checks every range and that every number is finite. `Sidecar::validate` calls it for every version; a failure is `Corrupt`.
 - **Format 3.** `FORMAT_VERSION` becomes 3. `migrate::read_older` gains an explicit `2 =>` arm *(R-C2)*. It reads through `Sidecar`'s own `Deserialize` (keeping the profile-table checks and bounded lists), then sets `format_version = 3`. Format 2 has no tone, so tone is the default. Format 1 migrates as now.
 - **Hard-coded 2s.** Update the tests that write `"format_version":2` (`list_limits.rs:76`, `sidecar.rs:1387` and `:1718`). `list_limits` runs for both 2 and 3.
