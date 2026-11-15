@@ -6,23 +6,22 @@
 //! Format 2 keeps each distinct custom profile once, in a `profiles` table
 //! beside the versions: a version that uses one names its place in the
 //! table (`profile`) and holds an empty `icc_base64`. Format 1 kept a copy
-//! in every version; such files are read by [`crate::migrate`].
+//! in every version. Format 3 is format 2 with the tone settings in each
+//! version's edit document (`doc.tone`). Files of formats 1 and 2 are read
+//! by [`crate::migrate`].
 
 use crate::SidecarError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, Fingerprint, InputProfileChoice};
+use pe_engine::{EditDoc, Fingerprint, InputProfileChoice, bounded};
 use pe_io::ExportMeta;
-use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::fmt;
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The most `edit.json` may hold, stored or when read.
 pub const MAX_EDIT_JSON_BYTES: u64 = 16 << 20;
@@ -56,8 +55,8 @@ pub struct Version {
     pub doc: EditDoc,
 }
 
-/// Stored in the file as format 2 (see the module notes); read through
-/// [`crate::load`], which also reads format 1.
+/// Stored in the file as format 3 (see the module notes); read through
+/// [`crate::load`], which also reads formats 1 and 2.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sidecar {
     pub format_version: u32,
@@ -115,41 +114,6 @@ pub(crate) struct Stored<V> {
     pub profiles: Vec<Arc<str>>,
 }
 
-/// A list of at most `max` items, refused as soon as there is one more, so
-/// that it is never built past its limit from a file that is only a long
-/// list (IH-14). The size the file hints at is not used.
-fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-    max: usize,
-) -> Result<Vec<T>, D::Error> {
-    struct Bounded<T> {
-        max: usize,
-        item: PhantomData<T>,
-    }
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Bounded<T> {
-        type Value = Vec<T>;
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            write!(f, "a list of at most {} items", self.max)
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-            let mut items = Vec::new();
-            while let Some(item) = seq.next_element()? {
-                if items.len() == self.max {
-                    return Err(A::Error::custom(
-                        "the list is longer than the format allows",
-                    ));
-                }
-                items.push(item);
-            }
-            Ok(items)
-        }
-    }
-    deserializer.deserialize_seq(Bounded {
-        max,
-        item: PhantomData,
-    })
-}
-
 fn up_to_versions<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
@@ -179,7 +143,7 @@ impl<V> Stored<V> {
     }
 }
 
-/// A version as format 2 stores it.
+/// A version as formats 2 and 3 store it.
 #[derive(Serialize, Deserialize)]
 struct StoredVersion {
     name: String,
@@ -235,9 +199,11 @@ impl Serialize for Sidecar {
     }
 }
 
-/// Reads format 2 only. Every reference must name a table entry, every
-/// table entry must be used, and a version holds its profile through the
-/// table or not at all. The profiles themselves are checked by
+/// Reads the shape that formats 2 and 3 share, keeping the file's own
+/// `format_version`: [`crate::migrate`] reads format 2 through it. Every
+/// reference must name a table entry, every table entry must be used, and
+/// a version holds its profile through the table or not at all. The
+/// profiles and the tone settings themselves are checked by
 /// [`Sidecar::validate`].
 impl<'de> Deserialize<'de> for Sidecar {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -330,6 +296,7 @@ impl Sidecar {
     ///   them.
     /// - Every version's name has between 1 and 200 characters.
     /// - Every rotation is 0 to 3 quarter turns.
+    /// - Every tone keeps the rules of [`pe_engine::Tone::validate`].
     /// - Every custom input profile is valid base64 of at most 16 MiB that
     ///   is a usable ICC profile.
     /// - `save_count` is at most [`MAX_SAVE_COUNT`].
@@ -351,7 +318,10 @@ impl Sidecar {
         let mut checked: Vec<&str> = Vec::new();
         for version in &self.versions {
             let name_len = version.name.chars().count();
-            if !(1..=MAX_NAME_CHARS).contains(&name_len) || version.doc.geometry.quarter_turns > 3 {
+            if !(1..=MAX_NAME_CHARS).contains(&name_len)
+                || version.doc.geometry.quarter_turns > 3
+                || version.doc.tone.validate().is_err()
+            {
                 return Err(SidecarError::Corrupt);
             }
             if let InputProfileChoice::Custom { icc_base64, .. } = &version.doc.input_profile

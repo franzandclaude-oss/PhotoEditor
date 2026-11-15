@@ -88,6 +88,7 @@ fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
         },
+        ..EditDoc::default()
     };
     let (_, notice) = resolve_input_profile(&scan.meta, channels, &doc).unwrap();
     assert_eq!(notice, case.notice, "{}", case.golden);

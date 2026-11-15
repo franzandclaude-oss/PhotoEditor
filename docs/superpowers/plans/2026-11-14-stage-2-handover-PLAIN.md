@@ -25,10 +25,21 @@ This was the fourth thing the independent reviewer asked for. Billy has done it 
 
 Both reviews of this job have been through it, and Billy has made the changes they asked for: the app now remembers what kind of problem stopped a square (for example, too little memory, which might work if tried again later), the top bar's messages are worked out in one place that is tested, and the Windows part finds a profile even when its file is in a folder with a very long name. All 553 automatic tests pass on the Mac. Nothing about how pictures look has changed.
 
+## The third job: room for tone settings in your edits files
+
+This is the first piece of the tone work itself. Nothing new shows on screen yet; it is the groundwork the Levels, Curves and colour panels will stand on.
+
+1. **Your edits files can now hold tone settings.** Every version of a photo now has a place for Levels, Curves, colour balance, saturation, black-and-white and toning. They start at "change nothing", so a photo looks exactly as before.
+2. **Your existing edits files are safe.** Billy made an edits file with the stage 1 app itself (two versions, a turn, a profile picked from a file), and checked that this build opens it with every version, turn and profile exactly as they were, gives it the "change nothing" tone settings, and saves it in the new form (called format 3). The old copy kept beside it (the `.bak` file) still opens, and after the next save it is in the new form too.
+3. **What the old app does with a new file.** Billy also tried it the other way round: the stage 1 app, given an edits file saved by this build, says "These edits were made by a newer version of PhotoEditor. Update the app to open them.", opens the photo without saving anything, and leaves the file exactly as it was. So nothing is lost, but **once you edit a photo with this build, use this build (or later) on both computers.**
+4. **Settings can never be nonsense.** Every tone setting has its limits (for example, the Levels black point always stays at least 2 steps below the white point, and a curve has at most 16 points, as agreed). Anything that would break them is quietly brought back within them before it is kept, and an edits file that breaks them is treated as damaged rather than trusted. A file with a curve of millions of points is turned away at the 17th, without the app using any real memory on it.
+
+All 566 automatic tests pass on the Mac. Nothing about how pictures look has changed.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
-2. **Billy runs all the automatic tests.** He expects 549 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
+2. **Billy runs all the automatic tests.** He expects 562 to pass on Windows. That number is worked out from the Mac's, not yet seen on the PC (a few tests are for one kind of computer only).
 3. **Billy runs the export and picture checks** (the "golden" pictures and the 21 samples). Nothing about how pictures look has changed, so they should match exactly.
 4. **Try it by hand, if you like.** Open any scan and press *Export…*:
    - Export to a new name: it goes straight away, as before.
@@ -37,8 +48,10 @@ Both reviews of this job have been through it, and Billy has made the changes th
    - The new question: start a big export to a new name, and while it runs, export again to the same name. When the second one's turn comes, the top bar asks whether to replace the file the first one just made.
 5. **The screen message on the PC, if you like.** The Windows part of the screen-profile check has only been written on the Mac, so the PC is its first real run. Billy can give the PC's screen an unusable profile for a moment: the top bar should show the message within a second, and it should go when the right profile is put back.
 
+6. **Before you edit on the PC**, it needs this build: the stage 1 app there would show photos edited here as read-only (see the third job, point 3).
+
 ## Still to come in stage 2
 
-- Both stage-1 jobs are now built and wait for review and the PC run. Next is the tone work itself.
+- Both stage-1 jobs and the groundwork for tone are built and wait for review and the PC run. Next is the tone maths itself.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.

@@ -7,6 +7,7 @@
 //! fields and variants are part of the file format.
 
 use crate::geometry::Geometry;
+use crate::tone::Tone;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -64,10 +65,14 @@ pub enum InputProfileChoice {
 }
 
 /// Every edit made to one photo.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Not `Eq`: the tone settings are numbers with a fraction (R-C15).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditDoc {
     pub film: FilmSetup,
     pub input_profile: InputProfileChoice,
     pub geometry: Geometry,
+    /// Added in format 3 of the edits file; earlier files have the default.
+    pub tone: Tone,
 }

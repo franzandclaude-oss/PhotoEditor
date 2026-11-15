@@ -10,6 +10,7 @@
 //! Buffers are shared (`Arc`), never copied, between the open photo, a
 //! rebuild of the reduced levels and an export.
 
+mod bounded;
 mod cache;
 mod classify;
 mod doc;
@@ -28,7 +29,9 @@ mod render;
 mod resize;
 mod scan;
 mod source;
+mod tone;
 
+pub use bounded::bounded;
 pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
@@ -52,3 +55,7 @@ pub use scan::{
     LoadHooks, Progress, Scan, level_for, load_scan, load_scan_hooked, peek_meta, quick_preview,
 };
 pub use source::{ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked};
+pub use tone::{
+    Balance, BwMix, Curve, Curves, Levels, LevelsChannel, MAX_CURVE_POINTS, Saturation, Tint, Tone,
+    ToneError, Toning,
+};

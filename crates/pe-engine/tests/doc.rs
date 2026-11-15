@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use pe_color::{ColorError, IccProfile};
 use pe_engine::{
     EditDoc, EngineError, FilmKind, FilmSetup, Geometry, InputProfileChoice, Notice, ScanType,
-    classify, resolve_input_profile,
+    Tone, classify, resolve_input_profile,
 };
 use pe_io::{Channels, ScanMeta, SilverFastInfo};
 
@@ -44,6 +44,7 @@ fn doc(scan_type: ScanType, film: FilmKind, input_profile: InputProfileChoice) -
         film: setup(scan_type, film, false),
         input_profile,
         geometry: Geometry::default(),
+        tone: Tone::default(),
     }
 }
 
@@ -469,6 +470,18 @@ fn doc_serde_roundtrip() {
                 icc_base64: STANDARD.encode(IccProfile::adobe_rgb().bytes()).into(),
             },
             geometry: Geometry { quarter_turns: 3 },
+            tone: Tone::default(),
+        },
+        EditDoc {
+            tone: {
+                let mut tone = Tone::default();
+                tone.levels.green.gamma = 2.5;
+                tone.curves.master.points = vec![[0.0, 0.1], [0.4, 0.6], [1.0, 0.9]];
+                tone.bw.on = true;
+                tone.toning.shadows.hue = 200.5;
+                tone
+            },
+            ..EditDoc::default()
         },
         doc(
             ScanType::DevelopedPositive,
@@ -515,11 +528,38 @@ fn doc_json_shape_is_pinned() {
             icc_base64: "QUJD".into(),
         },
         geometry: Geometry { quarter_turns: 1 },
+        tone: Tone::default(),
     };
     let want = serde_json::json!({
         "film": { "scan_type": "RawNegative", "film": "BwNegative", "souped": false },
         "input_profile": { "Custom": { "name": "a.icc", "icc_base64": "QUJD" } },
-        "geometry": { "quarter_turns": 1 }
+        "geometry": { "quarter_turns": 1 },
+        "tone": {
+            "balance": { "on": true, "temperature": 0.0, "tint": 0.0 },
+            "levels": {
+                "on": true,
+                "master": { "in_black": 0.0, "in_white": 1.0, "gamma": 1.0, "out_black": 0.0, "out_white": 1.0 },
+                "red": { "in_black": 0.0, "in_white": 1.0, "gamma": 1.0, "out_black": 0.0, "out_white": 1.0 },
+                "green": { "in_black": 0.0, "in_white": 1.0, "gamma": 1.0, "out_black": 0.0, "out_white": 1.0 },
+                "blue": { "in_black": 0.0, "in_white": 1.0, "gamma": 1.0, "out_black": 0.0, "out_white": 1.0 }
+            },
+            "curves": {
+                "on": true,
+                "master": { "points": [[0.0, 0.0], [1.0, 1.0]] },
+                "red": { "points": [[0.0, 0.0], [1.0, 1.0]] },
+                "green": { "points": [[0.0, 0.0], [1.0, 1.0]] },
+                "blue": { "points": [[0.0, 0.0], [1.0, 1.0]] }
+            },
+            "saturation": { "on": true, "saturation": 0.0, "vibrance": 0.0 },
+            "bw": { "on": false, "red": 21.0, "green": 72.0, "blue": 7.0 },
+            "toning": {
+                "on": false,
+                "highlights": { "hue": 0.0, "strength": 0.0 },
+                "shadows": { "hue": 0.0, "strength": 0.0 },
+                "split": false,
+                "balance": 0.0
+            }
+        }
     });
     assert_eq!(serde_json::to_value(&doc).unwrap(), want);
 
@@ -560,6 +600,7 @@ fn doc_reads_older_and_newer_files() {
             film: setup(ScanType::RawPositive, FilmKind::Slide, true),
             input_profile: InputProfileChoice::AdobeRgb,
             geometry: Geometry { quarter_turns: 2 },
+            tone: Tone::default(),
         }
     );
 
@@ -572,6 +613,7 @@ fn doc_reads_older_and_newer_files() {
             film: setup(ScanType::DevelopedPositive, FilmKind::ColourNegative, false),
             input_profile: InputProfileChoice::Auto,
             geometry: Geometry { quarter_turns: 0 },
+            tone: Tone::default(),
         }
     );
     let partial: EditDoc =

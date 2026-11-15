@@ -655,11 +655,14 @@ impl PhotoState {
         self.history().current()
     }
 
-    /// Changes the current version's document. A change that changes
+    /// Changes the current version's document. The tone is made valid
+    /// first (R-C5), so a value that isn't a number can neither be kept
+    /// nor make every edit look like a change. A change that changes
     /// nothing is not an edit.
     pub fn edit(&mut self, f: impl FnOnce(&mut EditDoc)) {
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
+        doc.tone.make_valid();
         if doc != **self.doc() {
             self.history_mut().commit(doc);
             self.revision += 1;
@@ -1466,6 +1469,30 @@ mod tests {
         // An edit that changes nothing is not an edit.
         state.edit(|_| {});
         assert_eq!(state.revision, 3);
+    }
+
+    #[test]
+    fn an_edit_is_made_valid_before_it_is_compared_or_kept() {
+        // R-C5: a value that isn't a number would otherwise never equal
+        // itself, so every later edit would look like a change; and the
+        // edits could not be saved.
+        let s = scanned();
+        let mut state = s.fresh();
+        state.edit(|doc| doc.tone.levels.master.gamma = f32::NAN);
+        assert_eq!(state.revision, 0, "NaN gives the default: no change");
+        assert_eq!(state.doc().tone.validate(), Ok(()));
+        assert!(!state.can_undo());
+
+        state.edit(|doc| doc.tone.levels.red.gamma = 50.0);
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.doc().tone.levels.red.gamma, 9.99);
+        // The same edit again changes nothing.
+        state.edit(|doc| doc.tone.levels.red.gamma = 50.0);
+        assert_eq!(state.revision, 1);
+        state.edit(|doc| doc.tone.balance.tint = f32::INFINITY);
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.doc().tone.validate(), Ok(()));
+        assert!(state.current_sidecar().validate().is_ok());
     }
 
     #[test]
