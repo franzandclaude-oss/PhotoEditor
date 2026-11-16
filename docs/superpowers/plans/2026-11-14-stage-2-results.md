@@ -105,3 +105,15 @@ Still missed with the full tone on the colour scans (19.0 and 9.8 to 17.6) and w
 
 - **Ste's Mac** ("Color LCD", the built-in Retina screen, read from the screen as the app reads it): ICC v2.1, display class, **matrix and curves** (its colorants are Display P3's), **no lookup tables**, each curve **sampled** at 1,024 points (the sRGB curve: 0, 5, 10, 15 … 65535), **black zero**. Its white tag says D65, which the relative intent doesn't use; Apple's own extra tags (`vcgt`, and three `para` copies of the sRGB curve) Little CMS ignores. **The fast path takes it.**
 - **The PC** ("sRGB Color Space Profile.icm", Windows' built-in): from what is known of that file, ICC v2.1, matrix and curves, three 1,024-point sampled sRGB curves, a black-point tag of zero (which Little CMS doesn't use), no lookup tables: the same kind as the Mac's, so the fast path should take it. **Not yet seen on the PC**: the handover's PC step 9 checks it with `--debug` and with `redraw_bench --screen`.
+
+### After the review of step 4 (Mac, 16 November, at `29c8172`)
+
+The review asked for the fast path to back its promise with a worked-out bound (it now refuses screens with clipped whites, flat stretches or jumping curve pieces, and works its matrix out in f64), for other jobs to leave the tile pool, and for small fixes. The same bench, once each:
+
+| Scan | Full tone | Levels only |
+|---|---|---|
+| `Lots.tif` | 19.0 (94 of 95 coarser) | 14.0 |
+| `BAD.tif` | 11.6 (31 of 58 coarser); 7.8 in another run (none coarser) | 17.4 |
+| the strip | 59.6 | 49.6; 59.8 in two more runs |
+
+Within noise of the figures before the review. Full redraw with no tone: 29, 22 and 13 ms; stage alone 351, 349 and 45 ns/px (full tone), as before.
