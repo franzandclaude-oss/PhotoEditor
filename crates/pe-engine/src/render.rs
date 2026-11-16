@@ -10,10 +10,14 @@ use crate::input_profile::resolve_effective_input_profile;
 use crate::{EngineError, Raster, Scan, Tone, ToneStage};
 use pe_color::{Ch, FastDisplay, FromWorking, IccProfile, Refusal, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Rows of a display tile drawn together on one thread.
+const BAND_ROWS: usize = 32;
 
 /// Width of the border of neighbouring pixels around a display tile.
 pub const GUTTER: u32 = 1;
@@ -461,29 +465,41 @@ impl Renderer {
         }
 
         // Each row: gather, tone, convert, dither by position in the output.
-        let mut working = vec![0.0f32; rw * ch];
-        let mut toned = vec![0.0f32; if stage.is_some() { rw * toned_ch } else { 0 }];
-        let mut encoded = vec![0.0f32; rw * 3];
+        // The rows go in bands, drawn on as many threads as are free (so
+        // the last tiles of a redraw don't leave cores idle); each band has
+        // its own row buffers. Every row is worked out on its own, and the
+        // dither depends only on the position, so the result is the same
+        // however the bands are shared out.
         let mut real = vec![0u8; rw * rh * 3];
-        for (oy, rgb) in (ry0..ry1).zip(real.chunks_exact_mut(rw * 3)) {
-            for (ox, px) in (rx0..rx1).zip(working.chunks_exact_mut(ch)) {
-                let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
-                let (tx, ty) = (sx / TILE, sy / TILE);
-                let tile = &tiles[(ty - ty_lo) as usize * across + (tx - tx_lo) as usize];
-                let tile_w = TILE.min(src_w - tx * TILE);
-                let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
-                px.copy_from_slice(&tile[at..at + ch]);
-            }
-            let ready = match &stage {
-                Some(stage) => {
-                    stage.apply(&working, &mut toned);
-                    &toned
+        let band_len = rw * 3 * BAND_ROWS;
+        let draw_band = |(band, rows): (usize, &mut [u8])| {
+            let mut working = vec![0.0f32; rw * ch];
+            let mut toned = vec![0.0f32; if stage.is_some() { rw * toned_ch } else { 0 }];
+            let mut encoded = vec![0.0f32; rw * 3];
+            let first = ry0 + (band * BAND_ROWS) as u32;
+            for (oy, rgb) in (first..ry1).zip(rows.chunks_exact_mut(rw * 3)) {
+                for (ox, px) in (rx0..rx1).zip(working.chunks_exact_mut(ch)) {
+                    let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+                    let (tx, ty) = (sx / TILE, sy / TILE);
+                    let tile = &tiles[(ty - ty_lo) as usize * across + (tx - tx_lo) as usize];
+                    let tile_w = TILE.min(src_w - tx * TILE);
+                    let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
+                    px.copy_from_slice(&tile[at..at + ch]);
                 }
-                None => &working,
-            };
-            screen.apply(ready, &mut encoded);
-            quantize_u8(&encoded, rgb, rx0, oy, 3);
-        }
+                let ready = match &stage {
+                    Some(stage) => {
+                        stage.apply(&working, &mut toned);
+                        &toned
+                    }
+                    None => &working,
+                };
+                screen.apply(ready, &mut encoded);
+                quantize_u8(&encoded, rgb, rx0, oy, 3);
+            }
+        };
+        real.par_chunks_mut(band_len)
+            .enumerate()
+            .for_each(draw_band);
 
         // Lay the result out with its border. Where the image ends, the
         // border repeats the edge pixel.

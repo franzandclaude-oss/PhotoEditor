@@ -1031,3 +1031,38 @@ fn many_tiles_drawn_at_once_build_the_stage_once() {
         assert_eq!(r.stats().tone_stages_built, round, "round {round}");
     }
 }
+
+/// A tile's rows are drawn in bands on whatever threads are free (Task 9
+/// step 4): on one thread or on eight, toned or not, turned or not, grey or
+/// colour, the tile is the same byte for byte.
+#[test]
+fn a_tile_drawn_on_many_threads_is_the_tile_drawn_on_one() {
+    let pool = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    };
+    let (one, eight) = (pool(1), pool(8));
+    let srgb = IccProfile::srgb();
+    let cases = [
+        (srgb_scan(1100, 700), with_tone(colour_tone(), 1)),
+        (srgb_scan(1100, 700), turned(0)),
+        (
+            scan_of(700, 1100, Depth::U16, Chan::Gray, None),
+            with_tone(toned_tone(), 3),
+        ),
+    ];
+    for (scan, doc) in cases {
+        let r = Renderer::new(scan, big_cache());
+        for fast in [true, false] {
+            r.use_fast_display(fast);
+            let (w, h) = r.output_size(&doc, 0);
+            for id in r.tiles_in(&doc, 0, 0, 0, w, h) {
+                let a = one.install(|| r.display_tile(&doc, id, &srgb).unwrap());
+                let b = eight.install(|| r.display_tile(&doc, id, &srgb).unwrap());
+                assert_eq!(a, b, "{id:?}, fast {fast}");
+            }
+        }
+    }
+}

@@ -13,7 +13,11 @@
 //! - **Tiles are wanted, not queued.** There is one wanted list, replaced
 //!   whole by every [`Worker::want_tiles`]. A tile is checked again when it
 //!   starts, and at most [`MAX_TILES_IN_FLIGHT`] are being drawn or waiting
-//!   to be taken.
+//!   to be taken. A tile is handed to the pool only when one of its threads
+//!   is free for it (Task 9): a tile's rows are drawn in bands on the
+//!   pool's free threads, and a thread waiting for the rest of its own
+//!   tile would otherwise take up a whole tile waiting in the pool, and
+//!   finish its own late.
 //! - **Wanting a tile does not keep a photo alive.** Only a tile that is
 //!   being drawn holds the renderer, and only until it has finished.
 
@@ -1303,7 +1307,11 @@ fn dispatch(shared: &Arc<Shared>) {
     loop {
         let (generation, id) = {
             let mut tiles = lock(&shared.tiles);
-            if tiles.paused || tiles.in_flight() >= MAX_TILES_IN_FLIGHT {
+            // Only when a thread is free for it: see the module's notes.
+            if tiles.paused
+                || tiles.in_flight() >= MAX_TILES_IN_FLIGHT
+                || tiles.rendering.len() >= shared.pool.current_num_threads()
+            {
                 return;
             }
             let Some(id) = tiles.wanted.pop_front() else {
@@ -1609,8 +1617,14 @@ mod tests {
         assert!(taken.iter().all(|(generation, _)| *generation == 2));
     }
 
+    /// A tile is handed to the pool only when one of its threads is free
+    /// for it (Task 9 step 4): none waits in the pool behind busy threads,
+    /// where a thread waiting for the rest of its own tile's rows would
+    /// take it up and finish its own tile late. So when a new generation
+    /// comes, an old one's tiles not yet started are simply never handed
+    /// over, and never drawn.
     #[test]
-    fn a_tile_started_for_an_old_generation_is_not_drawn() {
+    fn tiles_wait_for_a_free_thread_and_an_old_generation_is_not_drawn() {
         let dir = tempfile::tempdir().unwrap();
         let path = strip_of_tiles(dir.path(), 40);
         let gate = Arc::new(Gate::default());
@@ -1619,16 +1633,18 @@ mod tests {
                 let gate = Arc::clone(&gate);
                 Arc::new(move |_| gate.pass())
             }),
+            tile_threads: Some(3),
             ..WorkerHooks::default()
         };
         let mut h = Harness::with_hooks(256 * MIB, hooks);
         let photo = h.open(1, &path);
         let ids = all_tiles(&photo);
 
-        // Generation 1 fills the pool and the cap; some of its tiles are
-        // dispatched but have not started when generation 2 arrives.
+        // Generation 1 fills the three threads, and no more is handed over.
         h.worker.want_tiles(&request(&photo, 1), &ids);
-        h.wait("a tile to start", |_| gate.arrived() > 0);
+        h.wait("three tiles to start", |_| gate.arrived() == 3);
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(h.worker.tile_counts().rendering, 3);
         h.worker.want_tiles(&request(&photo, 2), &ids[..2]);
         gate.open();
         h.wait_for_tiles_to_settle(2);
@@ -1636,13 +1652,9 @@ mod tests {
         let taken = h.worker.take_tiles(usize::MAX);
         assert!(taken.iter().all(|(generation, _)| *generation == 2));
         let stats = h.worker.stats();
-        // Whatever had been handed to the pool for generation 1 and had not
-        // begun was skipped, not drawn.
-        assert_eq!(
-            stats.tiles_rendered + stats.tiles_skipped,
-            MAX_TILES_IN_FLIGHT as u64 + 2
-        );
-        assert!(stats.tiles_skipped > 0, "{stats:?}");
+        // The three started were drawn (and thrown away); the rest of
+        // generation 1 never was.
+        assert_eq!(stats.tiles_rendered, 3 + 2, "{stats:?}");
     }
 
     #[test]
