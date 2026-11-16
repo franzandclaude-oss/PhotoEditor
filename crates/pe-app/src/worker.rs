@@ -16,8 +16,12 @@
 //!   to be taken. A tile is handed to the pool only when one of its threads
 //!   is free for it (Task 9): a tile's rows are drawn in bands on the
 //!   pool's free threads, and a thread waiting for the rest of its own
-//!   tile would otherwise take up a whole tile waiting in the pool, and
-//!   finish its own late.
+//!   tile takes up whatever waits in its pool, so it would otherwise take
+//!   up a whole other tile and finish its own late.
+//! - **The tile pool holds tile work only.** Every other job (the scan
+//!   check, rebuilds, thumbnails, profile reads, destination checks,
+//!   folder memory) has a pool of its own, for the same reason: a tile
+//!   thread must never find a whole-file hash waiting in its pool.
 //! - **Wanting a tile does not keep a photo alive.** Only a tile that is
 //!   being drawn holds the renderer, and only until it has finished.
 
@@ -303,6 +307,9 @@ pub enum LoadEvent {
 pub struct WorkerHooks {
     /// Called on the load thread. May block.
     pub on_load: Option<Arc<dyn Fn(LoadEvent) + Send + Sync>>,
+    /// Called on a pool thread as a tile's job begins, before it checks
+    /// whether its generation is still the current one. May block.
+    pub tile_job_starts: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
     /// Called on a pool thread just before a tile is drawn. May block.
     pub before_tile: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
     /// Replaces the five seconds a load waits for memory.
@@ -493,7 +500,14 @@ struct Shared {
     rebuild: Mutex<Option<Arc<AtomicBool>>>,
     /// How to stop the export that is running.
     export: Mutex<Option<Arc<AtomicBool>>>,
+    /// The tile pool: tiles and their bands only.
     pool: rayon::ThreadPool,
+    /// Every other job of the pool's kind (the scan check, rebuilds,
+    /// thumbnails, profile reads, destination checks, folder memory, the
+    /// screen's profile). Kept apart so that a tile thread waiting for its
+    /// own tile's last band, which takes up whatever waits in its pool,
+    /// only ever finds tile work there.
+    jobs: rayon::ThreadPool,
     done: Mutex<Vec<Done>>,
     load: Mutex<LoadSlot>,
     load_wanted: Condvar,
@@ -522,8 +536,8 @@ impl Shared {
     }
 }
 
-/// The background of the app: one thread that loads photos and a pool that
-/// draws tiles. Results are collected with [`Worker::poll`] and
+/// The background of the app: one thread that loads photos, a pool that
+/// draws tiles, and a pool for the other jobs. Results are collected with [`Worker::poll`] and
 /// [`Worker::take_tiles`]; `wake` is called whenever there is something to
 /// collect.
 pub struct Worker {
@@ -571,18 +585,8 @@ impl Worker {
                 .saturating_sub(1)
                 .max(1)
         });
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("tiles-{i}"))
-            .build()
-            // Only fails if threads cannot be started at all; then one
-            // thread per task, made by rayon on demand, is the best left.
-            .unwrap_or_else(|_| {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(1)
-                    .build()
-                    .unwrap_or_else(|err| panic!("no background threads can be started: {err}"))
-            });
+        let pool = make_pool(threads, "tiles");
+        let jobs = make_pool(threads, "jobs");
         let shared = Arc::new(Shared {
             cache,
             mem,
@@ -594,6 +598,7 @@ impl Worker {
             rebuild: Mutex::new(None),
             export: Mutex::new(None),
             pool,
+            jobs,
             done: Mutex::new(Vec::new()),
             load: Mutex::new(LoadSlot::default()),
             load_wanted: Condvar::new(),
@@ -637,7 +642,7 @@ impl Worker {
             } => {
                 let cancel = replace_running(&self.shared.verify);
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = verify_scan(&shared, photo, &path, expected, &cancel);
                     if let (Some(result), false) = (result, cancel.load(Ordering::SeqCst)) {
                         shared.send(Done::ScanVerified { photo, result });
@@ -653,7 +658,7 @@ impl Worker {
             } => {
                 let cancel = replace_running(&self.shared.rebuild);
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = rebuild(&shared, photo, &scan, &profile, &cancel);
                     // Level 0 is let go before anything is reported.
                     drop(scan);
@@ -674,7 +679,7 @@ impl Worker {
                 path,
             } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = shared
                         .before_job(JobKind::ReadProfile, photo)
                         .and_then(|()| read_profile(&path));
@@ -745,7 +750,7 @@ impl Worker {
                 scan,
             } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = shared
                         .before_job(JobKind::CheckDestination, photo)
                         .and_then(|()| check_destination(&folder, &dest, &scan));
@@ -767,7 +772,7 @@ impl Worker {
                 seq,
             } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let mut written = lock(&shared.folder_writes);
                     let newest = written.get(&folder).copied();
                     if newest.is_some_and(|newest| newest >= seq) {
@@ -782,7 +787,7 @@ impl Worker {
             }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let read = read_display_profile(source);
                     shared.send(Done::DisplayProfile { monitor, read });
                 });
@@ -1109,6 +1114,22 @@ impl Shared {
     }
 }
 
+/// A pool of `threads` threads named `name-0`, `name-1`, …
+fn make_pool(threads: usize, name: &'static str) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .build()
+        // Only fails if threads cannot be started at all; then one
+        // thread per task, made by rayon on demand, is the best left.
+        .unwrap_or_else(|_| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap_or_else(|err| panic!("no background threads can be started: {err}"))
+        })
+}
+
 /// Makes a new stop flag the running one, and stops the one it replaces.
 fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1277,7 +1298,7 @@ fn dispatch_thumbs(shared: &Arc<Shared>) {
         };
         let shared_for_job = Arc::clone(shared);
         shared
-            .pool
+            .jobs
             .spawn(move || make_one_thumb(&shared_for_job, path));
     }
 }
@@ -1331,6 +1352,9 @@ fn dispatch(shared: &Arc<Shared>) {
 /// Draws one tile, unless it has gone stale since it was handed to the
 /// pool: then it returns at once, and is never drawn and thrown away.
 fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
+    if let Some(starts) = &shared.hooks.tile_job_starts {
+        starts(id);
+    }
     let request = {
         let tiles = lock(&shared.tiles);
         (tiles.generation == generation)
@@ -1655,6 +1679,41 @@ mod tests {
         // The three started were drawn (and thrown away); the rest of
         // generation 1 never was.
         assert_eq!(stats.tiles_rendered, 3 + 2, "{stats:?}");
+    }
+
+    /// A tile handed to the pool whose generation moves on before its job
+    /// begins is skipped: counted, never drawn, never delivered.
+    #[test]
+    fn a_tile_whose_generation_moved_on_before_it_began_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            tile_job_starts: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        // Three tiles of generation 1 are handed over, and held before
+        // they look at their generation.
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait("three tile jobs to begin", |_| gate.arrived() == 3);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..2]);
+        gate.open();
+        h.wait_for_tiles_to_settle(2);
+
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert_eq!(taken.len(), 2);
+        assert!(taken.iter().all(|(generation, _)| *generation == 2));
+        let stats = h.worker.stats();
+        assert_eq!(stats.tiles_skipped, 3, "{stats:?}");
+        assert_eq!(stats.tiles_rendered, 2, "{stats:?}");
     }
 
     #[test]
@@ -2399,6 +2458,51 @@ mod tests {
         let message = result.unwrap_err();
         assert!(message.contains("enough memory"), "{message}");
         assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    /// Jobs other than tiles run on their own threads, never on the tile
+    /// pool's: a tile thread waiting for its own tile's last band takes up
+    /// whatever else waits in its pool, and a whole-file check or a rebuild
+    /// there would hold the tile (and the drag) until it ended.
+    #[test]
+    fn other_jobs_never_run_on_the_tile_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let profile = dir.path().join("adobe.icc");
+        fs::write(&profile, IccProfile::adobe_rgb().bytes()).unwrap();
+        let ran_on = Arc::new(Mutex::new(Vec::new()));
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let ran_on = Arc::clone(&ran_on);
+                Arc::new(move |kind, _| {
+                    let name = thread::current().name().unwrap_or("").to_string();
+                    lock(&ran_on).push((kind, name));
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+        h.worker.submit(Job::VerifyScan {
+            photo: 1,
+            path: path.clone(),
+            expected: photo.scan.source,
+        });
+        assert!(h.verified().is_ok());
+        h.worker.submit(Job::ReadProfile {
+            photo: 1,
+            request: 1,
+            path: profile,
+        });
+        assert!(h.profile_read().is_ok());
+        let ran_on = lock(&ran_on).clone();
+        for kind in [JobKind::VerifyScan, JobKind::ReadProfile] {
+            assert!(ran_on.iter().any(|(k, _)| *k == kind), "{kind:?} never ran");
+        }
+        for (kind, name) in &ran_on {
+            assert!(!name.starts_with("tiles-"), "{kind:?} ran on {name}");
+        }
     }
 
     #[test]
