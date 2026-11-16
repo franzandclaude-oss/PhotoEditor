@@ -177,6 +177,91 @@ fn fast_display_refuses_what_it_cannot_match() {
     );
 }
 
+/// The largest difference from Little CMS over 2 million grey values and
+/// 2 million neutral RGB ones over -0.1..=1.2, and a 64³ grid of colours.
+fn worst_dense(fast: &FastDisplay, profile: &IccProfile, ch: Ch) -> f32 {
+    let exact = FromWorking::new(profile, ch, Ch::Rgb).unwrap();
+    let ramp = axis(2_000_000);
+    let src: Vec<f32> = match ch {
+        Ch::Gray => ramp,
+        Ch::Rgb => {
+            let mut src: Vec<f32> = ramp.iter().flat_map(|&v| [v; 3]).collect();
+            src.extend(rgb_grid());
+            src
+        }
+    };
+    let pixels = if ch == Ch::Gray {
+        src.len()
+    } else {
+        src.len() / 3
+    };
+    let (mut a, mut b) = (vec![0.0f32; pixels * 3], vec![0.0f32; pixels * 3]);
+    fast.apply(&src, &mut a);
+    exact.apply(&src, &mut b);
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Curves that are hard to follow (review I1): a white clipped before the
+/// end of the input, a flat stretch, a parametric curve whose two pieces
+/// don't meet at the knee. Each is either refused as too far from Little
+/// CMS, or keeps the promise on a dense check.
+#[test]
+fn fast_display_keeps_its_promise_or_refuses_awkward_curves() {
+    let awkward = [
+        ("white clipped at 95%", test_profiles::clipped_white(0.95)),
+        ("white clipped at 90%", test_profiles::clipped_white(0.90)),
+        ("5% flat", test_profiles::flat_stretch(0.4, 0.05)),
+        ("10% flat", test_profiles::flat_stretch(0.4, 0.10)),
+        ("knee slope x1.25", test_profiles::knee_jump(1.25)),
+        ("knee slope x1.5", test_profiles::knee_jump(1.5)),
+        ("ROMM RGB's curve", test_profiles::romm_curve()),
+    ];
+    for (name, profile) in awkward {
+        for ch in [Ch::Rgb, Ch::Gray] {
+            match FastDisplay::new(&profile, ch) {
+                Ok(fast) => {
+                    let d = worst_dense(&fast, &profile, ch);
+                    println!("{name} {ch:?}: taken, {:.3} of a step", d * 255.0);
+                    assert!(
+                        d <= HALF_STEP,
+                        "{name} {ch:?}: taken, but {} of a step out",
+                        d * 255.0
+                    );
+                }
+                Err(Refusal::TooFar { steps }) => {
+                    println!("{name} {ch:?}: refused, {steps:.2} of a step");
+                    assert!(steps > 0.5, "{name} {ch:?}: refused at {steps}");
+                }
+                Err(other) => panic!("{name} {ch:?}: refused for {other}"),
+            }
+        }
+    }
+    // The ordinary ones are still taken, and keep the promise on the same
+    // dense check.
+    for (name, profile) in matched() {
+        for ch in [Ch::Rgb, Ch::Gray] {
+            let fast = FastDisplay::new(&profile, ch).unwrap();
+            let d = worst_dense(&fast, &profile, ch);
+            assert!(d <= HALF_STEP, "{name} {ch:?}: {} of a step out", d * 255.0);
+        }
+    }
+}
+
+/// Asked to stay closer to Little CMS than the probes find it, the fast
+/// path refuses the screen as too far, saying how far it found it.
+#[test]
+fn fast_display_refuses_a_screen_its_probes_find_too_far() {
+    let srgb = IccProfile::srgb();
+    match FastDisplay::new_within(&srgb, Ch::Rgb, 0.001) {
+        Err(Refusal::TooFar { steps }) => assert!(steps > 0.001 && steps < 0.5, "{steps}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(FastDisplay::new_within(&srgb, Ch::Rgb, 0.5).is_ok());
+}
+
 #[test]
 fn fast_display_clamps_and_takes_nan_as_black() {
     let fast = FastDisplay::new(&IccProfile::srgb(), Ch::Rgb).unwrap();

@@ -6,9 +6,23 @@
 //! **Its promise.** Before rounding, every value is within half an 8-bit
 //! step of [`FromWorking`]'s; after rounding and dither, every displayed
 //! 8-bit value is within 1 of the Little CMS path's. It is for the screen
-//! only: exports and previews never use it. [`FastDisplay::new`] checks the
-//! first promise itself on a grid of probes, values below 0 and above 1
-//! among them, and refuses the screen if any probe is further out.
+//! only: exports and previews never use it. [`FastDisplay::new`] makes sure
+//! of the first in two ways before the path is used, and refuses the screen
+//! ([`Refusal::TooFar`]) if either finds more than half a step:
+//! - **a bound, worked out**: the most each curve table can differ from
+//!   Little CMS's own inverse, for screen light that the two paths see
+//!   alike to float rounding (`Curve::bound`). A sampled curve with a flat
+//!   stretch or a clipped white, or a parametric one whose pieces jump
+//!   where they meet, is refused here, whatever the probes would find;
+//! - **probes**: the whole path against [`FromWorking`] on a grid over
+//!   -0.1..=1.2 and on neutrals whose screen light lands where the curves
+//!   turn or jump.
+//!
+//! The matrix is the same one Little CMS uses, worked out here in f32 and
+//! there in f64, so the screen light differs by the last bits of f32; for a
+//! curve with no straight part at black (a plain power), that can move a
+//! dark channel made from large opposite terms by a few hundredths of a
+//! step, which the bound does not count.
 //!
 //! **Which screens.** RGB profiles of matrix and curves only, with no
 //! lookup tables (Little CMS would use those instead), whose black is zero
@@ -36,9 +50,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::profiles::{IccProfile, Space};
 use crate::transform::{Ch, FromWorking, make_neutrals_exact, rgb, rgb_mut};
 
-/// Half an 8-bit step: the most the fast path may differ from Little CMS
-/// before rounding.
-const HALF_STEP: f32 = 0.5 / 255.0;
+/// The most the fast path may differ from Little CMS before rounding, in
+/// 8-bit steps: half of one.
+const ALLOWED_STEPS: f32 = 0.5;
 
 /// Why a screen profile can't take the fast display path.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -63,9 +77,12 @@ pub enum Refusal {
 pub struct FastDisplay {
     src: Ch,
     /// Working RGB to the screen's linear RGB, row by row.
-    matrix: [[f32; 3]; 3],
+    matrix: [[f64; 3]; 3],
+    /// The same, in f32, as used per pixel.
+    matrix32: [[f32; 3]; 3],
     /// Working grey (linear luminance) to the screen's linear RGB.
-    grey: [f32; 3],
+    grey: [f64; 3],
+    grey32: [f32; 3],
     curves: [Inverse; 3],
 }
 
@@ -84,6 +101,14 @@ impl FastDisplay {
     /// `display`, or why not. Checks itself against [`FromWorking`] before
     /// it is returned.
     pub fn new(display: &IccProfile, src: Ch) -> Result<Self, Refusal> {
+        Self::new_within(display, src, ALLOWED_STEPS)
+    }
+
+    /// [`FastDisplay::new`], allowed `steps` of an 8-bit step from Little
+    /// CMS instead of half of one. For tests.
+    #[doc(hidden)]
+    pub fn new_within(display: &IccProfile, src: Ch, steps: f32) -> Result<Self, Refusal> {
+        let allowed = steps / 255.0;
         if display.space() != Space::Rgb {
             return Err(Refusal::NotRgb);
         }
@@ -94,23 +119,37 @@ impl FastDisplay {
         let matrix = product(&to_screen, &working.colorants);
         let grey = apply_f64(&to_screen, D50);
         let mut curves = Vec::with_capacity(3);
+        let mut bound = 0.0f64;
+        let mut breaks = Vec::new();
         for curve in &screen.curves {
             if !curve.black_is_zero() {
                 return Err(Refusal::BlackNotZero);
             }
-            curves.push(curve.inverse()?);
+            let inverse = curve.inverse()?;
+            let (worst, at) = curve.bound(&inverse);
+            bound = bound.max(worst);
+            breaks.extend(at);
+            curves.push(inverse);
+        }
+        // The worst the curves allow, worked out, not sampled (review I1).
+        if bound * 255.0 > f64::from(steps) {
+            return Err(Refusal::TooFar {
+                steps: (bound * 255.0) as f32,
+            });
         }
         let Ok(curves) = <[Inverse; 3]>::try_from(curves) else {
             unreachable!("three curves were read")
         };
         let fast = FastDisplay {
             src,
-            matrix: matrix.map(|row| row.map(|v| v as f32)),
-            grey: grey.map(|v| v as f32),
+            matrix,
+            matrix32: matrix.map(|row| row.map(|v| v as f32)),
+            grey,
+            grey32: grey.map(|v| v as f32),
             curves,
         };
-        let worst = fast.worst_against_little_cms(display);
-        if worst > HALF_STEP {
+        let worst = fast.worst_against_little_cms(display, &breaks);
+        if worst > allowed {
             return Err(Refusal::TooFar {
                 steps: worst * 255.0,
             });
@@ -160,7 +199,7 @@ impl FastDisplay {
                 for (px, o) in pixels.iter().zip(out.iter_mut()) {
                     let [r, g, b] = *px;
                     for ((v, [m0, m1, m2]), curve) in
-                        o.iter_mut().zip(&self.matrix).zip(&self.curves)
+                        o.iter_mut().zip(&self.matrix32).zip(&self.curves)
                     {
                         *v = curve.eval(m0 * r + m1 * g + m2 * b);
                     }
@@ -169,7 +208,7 @@ impl FastDisplay {
             Ch::Gray => {
                 assert_eq!(src.len(), out.len(), "pixel counts differ");
                 for (y, o) in src.iter().zip(out.iter_mut()) {
-                    for ((v, w), curve) in o.iter_mut().zip(&self.grey).zip(&self.curves) {
+                    for ((v, w), curve) in o.iter_mut().zip(&self.grey32).zip(&self.curves) {
                         *v = curve.eval(w * y);
                     }
                 }
@@ -179,8 +218,10 @@ impl FastDisplay {
     }
 
     /// The largest difference from Little CMS on a grid of probes over
-    /// -0.1..=1.2 (33³ for RGB, 4097 values for grey).
-    fn worst_against_little_cms(&self, display: &IccProfile) -> f32 {
+    /// -0.1..=1.2 (33³ for RGB, 4097 values for grey), and on neutrals
+    /// whose screen light lands on each of `breaks` (where the curves turn
+    /// or jump).
+    fn worst_against_little_cms(&self, display: &IccProfile, breaks: &[f64]) -> f32 {
         let Ok(exact) = FromWorking::new(display, self.src, Ch::Rgb) else {
             return f32::INFINITY;
         };
@@ -200,6 +241,15 @@ impl FastDisplay {
                 v
             }
         };
+        let mut src = src;
+        let to_working = invert(&self.matrix);
+        for &light in breaks {
+            match (self.src, &to_working) {
+                (Ch::Gray, _) => src.push((light / self.grey[1]) as f32),
+                (Ch::Rgb, Some(m)) => src.extend(apply_f64(m, [light; 3]).map(|v| v as f32)),
+                (Ch::Rgb, None) => {}
+            }
+        }
         let pixels = match self.src {
             Ch::Gray => src.len(),
             Ch::Rgb => src.len() / 3,
@@ -288,6 +338,84 @@ impl Curve {
         match self {
             Curve::Sampled(points) => points[0] == 0,
             Curve::Parametric(kind, p) => parametric(*kind, p, 0.0) == 0.0,
+        }
+    }
+
+    /// The most `inverse` can be from Little CMS's own inverse, in screen
+    /// values (1 is full), for inputs Little CMS and the fast path see
+    /// alike to f32 rounding; and screen-light values where the curve
+    /// turns or jumps, for the probes.
+    ///
+    /// - **Sampled**: both use the same 4096-point table and the same
+    ///   lookup, so they differ only where the matrix's last bits make the
+    ///   input round to the neighbouring 16-bit value: one step of input
+    ///   moves the output by at most a sixteenth of the largest step
+    ///   between neighbouring points (4096 points over 65536 inputs), plus
+    ///   the lookup's rounding. A flat stretch or a clipped white makes a
+    ///   large step, and so a large bound.
+    /// - **Parametric**: the table is checked against the exact inverse
+    ///   at four places in every interval and below the first point (the
+    ///   largest difference counted twice, for what may lie between the
+    ///   places checked), and at every f32 either side of where the
+    ///   curve's two pieces meet, where they may jump (counted once: the
+    ///   jump's error is largest right there).
+    fn bound(&self, inverse: &Inverse) -> (f64, Vec<f64>) {
+        match (self, inverse) {
+            (Curve::Sampled(_), Inverse::Sampled(table)) => {
+                let jumps: Vec<u16> = table.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
+                let biggest = jumps.iter().copied().max().unwrap_or(0);
+                let bound = (f64::from(biggest) / 16.0 + 2.0) / 65535.0;
+                // Probes either side of the eight biggest steps.
+                let mut order: Vec<usize> = (0..jumps.len()).collect();
+                order.sort_by_key(|&i| std::cmp::Reverse(jumps[i]));
+                let breaks = order
+                    .iter()
+                    .take(8)
+                    .flat_map(|&i| {
+                        let at = i as f64 * 65535.0 / 4095.0;
+                        [at - 1.0, at, at + 1.0, at + 16.0, at + 17.0].map(|w| w / 65535.0)
+                    })
+                    .collect();
+                (bound, breaks)
+            }
+            (Curve::Parametric(kind, p), Inverse::Octaves { .. }) => {
+                let exact = |x: f32| parametric(-kind, p, f64::from(x)).clamp(0.0, 1.0);
+                let off = |x: f32| (f64::from(inverse.eval(x)) - exact(x)).abs();
+                let mut worst = 0.0f64;
+                for i in 0..OCTAVES * OCTAVE_POINTS {
+                    for k in [1u32, 3, 5, 7] {
+                        let bits = LOWEST + (i << REST_BITS) + (k << (REST_BITS - 3));
+                        worst = worst.max(off(f32::from_bits(bits)));
+                    }
+                }
+                for shift in [33, 36, 40, 50] {
+                    worst = worst.max(off(2.0f32.powi(-shift)));
+                }
+                let knee = match kind {
+                    3 => Some(p[3]),
+                    4 => {
+                        let e = p[1] * p[4] + p[2];
+                        Some(if e < 0.0 { 0.0 } else { e.powf(p[0]) })
+                    }
+                    5 => Some(p[3] * p[4] + p[6]),
+                    _ => None,
+                };
+                // Where the pieces meet, every f32 either side is checked:
+                // a jump there is spread over the interval holding it, and
+                // is largest right at it, so this part needs no margin.
+                let mut at_knee = 0.0f64;
+                let mut breaks = Vec::new();
+                if let Some(knee) = knee.filter(|k| *k > 0.0 && *k < 1.0) {
+                    let first = (knee as f32).to_bits().saturating_sub(4);
+                    for x in (first..).take(9).map(f32::from_bits) {
+                        at_knee = at_knee.max(off(x));
+                        breaks.push(f64::from(x));
+                    }
+                }
+                ((2.0 * worst).max(at_knee), breaks)
+            }
+            // Each kind of curve has its own kind of inverse.
+            _ => (f64::INFINITY, Vec::new()),
         }
     }
 

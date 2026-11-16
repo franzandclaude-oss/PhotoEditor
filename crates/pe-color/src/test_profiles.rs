@@ -137,3 +137,62 @@ pub fn with_lookup_tables() -> IccProfile {
     };
     IccProfile::from_bytes(&bytes).expect("a made profile can be read")
 }
+
+/// Matrix and curves (Display P3 colorants, D65), the same 1,024-point
+/// sampled curve `f` on each channel.
+fn sampled_p3(f: impl Fn(f64) -> f64) -> IccProfile {
+    let curve = sampled(1024, f);
+    let profile = Profile::new_rgb(
+        &xy(0.3127, 0.3290),
+        &display_p3_primaries(),
+        &[&curve, &curve, &curve],
+    )
+    .expect("the profile is made");
+    bytes_of(&profile)
+}
+
+/// Sampled sRGB curves that reach full light at `at` of the input and
+/// stay there (a white clipped by a calibration).
+pub fn clipped_white(at: f64) -> IccProfile {
+    sampled_p3(|v| (srgb_curve(v) / srgb_curve(at)).min(1.0))
+}
+
+/// Sampled sRGB curves with a flat stretch `width` long from `from`.
+pub fn flat_stretch(from: f64, width: f64) -> IccProfile {
+    sampled_p3(|v| {
+        let x = if v < from {
+            v
+        } else if v < from + width {
+            from
+        } else {
+            from + (v - from - width) * (1.0 - from) / (1.0 - from - width)
+        };
+        srgb_curve(x)
+    })
+}
+
+/// The sRGB curve as parameters (ICC type 3), with the straight part's
+/// slope times `factor`, so that the two pieces no longer meet at the knee.
+pub fn knee_jump(factor: f64) -> IccProfile {
+    parametric_p3(&[2.4, 1.0 / 1.055, 0.055 / 1.055, factor / 12.92, 0.04045])
+}
+
+/// ROMM RGB's own curve (macOS's "ROMM RGB" profile): a 1.8 power with a
+/// straight part below 1/512 whose slope, 1/16, leaves a jump where the
+/// two pieces meet.
+pub fn romm_curve() -> IccProfile {
+    parametric_p3(&[1.8, 1.0, 0.0, 1.0 / 16.0, 1.0 / 512.0])
+}
+
+/// Matrix and curves (Display P3 colorants, D65), the same ICC type 3
+/// parametric curve on each channel.
+fn parametric_p3(params: &[f64]) -> IccProfile {
+    let curve = ToneCurve::new_parametric(4, params).expect("the curve is made");
+    let profile = Profile::new_rgb(
+        &xy(0.3127, 0.3290),
+        &display_p3_primaries(),
+        &[&curve, &curve, &curve],
+    )
+    .expect("the profile is made");
+    bytes_of(&profile)
+}
