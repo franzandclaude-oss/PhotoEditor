@@ -327,6 +327,13 @@ const IDENTITY_SIZES: [(u32, u32); 2] = [(WIDTH, HEIGHT), (1200, 800)];
 /// on this system: one BLAKE3 hash per (document, scan size, output).
 /// Printed by `PE_PRINT_IDENTITY_HASHES=1` (R-C12: one table per system,
 /// each recorded from the same unchanged code).
+///
+/// **The display tiles ("tiles sRGB", "tiles Display P3") were
+/// re-baselined once** for the fast display path (Task 9, A4), on the Mac,
+/// in their own commit; the Windows table holds the same new hashes, which
+/// the PC must match exactly (the fast path is made to give the same bits
+/// on every system). The preview and export hashes are still those
+/// recorded before Task 8.
 #[cfg(target_os = "macos")]
 const IDENTITY_HASHES: &[(&str, &str)] = &[
     (
@@ -335,7 +342,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 96x64 tiles Display P3",
-        "b2976cb1935165255ee1eff3f69287d8ca9a87d44cc0a8a420ccea88ec0ae32e",
+        "ae5ed41251da9c2d0cafe583ce50707c2f6b06bd0f48659d1b30ce35d16b5815",
     ),
     (
         "srgb8_to_adobe16.tif 96x64 preview",
@@ -351,11 +358,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles sRGB",
-        "078ba8b6c875e9bc4ab9de91bd75dea3f65c25d59c8d7efcfbc407d9dba63c86",
+        "005179ccc8123d3f311c86b60c40c0da2aa38f9acf301ab89754b8ebd1a423f2",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles Display P3",
-        "3eb3df8f24e4eb0ce3a913820e163db2dc69bd47e5f34aa74dbfc8df350e32ff",
+        "653ba697326ec0f0e993cf47133a92c967b5e99c50cbc827fc3271d0420b3f44",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 preview",
@@ -371,11 +378,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles sRGB",
-        "74632b86ece8b3e68708048a17d955501b2338746ad441d97604092d524733f7",
+        "d2bca0431b6db12b3a6a7dca7ef691d18f3eba4d40fee7c2f310bb9e41e168df",
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles Display P3",
-        "e3f8c463fd6220dfa294f7a96022d398c78c0dd56af306d1f2fdf610a1b03bc2",
+        "3d4df8452a33d4b26f3b0432118ee304841365b28ac23a59592f8ad470e6f738",
     ),
     (
         "adobe16_cw_resized.tif 96x64 preview",
@@ -391,11 +398,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles sRGB",
-        "c1e75b5e302b18b8b373e87af9bce1719bc1a58d748a2dc85c6144e7b2db2473",
+        "bdd66192607a26a79e0a930ff0041f9a79f75b7ccf8cb7873d6c995f07132aca",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles Display P3",
-        "80ee04b6c671212dac6844b494c4c489cf0f7b53fd16577a5df5af95b25ab163",
+        "43ae12c533c6c453615c09ae1877059f6ff1fe49bf3282564aa1d345dcec3194",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 preview",
@@ -411,11 +418,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 96x64 tiles sRGB",
-        "a0ea18e51129b32c31d8b7921f4fadb1f184a203c4714475d18ff238451cd2a5",
+        "42cace4e85253abe3ee0bdc7ab8ed3fe034ccc71836a13bca3e39df93cbf43f8",
     ),
     (
         "gray8_untagged.tif 96x64 tiles Display P3",
-        "7f4cb9d27d07ff03ce0ee41a6a0101d5da0929ce869567263bbc70cfd0ec7daf",
+        "0e837edb06fd5fa205a9185814893605f5427676fb6e3132fdcf354ec37e22c8",
     ),
     (
         "gray8_untagged.tif 96x64 preview",
@@ -431,11 +438,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 1200x800 tiles sRGB",
-        "d1a167ddeb7c9cda2ddd64edfb9a95374d5aa939d86ed412a15c32b1a8918017",
+        "7ad50f77a789ee97a0b7f3c3c717448e76c4bbe4a0c8b4ff91d1d40c55904441",
     ),
     (
         "gray8_untagged.tif 1200x800 tiles Display P3",
-        "9b6ce7f793e65306b57e76a60fcdf1c5a77ab731a8db17f36ca70da08c17b09e",
+        "3eae512b8961d8207fc38b7e8eae07427ae58fcab5e100ca783432e14be34e8f",
     ),
     (
         "gray8_untagged.tif 1200x800 preview",
@@ -462,7 +469,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 96x64 tiles Display P3",
-        "b2976cb1935165255ee1eff3f69287d8ca9a87d44cc0a8a420ccea88ec0ae32e",
+        "ae5ed41251da9c2d0cafe583ce50707c2f6b06bd0f48659d1b30ce35d16b5815",
     ),
     (
         "srgb8_to_adobe16.tif 96x64 preview",
@@ -478,11 +485,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles sRGB",
-        "078ba8b6c875e9bc4ab9de91bd75dea3f65c25d59c8d7efcfbc407d9dba63c86",
+        "005179ccc8123d3f311c86b60c40c0da2aa38f9acf301ab89754b8ebd1a423f2",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles Display P3",
-        "3eb3df8f24e4eb0ce3a913820e163db2dc69bd47e5f34aa74dbfc8df350e32ff",
+        "653ba697326ec0f0e993cf47133a92c967b5e99c50cbc827fc3271d0420b3f44",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 preview",
@@ -498,11 +505,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles sRGB",
-        "74632b86ece8b3e68708048a17d955501b2338746ad441d97604092d524733f7",
+        "d2bca0431b6db12b3a6a7dca7ef691d18f3eba4d40fee7c2f310bb9e41e168df",
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles Display P3",
-        "e3f8c463fd6220dfa294f7a96022d398c78c0dd56af306d1f2fdf610a1b03bc2",
+        "3d4df8452a33d4b26f3b0432118ee304841365b28ac23a59592f8ad470e6f738",
     ),
     (
         "adobe16_cw_resized.tif 96x64 preview",
@@ -518,11 +525,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles sRGB",
-        "c1e75b5e302b18b8b373e87af9bce1719bc1a58d748a2dc85c6144e7b2db2473",
+        "bdd66192607a26a79e0a930ff0041f9a79f75b7ccf8cb7873d6c995f07132aca",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles Display P3",
-        "80ee04b6c671212dac6844b494c4c489cf0f7b53fd16577a5df5af95b25ab163",
+        "43ae12c533c6c453615c09ae1877059f6ff1fe49bf3282564aa1d345dcec3194",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 preview",
@@ -538,11 +545,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 96x64 tiles sRGB",
-        "a0ea18e51129b32c31d8b7921f4fadb1f184a203c4714475d18ff238451cd2a5",
+        "42cace4e85253abe3ee0bdc7ab8ed3fe034ccc71836a13bca3e39df93cbf43f8",
     ),
     (
         "gray8_untagged.tif 96x64 tiles Display P3",
-        "7f4cb9d27d07ff03ce0ee41a6a0101d5da0929ce869567263bbc70cfd0ec7daf",
+        "0e837edb06fd5fa205a9185814893605f5427676fb6e3132fdcf354ec37e22c8",
     ),
     (
         "gray8_untagged.tif 96x64 preview",
@@ -558,11 +565,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 1200x800 tiles sRGB",
-        "d1a167ddeb7c9cda2ddd64edfb9a95374d5aa939d86ed412a15c32b1a8918017",
+        "7ad50f77a789ee97a0b7f3c3c717448e76c4bbe4a0c8b4ff91d1d40c55904441",
     ),
     (
         "gray8_untagged.tif 1200x800 tiles Display P3",
-        "9b6ce7f793e65306b57e76a60fcdf1c5a77ab731a8db17f36ca70da08c17b09e",
+        "3eae512b8961d8207fc38b7e8eae07427ae58fcab5e100ca783432e14be34e8f",
     ),
     (
         "gray8_untagged.tif 1200x800 preview",
@@ -689,9 +696,6 @@ fn identity_outputs(
 
     // Display tiles, every level, two screens.
     let renderer = Renderer::new(scan.clone(), Arc::new(TileCache::new(64 * MIB)));
-    // Until the display tiles are re-baselined for the fast display path,
-    // in their own commit (A4).
-    renderer.use_fast_display(false);
     for (screen, display) in [
         ("sRGB", IccProfile::srgb()),
         ("Display P3", IccProfile::display_p3()),
@@ -777,7 +781,8 @@ fn every_tone_group_off_gives_what_the_default_gives() {
 /// A document whose tone does nothing gives every stage 1 output exactly
 /// as stage 1 did (plan, "Identity is free"; Review Focus 6): the default
 /// tone here, and so, by the test above, a tone with every group switched
-/// off. The hashes are this system's, recorded before Task 8.
+/// off. The hashes are this system's, recorded before Task 8 (the display
+/// tiles' re-baselined for the fast display path in Task 9).
 #[test]
 #[cfg_attr(
     not(any(target_os = "macos", windows)),
