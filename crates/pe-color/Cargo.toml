@@ -13,5 +13,11 @@ lcms2 = "=6.2.0"
 lcms2-sys = { version = "=4.0.7", features = ["static"] }
 thiserror = "2.0.21"
 
+[features]
+# Screen profiles made for tests (`pe_color::test_profiles`); never in the app.
+test-profiles = []
+
 [dev-dependencies]
+# pe-color's own tests use the test profiles.
+pe-color = { path = ".", features = ["test-profiles"] }
 rayon = "1.12.0"

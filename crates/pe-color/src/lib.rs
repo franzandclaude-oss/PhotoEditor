@@ -12,6 +12,7 @@ mod quantize;
 mod transform;
 
 pub mod precision;
+#[cfg(feature = "test-profiles")]
 #[doc(hidden)]
 pub mod test_profiles;
 

@@ -33,6 +33,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSValue"] }
 
 [dev-dependencies]
+pe-color = { path = "../pe-color", features = ["test-profiles"] }
 pe-testkit = { path = "../pe-testkit" }
 tempfile = "3.27.0"
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
