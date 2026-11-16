@@ -50,7 +50,7 @@ pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};
 pub use raster::{Raster, ch_of, channel_count};
-pub use render::{DisplayTile, GUTTER, RenderStats, Renderer, render_preview};
+pub use render::{DisplayTile, GUTTER, RenderStats, Renderer, ScreenPath, render_preview};
 pub use resize::Resizer;
 pub use scan::{
     LoadHooks, Progress, Scan, level_for, load_scan, load_scan_hooked, peek_meta, quick_preview,

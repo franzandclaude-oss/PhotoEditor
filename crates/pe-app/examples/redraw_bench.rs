@@ -3,11 +3,12 @@
 //! headlessly, with no GPU (plan, Task 9).
 //!
 //! ```text
-//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N]
+//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]
 //! ```
 //!
 //! A 1920 × 1080 viewer at fit (or `--viewport`, in physical pixels), sRGB
-//! screen. The photo is opened as the
+//! screen (or `--screen`, a screen profile's file; the line "screen" says
+//! whether the fast display path took it). The photo is opened as the
 //! app opens it, given a tone, and drawn sharp. Then:
 //!
 //! 1. **The drag.** The master Levels gamma changes 60 times a second for
@@ -44,8 +45,8 @@ use pe_app::view::viewer::visible_tiles;
 use pe_app::worker::{Done, Job, LoadedPhoto, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, Renderer, ScanMemory, TileCache, TileId, Tone, ToneStage, cache_budget, encode,
-    level_for, scan_budget,
+    EditDoc, Renderer, ScanMemory, ScreenPath, TileCache, TileId, Tone, ToneStage, cache_budget,
+    encode, level_for, scan_budget,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -58,7 +59,8 @@ const UPLOADS_PER_FRAME: usize = 8;
 const FRAME: Duration = Duration::from_micros(16_667);
 
 fn main() -> ExitCode {
-    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N]";
+    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]";
+    let mut screen = None;
     let mut viewport = [1920.0f32, 1080.0];
     let mut levels_only = false;
     let mut with_histogram = true;
@@ -82,6 +84,13 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--screen" => match args.next() {
+                Some(file) => screen = Some(PathBuf::from(file)),
+                None => {
+                    eprintln!("{usage}");
+                    return ExitCode::FAILURE;
+                }
+            },
             "--seconds" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(n) if n > 0 => seconds = n,
                 _ => {
@@ -100,7 +109,14 @@ fn main() -> ExitCode {
         eprintln!("{usage}");
         return ExitCode::FAILURE;
     };
-    match run(&file, viewport, levels_only, with_histogram, seconds) {
+    match run(
+        &file,
+        viewport,
+        levels_only,
+        with_histogram,
+        seconds,
+        screen.as_deref(),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{}: {message}", file.display());
@@ -345,7 +361,15 @@ fn run(
     levels_only: bool,
     with_histogram: bool,
     seconds: u64,
+    screen: Option<&Path>,
 ) -> Result<(), String> {
+    let display = match screen {
+        None => IccProfile::srgb(),
+        Some(file) => {
+            let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            IccProfile::from_bytes(&bytes).map_err(|e| format!("{}: {e}", file.display()))?
+        }
+    };
     let ram = total_ram();
     let home = tempfile::tempdir().map_err(|e| e.to_string())?;
     let home = home.path();
@@ -412,7 +436,7 @@ fn run(
         worker: &worker,
         renderer: Arc::clone(&photo.renderer),
         fit: &fit,
-        display: IccProfile::srgb(),
+        display: display.clone(),
     };
     // Drawn once with no tone (so the working tiles are made and cached,
     // as for a photo already on screen), then with the tone.
@@ -424,6 +448,16 @@ fn run(
         Arc::new(doc)
     };
     viewing.redraw(&toned)?;
+    println!(
+        "screen        {}: {}",
+        display.description(),
+        match worker.screen_path() {
+            Some(ScreenPath::Fast) => "fast display on".to_string(),
+            Some(ScreenPath::Refused(why)) => format!("FAST DISPLAY OFF: {why}"),
+            Some(ScreenPath::SwitchedOff) => "fast display switched off".to_string(),
+            None => "not known".to_string(),
+        }
+    );
     thread::sleep(Duration::from_millis(300));
 
     // 2. Single redraws, toned and with no tone. (Before the drag, so the

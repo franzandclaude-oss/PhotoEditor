@@ -28,9 +28,9 @@ use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice,
     Linearizer, LoadHooks, Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory,
-    SourceFile, SourceStamp, TileCache, TileId, build_reduced, can_keep_old, destination_now,
-    export, hash_source, load_scan_hooked, reduced_bytes_needed, resolve_effective_input_profile,
-    scan_bytes_needed,
+    ScreenPath, SourceFile, SourceStamp, TileCache, TileId, build_reduced, can_keep_old,
+    destination_now, export, hash_source, load_scan_hooked, reduced_bytes_needed,
+    resolve_effective_input_profile, scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -498,6 +498,8 @@ struct Shared {
     tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
+    /// Which way the last tile drawn went to the screen (Task 9).
+    screen_path: Mutex<Option<ScreenPath>>,
     /// The newest folder-memory write made for each folder. Held while
     /// writing, so the writes to one folder happen in order.
     folder_writes: Mutex<HashMap<PathBuf, u64>>,
@@ -596,6 +598,7 @@ impl Worker {
             tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
+            screen_path: Mutex::new(None),
             folder_writes: Mutex::new(HashMap::new()),
         });
         let for_loads = Arc::clone(&shared);
@@ -887,6 +890,12 @@ impl Worker {
     pub fn tile_failures(&self) -> Vec<TileFailure> {
         let tiles = lock(&self.shared.tiles);
         tiles.failed.list(tiles.generation)
+    }
+
+    /// Which way the last tile drawn went to the screen (Task 9): `None`
+    /// until a tile has been drawn.
+    pub fn screen_path(&self) -> Option<ScreenPath> {
+        lock(&self.shared.screen_path).clone()
     }
 
     #[doc(hidden)]
@@ -1334,6 +1343,11 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
                 Some(Err(error)) => Err(error),
                 _ => renderer.display_tile(&request.doc, id, &request.display),
             };
+            if drawn.is_ok()
+                && let Ok(path) = renderer.screen_path(&request.doc, &request.display)
+            {
+                *lock(&shared.screen_path) = Some(path);
+            }
             let count = match drawn {
                 Ok(_) => &shared.tiles_rendered,
                 Err(_) => &shared.tiles_failed,
@@ -1844,6 +1858,34 @@ mod tests {
         h.worker.want_tiles(&request(&photo, 2), &ids[..1]);
         h.wait_for_tiles_to_settle(1);
         assert!(h.worker.tile_failures().is_empty());
+    }
+
+    /// The worker says which way the last tile drawn went to the screen,
+    /// for the `--debug` readout (Task 9): the fast display path, or why
+    /// not.
+    #[test]
+    fn the_screen_path_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 300, 200);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(h.worker.screen_path(), None, "nothing drawn yet");
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(ids.len());
+        assert_eq!(h.worker.screen_path(), Some(ScreenPath::Fast));
+
+        let lifted = TileRequest {
+            display: pe_color::test_profiles::lifted_black(),
+            ..request(&photo, 2)
+        };
+        h.worker.want_tiles(&lifted, &ids);
+        h.wait_for_tiles_to_settle(ids.len());
+        assert_eq!(
+            h.worker.screen_path(),
+            Some(ScreenPath::Refused(pe_color::Refusal::BlackNotZero))
+        );
     }
 
     #[test]

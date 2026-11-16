@@ -428,7 +428,11 @@ fn display_tile_matches_direct_transform() {
     for (i, (&got, &want)) in tiled.iter().zip(source).enumerate() {
         assert!(got.abs_diff(want) <= 1, "sample {i}: {got} for {want}");
     }
-    // And exactly what the conversion gives without tiles.
+    // And, on the Little CMS path, exactly what the conversion gives
+    // without tiles. (The fast display path keeps within one step of it:
+    // golden.rs, `fast_display_tiles_are_within_one_step`.)
+    r.use_fast_display(false);
+    let (_, _, tiled) = assemble(&r, &doc, 0, &srgb);
     assert_eq!(tiled, reference_rgb(&scan, &srgb, &srgb, 0).2);
 
     // The same for a conversion that changes every value: 16-bit Adobe RGB
@@ -437,6 +441,7 @@ fn display_tile_matches_direct_transform() {
     let p3 = IccProfile::display_p3();
     let scan = scan_of(700, 530, Depth::U16, Chan::Rgb, Some(&adobe));
     let r = Renderer::new(scan.clone(), big_cache());
+    r.use_fast_display(false);
     let (w, h, tiled) = assemble(&r, &doc, 0, &p3);
     let (ref_w, ref_h, reference) = reference_rgb(&scan, &adobe, &p3, 0);
     assert_eq!((w, h), (ref_w, ref_h));
@@ -464,7 +469,9 @@ fn grey_scan_renders_neutral_rgb() {
         }
     }
     assert!(distinct.len() > 100, "the picture is not flat");
-    // No profile in the file: grey with gamma 2.2 is assumed.
+    // No profile in the file: grey with gamma 2.2 is assumed. Exactly, on
+    // the Little CMS path.
+    r.use_fast_display(false);
     let (_, _, tiled) = assemble(&r, &doc, 0, &display);
     let reference = reference_rgb(&scan, &IccProfile::gray_gamma22(), &display, 0).2;
     assert!(tiled == reference, "tiled and untiled renders differ");
@@ -501,6 +508,8 @@ fn transforms_are_built_once() {
     let scan = scan_of(2560, 2048, Depth::U8, Chan::Gray, None);
     let cache = big_cache();
     let r = Renderer::new(scan, Arc::clone(&cache));
+    // Little CMS's transforms are counted; the fast path has its own.
+    r.use_fast_display(false);
     let doc = EditDoc::default();
     let display = IccProfile::srgb();
     let tiles = r.tiles_in(&doc, 0, 0, 0, 2560, 2048);
@@ -595,7 +604,9 @@ fn rotated_display_tile_is_correct() {
         }
     }
 
-    // Every rotation, against the untiled reference, exactly.
+    // Every rotation, against the untiled reference, exactly, on the
+    // Little CMS path.
+    r.use_fast_display(false);
     for turns in 0..4u8 {
         let (w, h, tiled) = assemble(&r, &turned(turns), 0, &srgb);
         let (ref_w, ref_h, reference) = reference_rgb(&scan, &srgb, &srgb, turns);
@@ -838,7 +849,9 @@ fn preview_shows_the_edited_look() {
     let (_, _, plain) = render_preview(&scan.level0, &input, &turned(1), 512).unwrap();
     assert!(toned != plain, "the preview ignores the tone");
     // Not made smaller, the preview is what the screen shows in sRGB, pixel
-    // for pixel: the same tone, conversion and dither.
+    // for pixel: the same tone, conversion and dither, on the screen's
+    // Little CMS path (the preview never takes the fast one).
+    r.use_fast_display(false);
     let (tw, th, tiled) = assemble(&r, &doc, 0, &IccProfile::srgb());
     assert_eq!((w, h), (tw, th));
     assert!(toned == tiled, "the preview and the screen differ");
@@ -846,6 +859,7 @@ fn preview_shows_the_edited_look() {
     // A toned grey scan's preview is colour.
     let grey = scan_of(160, 120, Depth::U8, Chan::Gray, None);
     let r = Renderer::new(grey.clone(), big_cache());
+    r.use_fast_display(false);
     let doc = with_tone(toned_tone(), 0);
     let (input, _) = r.effective_input_profile(&doc).unwrap();
     let (_, _, rgb) = render_preview(&grey.level0, &input, &doc, 256).unwrap();

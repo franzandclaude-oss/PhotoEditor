@@ -8,11 +8,11 @@ use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Geometry;
 use crate::input_profile::resolve_effective_input_profile;
 use crate::{EngineError, Raster, Scan, Tone, ToneStage};
-use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
+use pe_color::{Ch, FastDisplay, FromWorking, IccProfile, Refusal, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Width of the border of neighbouring pixels around a display tile.
@@ -35,6 +35,33 @@ pub struct RenderStats {
     pub transforms_built: u64,
     /// Tone stages built.
     pub tone_stages_built: u64,
+}
+
+/// Which way a display tile's colours go to the screen (Task 9).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScreenPath {
+    /// The fast display path: a matrix and the screen's inverse curves.
+    Fast,
+    /// Little CMS, because the fast path is switched off (for tests).
+    SwitchedOff,
+    /// Little CMS, because the screen's profile can't take the fast path.
+    Refused(Refusal),
+}
+
+/// The conversion a display tile takes to the screen.
+enum Screen {
+    Fast(Arc<FastDisplay>),
+    /// Little CMS, and why.
+    Exact(Arc<FromWorking>, ScreenPath),
+}
+
+impl Screen {
+    fn apply(&self, src: &[f32], dst: &mut [f32]) {
+        match self {
+            Screen::Fast(fast) => fast.apply(src, dst),
+            Screen::Exact(exact, _) => exact.apply(src, dst),
+        }
+    }
 }
 
 /// A finished tile for the screen: RGBA, 8 bits, in the display profile.
@@ -86,6 +113,8 @@ pub struct Renderer {
     from_working: Mutex<HashMap<(u64, u8), Arc<FromWorking>>>,
     /// The tone stages used last, the most recent at the end.
     stages: Mutex<Vec<BuiltStage>>,
+    /// Whether display tiles may take the fast display path (Task 9).
+    fast_display: AtomicBool,
     working_tiles_made: AtomicU64,
     transforms_built: AtomicU64,
     tone_stages_built: AtomicU64,
@@ -131,6 +160,7 @@ impl Renderer {
             to_working: Mutex::new(HashMap::new()),
             from_working: Mutex::new(HashMap::new()),
             stages: Mutex::new(Vec::new()),
+            fast_display: AtomicBool::new(true),
             working_tiles_made: AtomicU64::new(0),
             transforms_built: AtomicU64::new(0),
             tone_stages_built: AtomicU64::new(0),
@@ -344,9 +374,53 @@ impl Renderer {
         })
     }
 
+    /// Switches the fast display path on (the default) or off. Off, every
+    /// display tile goes through Little CMS, as exports do: for the tests
+    /// that hold the screen to the export byte for byte (S2-M5).
+    #[doc(hidden)]
+    pub fn use_fast_display(&self, on: bool) {
+        self.fast_display.store(on, Ordering::Relaxed);
+    }
+
+    /// The way `doc`'s display tiles go to `display`, and if not the fast
+    /// way, why not. Builds (once) what a tile would build.
+    pub fn screen_path(
+        &self,
+        doc: &EditDoc,
+        display: &IccProfile,
+    ) -> Result<ScreenPath, EngineError> {
+        let channels = match self.tone_stage(&doc.tone) {
+            Some(stage) => stage.out_channels(),
+            None => self.channels(),
+        };
+        Ok(match self.screen(display, channels)? {
+            Screen::Fast(_) => ScreenPath::Fast,
+            Screen::Exact(_, why) => why,
+        })
+    }
+
+    /// How working data of `channels` channels goes to `display`: the fast
+    /// path when it is on and takes the screen, otherwise Little CMS.
+    fn screen(&self, display: &IccProfile, channels: u8) -> Result<Screen, EngineError> {
+        if !self.fast_display.load(Ordering::Relaxed) {
+            let exact = self.display_transform(display, channels)?;
+            return Ok(Screen::Exact(exact, ScreenPath::SwitchedOff));
+        }
+        match FastDisplay::shared(display, ch_of_count(channels)) {
+            Ok(fast) => Ok(Screen::Fast(fast)),
+            Err(refusal) => {
+                let exact = self.display_transform(display, channels)?;
+                Ok(Screen::Exact(exact, ScreenPath::Refused(refusal)))
+            }
+        }
+    }
+
     /// Finished 8-bit tile in *output* orientation, in the display profile,
     /// dithered. `id` addresses the grid of the turned image. The source
-    /// pixels come from one or more cached working tiles.
+    /// pixels come from one or more cached working tiles. Where the screen
+    /// takes it (and it is on), the colours go by the fast display path,
+    /// each 8-bit value within 1 of the Little CMS path's (Task 9, S2-M5);
+    /// exports and previews never take it.
     pub fn display_tile(
         &self,
         doc: &EditDoc,
@@ -363,7 +437,7 @@ impl Renderer {
         let stage = self.tone_stage(&doc.tone);
         let ch = usize::from(level.channels);
         let toned_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
-        let from_working = self.display_transform(display, toned_ch as u8)?;
+        let screen = self.screen(display, toned_ch as u8)?;
 
         // The tile and those of its neighbours' pixels that exist.
         let (rx0, ry0) = (x0.saturating_sub(GUTTER), y0.saturating_sub(GUTTER));
@@ -400,13 +474,14 @@ impl Renderer {
                 let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
                 px.copy_from_slice(&tile[at..at + ch]);
             }
-            match &stage {
+            let ready = match &stage {
                 Some(stage) => {
                     stage.apply(&working, &mut toned);
-                    from_working.apply(&toned, &mut encoded);
+                    &toned
                 }
-                None => from_working.apply(&working, &mut encoded),
-            }
+                None => &working,
+            };
+            screen.apply(ready, &mut encoded);
             quantize_u8(&encoded, rgb, rx0, oy, 3);
         }
 

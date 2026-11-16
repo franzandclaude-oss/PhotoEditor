@@ -1478,6 +1478,9 @@ fn screen_and_export_agree_with_tone_set() {
         tx: 0,
         ty: 0,
     };
+    // The exact promise is the Little CMS path's; the fast display path
+    // has its own, within one step (S2-M5).
+    f.renderer.use_fast_display(false);
     let tile = f.renderer.display_tile(&doc, id, &srgb).unwrap();
     assert_eq!((tile.width, tile.height), (300, 200));
     let stride = (tile.width + 2 * GUTTER) as usize;
@@ -1774,6 +1777,8 @@ fn assert_screen_is_the_export(f: &Fixture, doc: &EditDoc, profile: OutputProfil
         tx: 0,
         ty: 0,
     };
+    // The exact promise is the Little CMS path's (S2-M5).
+    f.renderer.use_fast_display(false);
     let tile = f.renderer.display_tile(doc, id, &srgb).unwrap();
     let (w, h) = (tile.width as usize, tile.height as usize);
     assert_eq!(have.len(), w * h * 3);

@@ -689,6 +689,9 @@ fn identity_outputs(
 
     // Display tiles, every level, two screens.
     let renderer = Renderer::new(scan.clone(), Arc::new(TileCache::new(64 * MIB)));
+    // Until the display tiles are re-baselined for the fast display path,
+    // in their own commit (A4).
+    renderer.use_fast_display(false);
     for (screen, display) in [
         ("sRGB", IccProfile::srgb()),
         ("Display P3", IccProfile::display_p3()),
@@ -805,4 +808,97 @@ fn identity_tone_leaves_every_stage_1_output_alone() {
         assert_eq!(label, want_label);
         assert_eq!(hash, want, "{label} changed");
     }
+}
+
+// ------------------------------- the fast display path (stage 2, Task 9)
+
+/// Display tiles with the fast display path on and off (plan, Task 9 step
+/// 4.2; S2-M5): for the three stage 1 documents and the two tone ones,
+/// on each screen the fast path takes, every 8-bit value is within 1 of
+/// the Little CMS path's; on a screen it refuses, the tiles are the same
+/// byte for byte. (The ramp either side of every rounding threshold is in
+/// pe-color's `tests/fast_display.rs`.)
+#[test]
+fn fast_display_tiles_are_within_one_step() {
+    use pe_color::test_profiles;
+    use pe_engine::ScreenPath;
+    let cases = [
+        stage_1_cases()[0].clone(),
+        stage_1_cases()[1].clone(),
+        stage_1_cases()[2].clone(),
+        tone_colour_case(),
+        tone_bw_toned_case(),
+    ];
+    let screens = [
+        ("sRGB", IccProfile::srgb(), true),
+        ("Display P3", IccProfile::display_p3(), true),
+        ("calibrator", test_profiles::calibrator(), true),
+        (
+            "sampled sRGB curves",
+            test_profiles::sampled_srgb_curves(),
+            true,
+        ),
+        ("lifted black", test_profiles::lifted_black(), false),
+        ("lookup tables", test_profiles::with_lookup_tables(), false),
+    ];
+    for case in &cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (scan, doc) = case_scan(case, (1200, 800), dir.path());
+        let renderer = Renderer::new(scan.clone(), Arc::new(TileCache::new(64 * MIB)));
+        for (screen, display, fast) in &screens {
+            let what = format!("{} on {screen}", case.golden);
+            let (mut values, mut moved) = (0usize, 0usize);
+            for level in 0..scan.level_count() {
+                let (w, h) = renderer.output_size(&doc, level);
+                for id in renderer.tiles_in(&doc, level, 0, 0, w, h) {
+                    renderer.use_fast_display(true);
+                    let a = renderer.display_tile(&doc, id, display).unwrap();
+                    let path = renderer.screen_path(&doc, display).unwrap();
+                    renderer.use_fast_display(false);
+                    let b = renderer.display_tile(&doc, id, display).unwrap();
+                    assert_eq!(matches!(path, ScreenPath::Fast), *fast, "{what}: {path:?}");
+                    if !fast {
+                        assert_eq!(a, b, "{what}: {id:?} differs on a refused screen");
+                        continue;
+                    }
+                    assert_eq!((a.width, a.height), (b.width, b.height));
+                    for (x, y) in a.rgba.iter().zip(&b.rgba) {
+                        assert!(x.abs_diff(*y) <= 1, "{what}: {id:?}: {x} against {y}");
+                        values += 1;
+                        moved += usize::from(x != y);
+                    }
+                }
+            }
+            if *fast {
+                println!("{what}: {moved} of {values} values one step apart");
+            }
+        }
+    }
+}
+
+/// The case's scan at `width` × `height`, written in `dir`, and its
+/// document.
+fn case_scan(case: &Case, (width, height): (u32, u32), dir: &Path) -> (pe_engine::Scan, EditDoc) {
+    let page = PageSpec {
+        strips: Strips::Rows(16),
+        icc: case.icc.as_ref().map(|p| p.bytes().to_vec()),
+        dpi: Some(300.0),
+        ..PageSpec::new(width, height, case.depth, case.chan)
+    };
+    let path = write_file(dir, "scan.tif", &write_tiff(&[page], Endian::Little));
+    let mem = ScanMemory::new(256 * MIB);
+    let scan = load(&path, &mem, &Linearizer::identity()).unwrap();
+    let channels = match case.chan {
+        Chan::Gray => Channels::Gray,
+        Chan::Rgb => Channels::Rgb,
+    };
+    let doc = EditDoc {
+        film: classify(&scan.meta, channels, None),
+        input_profile: InputProfileChoice::Auto,
+        geometry: Geometry {
+            quarter_turns: case.quarter_turns,
+        },
+        tone: case.tone.clone(),
+    };
+    (scan, doc)
 }
