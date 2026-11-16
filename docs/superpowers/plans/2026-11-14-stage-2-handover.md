@@ -4,19 +4,18 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `62b1fde`, 15 November 2026, 14:31 (+0000).
+Latest unattended run on the Windows PC: commit `5647302`, 16 November 2026, 19:27 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace`: **failed** (one test, intermittent). Full count with `--no-fail-fast`: **663 passed, 1 failed, 4 ignored** (668 tests).
+- `cargo test --workspace`: **failed** (one test). Full count with `--no-fail-fast`: **693 passed, 1 failed, 4 ignored** (698 tests).
 - `cargo deny check licenses`: passed (`licenses ok`).
 
-Expected at this head (Task 9 counts): 664 passed, 0 failed, 5 ignored, or 665 passed, 4 ignored once Windows' identity hashes are in. `golden.rs` now ignores `identity_tone_leaves_every_stage_1_output_alone` only on systems other than macOS and Windows, so the hashes look recorded and 665/0/4 (669 tests) is the comparison. **Differs**: one test failed, and the PC ran 668 tests, one fewer than 669; not investigated.
+Expected at this head (On the PC, step 9.1): 694 passed, 0 failed, 4 ignored (698 tests). **Differs**: the total is the same, but one test failed.
 
-The failure is in `pe-app --lib` (`worker.rs` timing tests) and moved between runs:
-- 1st run (`cargo test --workspace`): `worker::tests::release_and_undo_with_a_failed_tile_start_the_latest_document` panicked at `crates\pe-app\src\worker.rs:1964:9`: `assertion failed: v.resolved().last().unwrap().failed`.
-- 2nd run (`--no-fail-fast`): `worker::tests::a_slow_drag_on_the_real_worker_drops_nothing` panicked at `crates\pe-app\src\worker.rs:2011:9` (the `during >= 2` "generations presented during the drag" assertion).
-- 3rd run (`cargo test -p pe-app --lib`): 181 passed, 0 failed.
+The failure, the same in both runs (`cargo test --workspace`, then `--no-fail-fast`, and again alone):
+- `pe-color --test fast_display`: `fast_display_gives_the_same_bits_on_every_system` panicked at `crates\pe-color\tests\fast_display.rs:343:5`: ``assertion `left == right` failed: got 0x51337b823562e7f0`` (left `5851156140056045552`, right `2380865526704964920`).
+- Everything else passed, including the `golden` binary (so `identity_tone_leaves_every_stage_1_output_alone` passed in dev). Step 9.2 says that if the bits test fails while the identity test passes, the likely cause is how the test profiles made during the test come out on Windows; not investigated (the release golden run and the rest of step 9 were not run by the watcher).
 
 ## On the PC, in this order
 
