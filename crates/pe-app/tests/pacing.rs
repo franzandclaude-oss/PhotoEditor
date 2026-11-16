@@ -5,8 +5,10 @@
 
 use pe_app::dirs::AppDirs;
 use pe_app::photo_state::DiskStore;
-use pe_app::test_support::NoTextures;
-use pe_app::view::pacing::{DrawKey, FrameInput, FrameOutcome, Resolved, Started, TileView};
+use pe_app::test_support::{Gate, NoTextures};
+use pe_app::view::pacing::{
+    DrawKey, FrameInput, FrameOutcome, PacingTimes, Resolved, Started, TileView,
+};
 use pe_app::worker::{Done, Job, LoadedPhoto, Worker, WorkerHooks};
 use pe_color::IccProfile;
 use pe_engine::{EditDoc, EngineError, ScanMemory, TileCache, TileId};
@@ -84,13 +86,16 @@ fn level0_tiles(photo: &LoadedPhoto) -> Vec<TileId> {
 
 /// The second tile of the strip fails, as a tile past the grid would,
 /// while `failing` is set; with `once` set, it fails once more and then
-/// stops failing. `attempts` counts the tries.
+/// stops failing. `attempts` counts the tries. Every try after the first
+/// waits at `later` until the test opens it, so the test reads the count
+/// when it means to, however the threads run.
 #[derive(Clone)]
 struct FailingTile {
     id: TileId,
     failing: Arc<AtomicBool>,
     once: Arc<AtomicBool>,
     attempts: Arc<AtomicUsize>,
+    later: Arc<Gate>,
 }
 
 impl FailingTile {
@@ -100,6 +105,9 @@ impl FailingTile {
             fail_tile: Some(Arc::new(move |id| {
                 if id != this.id {
                     return Ok(());
+                }
+                if this.attempts.load(Ordering::SeqCst) > 0 {
+                    this.later.pass();
                 }
                 this.attempts.fetch_add(1, Ordering::SeqCst);
                 if this.failing.load(Ordering::SeqCst) {
@@ -129,6 +137,7 @@ fn strip_with_a_failing_tile(dir: &Path) -> (Harness, LoadedPhoto, FailingTile) 
         failing: Arc::new(AtomicBool::new(true)),
         once: Arc::new(AtomicBool::new(false)),
         attempts: Arc::new(AtomicUsize::new(0)),
+        later: Arc::new(Gate::default()),
     };
     let h = Harness::new(failing.hooks());
     let photo = h.open(&path);
@@ -145,8 +154,23 @@ struct Viewing {
 
 impl Viewing {
     fn new(photo: &LoadedPhoto) -> Self {
+        Self::with_times(photo, PacingTimes::default())
+    }
+
+    /// Never coarser: a redraw is never slow enough. For the tests of a
+    /// failing tile, which is at the zoom's level: on a loaded machine a
+    /// redraw can take over 150 ms, and the coarser level doesn't have it.
+    fn never_coarser(photo: &LoadedPhoto) -> Self {
+        let times = PacingTimes {
+            slow_redraw: Duration::from_secs(3600),
+            ..PacingTimes::default()
+        };
+        Self::with_times(photo, times)
+    }
+
+    fn with_times(photo: &LoadedPhoto, times: PacingTimes) -> Self {
         Viewing {
-            view: TileView::new(1 << 30),
+            view: TileView::with_times(1 << 30, times),
             doc: Arc::clone(photo.state.doc()),
             gamma: 1.0,
             frames: Vec::new(),
@@ -237,7 +261,7 @@ impl Viewing {
 fn a_failed_tile_does_not_hold_up_the_next_edit() {
     let dir = tempfile::tempdir().unwrap();
     let (h, photo, failing) = strip_with_a_failing_tile(dir.path());
-    let mut v = Viewing::new(&photo);
+    let mut v = Viewing::never_coarser(&photo);
 
     // Generation 1 is asked for; a newer document comes while it is being
     // drawn, and waits.
@@ -271,6 +295,7 @@ fn a_failed_tile_does_not_hold_up_the_next_edit() {
 
     // The hook has stopped failing: generation 2 tries the tile again and
     // is presented, with no photo switch.
+    failing.later.open();
     v.until(&h, &photo, "generation 2 to be resolved", |v| {
         v.is_resolved(2)
     });
@@ -287,7 +312,8 @@ fn a_failed_tile_does_not_hold_up_the_next_edit() {
 fn release_and_undo_with_a_failed_tile_start_the_latest_document() {
     let dir = tempfile::tempdir().unwrap();
     let (h, photo, failing) = strip_with_a_failing_tile(dir.path());
-    let mut v = Viewing::new(&photo);
+    failing.later.open();
+    let mut v = Viewing::never_coarser(&photo);
     let before = Arc::clone(&v.doc);
     v.frame(&h, &photo);
 
@@ -328,8 +354,7 @@ fn release_and_undo_with_a_failed_tile_start_the_latest_document() {
 #[test]
 fn a_slow_drag_on_the_real_worker_drops_nothing() {
     // Every tile takes 200 ms, more than the pacing timeout, on two
-    // threads whatever the machine; the document changes every 16 ms for
-    // 2 s.
+    // threads whatever the machine; the document changes every 16 ms.
     let dir = tempfile::tempdir().unwrap();
     let path = strip(dir.path());
     let h = Harness::new(WorkerHooks {
@@ -339,29 +364,43 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
     });
     let photo = h.open(&path);
     let mut v = Viewing::new(&photo);
-    let begun = Instant::now();
-    while begun.elapsed() < Duration::from_millis(2000) {
+    // The drag goes on until three edits have reached the screen (however
+    // long a loaded machine takes); then the release.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut edits = Vec::new();
+    loop {
         v.edit();
         v.frame(&h, &photo);
+        edits.extend(
+            v.last()
+                .started
+                .iter()
+                .filter(|s| s.edit)
+                .map(|s| s.generation),
+        );
+        let presented = v
+            .resolved()
+            .filter(|r| !r.failed && edits.contains(&r.generation))
+            .count();
+        if presented >= 3 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{presented} edits presented in 30 s"
+        );
         thread::sleep(Duration::from_millis(16));
     }
-    let edits: Vec<u64> = v
-        .started()
-        .filter(|s| s.edit)
-        .map(|s| s.generation)
-        .collect();
-    let during = v
-        .resolved()
-        .filter(|r| !r.failed && edits.contains(&r.generation))
-        .count();
     // The release: frames until the last generation started is resolved
     // and the picture is sharp.
     v.until(&h, &photo, "a sharp picture after the release", |v| {
         v.is_resolved(v.view.generation()) && v.view.sharp()
     });
-    // Edits reached the screen during the drag; every generation started
-    // was finished, and no tile was started and then thrown away.
-    assert!(during >= 3, "{during} edits presented during the drag");
+    // Each redraw took longer than the pacing timeout (a tile alone takes
+    // 200 ms), so the drag went one level coarser.
+    assert!(v.started().any(|s| s.edit && s.level == 1));
+    // Every generation started was finished, and no tile was started and
+    // then thrown away.
     assert_eq!(v.started().count(), v.resolved().count());
     assert_eq!(h.worker.stats().tiles_skipped, 0);
 }
