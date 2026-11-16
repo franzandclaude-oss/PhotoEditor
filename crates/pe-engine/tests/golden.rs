@@ -329,8 +329,9 @@ const IDENTITY_SIZES: [(u32, u32); 2] = [(WIDTH, HEIGHT), (1200, 800)];
 /// each recorded from the same unchanged code).
 ///
 /// **The display tiles ("tiles sRGB", "tiles Display P3") were
-/// re-baselined once** for the fast display path (Task 9, A4), on the Mac,
-/// in their own commit; the Windows table holds the same new hashes, which
+/// re-baselined** for the fast display path (Task 9, A4), on the Mac, in
+/// their own commits: once when it was added, and once when its matrix
+/// went to f64 per pixel (review I1); the Windows table holds the same new hashes, which
 /// the PC must match exactly (the fast path is made to give the same bits
 /// on every system). The preview and export hashes are still those
 /// recorded before Task 8.
@@ -362,7 +363,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles Display P3",
-        "653ba697326ec0f0e993cf47133a92c967b5e99c50cbc827fc3271d0420b3f44",
+        "148f2b405f5e362a58beb8a740f0b66dcea367593d84cf867457838031b1bcd9",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 preview",
@@ -378,7 +379,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles sRGB",
-        "d2bca0431b6db12b3a6a7dca7ef691d18f3eba4d40fee7c2f310bb9e41e168df",
+        "e21067088aed3530b2ac42ef3b00129b7ef6025b03ac074de0426de7d76ff31b",
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles Display P3",
@@ -398,11 +399,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles sRGB",
-        "bdd66192607a26a79e0a930ff0041f9a79f75b7ccf8cb7873d6c995f07132aca",
+        "0d915e4c11e08d8fce289efd472875920ec26df7c9fb9fca2a4a2e7c14d9ddeb",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles Display P3",
-        "43ae12c533c6c453615c09ae1877059f6ff1fe49bf3282564aa1d345dcec3194",
+        "86737a224508b9f59c7e80bec7aab607b5f28d9d60123b695a1d08fe91e15960",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 preview",
@@ -438,11 +439,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 1200x800 tiles sRGB",
-        "7ad50f77a789ee97a0b7f3c3c717448e76c4bbe4a0c8b4ff91d1d40c55904441",
+        "950e002596a3a1616cdfea89d4caa98033cf0efca659cc14182426af244c7169",
     ),
     (
         "gray8_untagged.tif 1200x800 tiles Display P3",
-        "3eae512b8961d8207fc38b7e8eae07427ae58fcab5e100ca783432e14be34e8f",
+        "2ea26a603807bb149ee27bfcfccb38af150f60ab61700fede066b4cb1c2e9370",
     ),
     (
         "gray8_untagged.tif 1200x800 preview",
@@ -489,7 +490,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 tiles Display P3",
-        "653ba697326ec0f0e993cf47133a92c967b5e99c50cbc827fc3271d0420b3f44",
+        "148f2b405f5e362a58beb8a740f0b66dcea367593d84cf867457838031b1bcd9",
     ),
     (
         "srgb8_to_adobe16.tif 1200x800 preview",
@@ -505,7 +506,7 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles sRGB",
-        "d2bca0431b6db12b3a6a7dca7ef691d18f3eba4d40fee7c2f310bb9e41e168df",
+        "e21067088aed3530b2ac42ef3b00129b7ef6025b03ac074de0426de7d76ff31b",
     ),
     (
         "adobe16_cw_resized.tif 96x64 tiles Display P3",
@@ -525,11 +526,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles sRGB",
-        "bdd66192607a26a79e0a930ff0041f9a79f75b7ccf8cb7873d6c995f07132aca",
+        "0d915e4c11e08d8fce289efd472875920ec26df7c9fb9fca2a4a2e7c14d9ddeb",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 tiles Display P3",
-        "43ae12c533c6c453615c09ae1877059f6ff1fe49bf3282564aa1d345dcec3194",
+        "86737a224508b9f59c7e80bec7aab607b5f28d9d60123b695a1d08fe91e15960",
     ),
     (
         "adobe16_cw_resized.tif 1200x800 preview",
@@ -565,11 +566,11 @@ const IDENTITY_HASHES: &[(&str, &str)] = &[
     ),
     (
         "gray8_untagged.tif 1200x800 tiles sRGB",
-        "7ad50f77a789ee97a0b7f3c3c717448e76c4bbe4a0c8b4ff91d1d40c55904441",
+        "950e002596a3a1616cdfea89d4caa98033cf0efca659cc14182426af244c7169",
     ),
     (
         "gray8_untagged.tif 1200x800 tiles Display P3",
-        "3eae512b8961d8207fc38b7e8eae07427ae58fcab5e100ca783432e14be34e8f",
+        "2ea26a603807bb149ee27bfcfccb38af150f60ab61700fede066b4cb1c2e9370",
     ),
     (
         "gray8_untagged.tif 1200x800 preview",

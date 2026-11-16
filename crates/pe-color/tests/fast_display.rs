@@ -250,6 +250,48 @@ fn fast_display_keeps_its_promise_or_refuses_awkward_curves() {
     }
 }
 
+/// On a screen whose curve is a plain power (no straight part at black),
+/// a dark channel made from large opposite terms of the matrix is where
+/// the matrix's own rounding shows most. Worked out in f64 as Little CMS
+/// does, it stays within a hundredth of a step there.
+#[test]
+fn fast_display_follows_little_cms_on_dark_channels_of_bright_colours() {
+    use pe_color::ToWorking;
+    for profile in [IccProfile::adobe_rgb(), IccProfile::display_p3()] {
+        let fast = FastDisplay::new(&profile, Ch::Rgb).unwrap();
+        let exact = FromWorking::new(&profile, Ch::Rgb, Ch::Rgb).unwrap();
+        let to_working = ToWorking::new(&profile, Ch::Rgb).unwrap();
+        // Screen colours with one channel near black and the others bright,
+        // taken back to the working space.
+        let mut encoded = Vec::new();
+        for dark in 0..256u16 {
+            for bright in [20_000u16, 45_000, 65_535] {
+                encoded.extend([
+                    dark, bright, bright, bright, dark, bright, bright, bright, dark,
+                ]);
+            }
+        }
+        let mut src = vec![0.0f32; encoded.len()];
+        to_working.apply_u16(&encoded, &mut src);
+        let nudged: Vec<f32> = src.iter().map(|v| v * 1.000_001).collect();
+        src.extend(nudged);
+        let (mut a, mut b) = (vec![0.0f32; src.len()], vec![0.0f32; src.len()]);
+        fast.apply(&src, &mut a);
+        exact.apply(&src, &mut b);
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            worst * 255.0 <= 0.01,
+            "{}: {} of a step",
+            profile.description(),
+            worst * 255.0
+        );
+    }
+}
+
 /// Asked to stay closer to Little CMS than the probes find it, the fast
 /// path refuses the screen as too far, saying how far it found it.
 #[test]
@@ -301,7 +343,7 @@ fn fast_display_gives_the_same_bits_on_every_system() {
     assert_eq!(hasher.0, FAST_DISPLAY_BITS, "got {:#018x}", hasher.0);
 }
 
-const FAST_DISPLAY_BITS: u64 = 0xed3f_fc84_9372_8775;
+const FAST_DISPLAY_BITS: u64 = 0x210a_8895_0939_0538;
 
 /// FNV-1a over 32-bit words.
 struct Fnv(u64);

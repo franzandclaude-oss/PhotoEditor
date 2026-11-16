@@ -18,11 +18,11 @@
 //!   -0.1..=1.2 and on neutrals whose screen light lands where the curves
 //!   turn or jump.
 //!
-//! The matrix is the same one Little CMS uses, worked out here in f32 and
-//! there in f64, so the screen light differs by the last bits of f32; for a
-//! curve with no straight part at black (a plain power), that can move a
-//! dark channel made from large opposite terms by a few hundredths of a
-//! step, which the bound does not count.
+//! The bound counts on the two paths seeing the same screen light to float
+//! rounding: the matrix is the same one Little CMS uses, and like Little
+//! CMS the fast path works it out per pixel in f64 and rounds the result
+//! once to f32, so the light differs at most in the last bit of that f32,
+//! and a dark channel made from large opposite terms is not thrown off.
 //!
 //! **Which screens.** RGB profiles of matrix and curves only, with no
 //! lookup tables (Little CMS would use those instead), whose black is zero
@@ -76,13 +76,11 @@ pub enum Refusal {
 /// [`FromWorking::apply`] gives.
 pub struct FastDisplay {
     src: Ch,
-    /// Working RGB to the screen's linear RGB, row by row.
+    /// Working RGB to the screen's linear RGB, row by row. Worked out per
+    /// pixel in f64 and rounded once to f32, as Little CMS does.
     matrix: [[f64; 3]; 3],
-    /// The same, in f32, as used per pixel.
-    matrix32: [[f32; 3]; 3],
     /// Working grey (linear luminance) to the screen's linear RGB.
     grey: [f64; 3],
-    grey32: [f32; 3],
     curves: [Inverse; 3],
 }
 
@@ -143,9 +141,7 @@ impl FastDisplay {
         let fast = FastDisplay {
             src,
             matrix,
-            matrix32: matrix.map(|row| row.map(|v| v as f32)),
             grey,
-            grey32: grey.map(|v| v as f32),
             curves,
         };
         let worst = fast.worst_against_little_cms(display, &breaks);
@@ -197,19 +193,19 @@ impl FastDisplay {
                 let pixels = rgb(src);
                 assert_eq!(pixels.len(), out.len(), "pixel counts differ");
                 for (px, o) in pixels.iter().zip(out.iter_mut()) {
-                    let [r, g, b] = *px;
+                    let [r, g, b] = px.map(f64::from);
                     for ((v, [m0, m1, m2]), curve) in
-                        o.iter_mut().zip(&self.matrix32).zip(&self.curves)
+                        o.iter_mut().zip(&self.matrix).zip(&self.curves)
                     {
-                        *v = curve.eval(m0 * r + m1 * g + m2 * b);
+                        *v = curve.eval((m0 * r + m1 * g + m2 * b) as f32);
                     }
                 }
             }
             Ch::Gray => {
                 assert_eq!(src.len(), out.len(), "pixel counts differ");
                 for (y, o) in src.iter().zip(out.iter_mut()) {
-                    for ((v, w), curve) in o.iter_mut().zip(&self.grey32).zip(&self.curves) {
-                        *v = curve.eval(w * y);
+                    for ((v, w), curve) in o.iter_mut().zip(&self.grey).zip(&self.curves) {
+                        *v = curve.eval((w * f64::from(*y)) as f32);
                     }
                 }
                 make_neutrals_exact(out);
