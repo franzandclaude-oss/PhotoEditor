@@ -418,13 +418,16 @@ impl<A: TextureAlloc> TileView<A> {
             let Some(current) = self.current.as_mut() else {
                 break;
             };
-            // The zoom moved the generation to another level before it was
-            // resolved (zoomed out to the last level during a coarser
-            // generation, where there is nothing coarser, say): it starts
-            // again there, so that what is reported is what is drawn.
+            // The zoom moved the generation to another level (zoomed out to
+            // the last level during a coarser generation, where there is
+            // nothing coarser, say; or any zoom with nothing waiting): it
+            // starts again there, so that what is reported is what is
+            // drawn. Once resolved, it was counted, so the new one is not
+            // an edit.
             let level = level_of(current.coarse, input);
-            if !current.resolved && level != current.level {
-                let (doc, coarse, edit) = (Arc::clone(&current.doc), current.coarse, current.edit);
+            if level != current.level {
+                let doc = Arc::clone(&current.doc);
+                let (coarse, edit) = (current.coarse, current.edit && !current.resolved);
                 self.start(&mut outcome, input, doc, coarse, edit);
                 continue;
             }
@@ -1376,5 +1379,37 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 2, "{checked} generations resolved");
+    }
+
+    /// A zoom to another level after a generation is resolved, with
+    /// nothing waiting, starts a generation at the new level (not an edit):
+    /// tiles are never asked for at a level other than their generation's
+    /// (review M4).
+    #[test]
+    fn a_zoom_after_a_redraw_starts_a_generation_at_the_new_level() {
+        let mut run = Run::new(4, |_| 5 * MS);
+        run.frame(Duration::ZERO, false);
+        run.idle(FRAME, 500 * MS);
+        assert!(run.view.sharp());
+        run.level = LEVEL + 1;
+        run.moved = true;
+        run.frame(500 * MS, false);
+        run.idle(500 * MS + FRAME, 1000 * MS);
+        assert!(run.view.sharp());
+        let started: HashMap<u64, (u8, bool)> = run
+            .started()
+            .iter()
+            .map(|(_, s)| (s.generation, (s.level, s.edit)))
+            .collect();
+        assert!(
+            started
+                .values()
+                .any(|&(level, edit)| level == LEVEL + 1 && !edit),
+            "{started:?}"
+        );
+        let st = run.worker.state.borrow();
+        for (generation, id) in st.attempts.keys() {
+            assert_eq!(id.level, started[generation].0, "generation {generation}");
+        }
     }
 }
