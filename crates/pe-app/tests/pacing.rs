@@ -106,6 +106,9 @@ impl FailingTile {
                 if id != this.id {
                     return Ok(());
                 }
+                // The count and the gate are safe only because the worker
+                // never asks for a tile twice in one generation
+                // (`want_tiles`): each try here is a new generation's.
                 if this.attempts.load(Ordering::SeqCst) > 0 {
                     this.later.pass();
                 }
@@ -364,9 +367,11 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
     });
     let photo = h.open(&path);
     let mut v = Viewing::new(&photo);
-    // The drag goes on until three edits have reached the screen (however
-    // long a loaded machine takes); then the release.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The drag lasts at least 2 s, and goes on until three edits have
+    // reached the screen (however long a loaded machine takes, up to 30 s);
+    // then the release.
+    let started_at = Instant::now();
+    let deadline = started_at + Duration::from_secs(30);
     let mut edits = Vec::new();
     loop {
         v.edit();
@@ -382,7 +387,7 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
             .resolved()
             .filter(|r| !r.failed && edits.contains(&r.generation))
             .count();
-        if presented >= 3 {
+        if presented >= 3 && started_at.elapsed() >= Duration::from_secs(2) {
             break;
         }
         assert!(

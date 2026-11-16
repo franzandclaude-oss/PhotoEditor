@@ -159,8 +159,13 @@ struct Current {
     /// Held, so that its address cannot be reused by another document
     /// while it is compared.
     doc: Arc<EditDoc>,
-    /// Asked for at the next coarser level than the zoom's.
+    /// Meant to be drawn at the next coarser level than the zoom's, where
+    /// there is one.
     coarse: bool,
+    /// The level its tiles are asked for at, as reported in [`Started`].
+    /// If the zoom moves it before the generation is resolved, the
+    /// generation is started again, so the report stays true.
+    level: u8,
     /// Started for an edit (counted in the readout).
     edit: bool,
     started: Instant,
@@ -308,16 +313,18 @@ impl<A: TextureAlloc> TileView<A> {
         edit: bool,
     ) {
         self.generation += 1;
+        let level = level_of(coarse, input);
         outcome.started.push(Started {
             generation: self.generation,
             doc: Arc::clone(&doc),
-            level: level_of(coarse, input),
+            level,
             edit,
         });
         self.current = Some(Current {
             key: input.key,
             doc,
             coarse,
+            level,
             edit,
             started: input.now,
             resolved: false,
@@ -411,15 +418,21 @@ impl<A: TextureAlloc> TileView<A> {
             let Some(current) = self.current.as_mut() else {
                 break;
             };
-            // Zoomed out to the last level during a coarser generation:
-            // there is nothing coarser, so it is drawn at the zoom's level.
-            if !can_coarsen {
-                current.coarse = false;
+            // The zoom moved the generation to another level before it was
+            // resolved (zoomed out to the last level during a coarser
+            // generation, where there is nothing coarser, say): it starts
+            // again there, so that what is reported is what is drawn.
+            let level = level_of(current.coarse, input);
+            if !current.resolved && level != current.level {
+                let (doc, coarse, edit) = (Arc::clone(&current.doc), current.coarse, current.edit);
+                self.start(&mut outcome, input, doc, coarse, edit);
+                continue;
             }
-            let ids = match current.coarse {
+            let coarse = level > input.level;
+            let ids = match coarse {
                 false => fine.clone(),
                 true => coarse_ids
-                    .get_or_insert_with(|| (input.visible)(level_of(true, input)))
+                    .get_or_insert_with(|| (input.visible)(level))
                     .clone(),
             };
             let failures: Vec<TileFailure> = source
@@ -450,7 +463,7 @@ impl<A: TextureAlloc> TileView<A> {
                         false => self.drawn.tick(now),
                         true => self.failed.tick(now),
                     }
-                    if !resolved.failed && current.coarse {
+                    if !resolved.failed && coarse {
                         self.coarse_drawn.tick(now);
                     }
                 }
@@ -461,7 +474,7 @@ impl<A: TextureAlloc> TileView<A> {
                 }
             }
             self.failures = failures;
-            let (resolved, coarse) = (current.resolved, current.coarse);
+            let resolved = current.resolved;
             if resolved {
                 if let Some(next) = self.waiting.take() {
                     let coarse = self.slow && dragging && can_coarsen;
@@ -492,7 +505,7 @@ impl<A: TextureAlloc> TileView<A> {
         }
         // Look again when the drag will count as paused, for full
         // sharpness; and at once if finished tiles are still waiting.
-        if (self.slow || self.current.as_ref().is_some_and(|c| c.coarse))
+        if (self.slow || self.current.as_ref().is_some_and(|c| c.level > input.level))
             && let Some((_, at)) = &self.latest
         {
             let since = now.saturating_duration_since(*at);
@@ -539,7 +552,7 @@ const MIN_WAIT: Duration = Duration::from_millis(1);
 /// The level a generation's tiles are asked for at: the zoom's, or one
 /// coarser (a generation is coarse only where there is a coarser level).
 fn level_of(coarse: bool, input: &FrameInput<'_>) -> u8 {
-    match coarse {
+    match coarse && input.level + 1 < input.levels {
         true => input.level + 1,
         false => input.level,
     }
@@ -1264,7 +1277,7 @@ mod tests {
         let mut run = Run::new(4, |_| 200 * MS);
         run.drag(Duration::ZERO, 600 * MS);
         let mut at = 600 * MS;
-        let drawing = loop {
+        let coarser = loop {
             run.edit();
             run.frame(at, false);
             at += FRAME;
@@ -1278,10 +1291,20 @@ mod tests {
             assert!(at < 5000 * MS, "no coarser generation started");
         };
         // Zoomed out to the last level: there is nothing coarser, so the
-        // generation is drawn there, and counted as drawn only once it is.
+        // document is drawn there (in a generation started again at that
+        // level), and counted as drawn only once it is.
         run.level = LEVELS - 1;
         run.moved = true;
         run.idle(at, at + 2000 * MS);
+        let drawing = run
+            .started()
+            .iter()
+            .find(|(_, s)| s.generation > coarser && Arc::ptr_eq(&s.doc, &run.doc))
+            .map(|(_, s)| {
+                assert_eq!(s.level, LEVELS - 1);
+                s.generation
+            })
+            .unwrap();
         assert!(
             run.resolved()
                 .iter()
@@ -1296,5 +1319,62 @@ mod tests {
             "resolved with nothing drawn"
         );
         assert!(run.view.sharp());
+    }
+
+    #[test]
+    fn a_generation_is_reported_at_the_level_it_is_drawn() {
+        // A slow drag, stopped in the frame where a coarser generation
+        // starts with the latest document; nothing waits.
+        let mut run = Run::new(4, |_| 200 * MS);
+        run.drag(Duration::ZERO, 600 * MS);
+        let mut at = 600 * MS;
+        loop {
+            run.edit();
+            run.frame(at, false);
+            at += FRAME;
+            let started = &run.frames.last().unwrap().outcome.started;
+            if started
+                .last()
+                .is_some_and(|s| s.level > LEVEL && Arc::ptr_eq(&s.doc, &run.doc))
+            {
+                break;
+            }
+            assert!(at < 5000 * MS, "no coarser generation started");
+        }
+        // Zoomed out to the last level for two frames, then back in before
+        // anything is resolved.
+        run.level = LEVELS - 1;
+        run.moved = true;
+        run.frame(at, false);
+        run.frame(at + FRAME, false);
+        run.level = LEVEL;
+        run.frame(at + 2 * FRAME, false);
+        run.idle(at + 3 * FRAME, at + 3000 * MS);
+        // Every generation resolved was reported at the level of the tiles
+        // it was drawn with (the bench counts the coarser ones by it).
+        let started: HashMap<u64, u8> = run
+            .started()
+            .iter()
+            .map(|(_, s)| (s.generation, s.level))
+            .collect();
+        let st = run.worker.state.borrow();
+        let mut checked = 0;
+        for (_, r) in run.resolved() {
+            let level = started[&r.generation];
+            let drawn: HashSet<u8> = st
+                .attempts
+                .keys()
+                .filter(|(g, _)| *g == r.generation)
+                .map(|(_, id)| id.level)
+                .collect();
+            assert_eq!(
+                drawn,
+                HashSet::from([level]),
+                "generation {} reported at level {level}",
+                r.generation
+            );
+            checked += 1;
+        }
+        assert!(checked >= 2, "{checked} generations resolved");
     }
 }
