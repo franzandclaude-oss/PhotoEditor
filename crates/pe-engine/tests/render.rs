@@ -1066,3 +1066,25 @@ fn a_tile_drawn_on_many_threads_is_the_tile_drawn_on_one() {
         }
     }
 }
+
+/// A display tile says which way its colours went to the screen, so the
+/// worker needn't ask again after every tile (review M2): the fast path,
+/// switched off, or refused and why; the stage is built once for all.
+#[test]
+fn a_tile_says_which_way_it_went_to_the_screen() {
+    use pe_engine::ScreenPath;
+    let r = Renderer::new(srgb_scan(600, 400), big_cache());
+    let doc = with_tone(colour_tone(), 0);
+    let id = r.tiles_in(&doc, 0, 0, 0, 600, 400)[0];
+    let srgb = IccProfile::srgb();
+    let (tile, path) = r.display_tile_and_path(&doc, id, &srgb).unwrap();
+    assert_eq!(path, ScreenPath::Fast);
+    assert_eq!(tile, r.display_tile(&doc, id, &srgb).unwrap());
+    let lifted = pe_color::test_profiles::lifted_black();
+    let (_, path) = r.display_tile_and_path(&doc, id, &lifted).unwrap();
+    assert_eq!(path, ScreenPath::Refused(pe_color::Refusal::BlackNotZero));
+    r.use_fast_display(false);
+    let (_, path) = r.display_tile_and_path(&doc, id, &srgb).unwrap();
+    assert_eq!(path, ScreenPath::SwitchedOff);
+    assert_eq!(r.stats().tone_stages_built, 1);
+}

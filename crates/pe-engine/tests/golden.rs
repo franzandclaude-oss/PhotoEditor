@@ -858,8 +858,7 @@ fn fast_display_tiles_are_within_one_step() {
                 let (w, h) = renderer.output_size(&doc, level);
                 for id in renderer.tiles_in(&doc, level, 0, 0, w, h) {
                     renderer.use_fast_display(true);
-                    let a = renderer.display_tile(&doc, id, display).unwrap();
-                    let path = renderer.screen_path(&doc, display).unwrap();
+                    let (a, path) = renderer.display_tile_and_path(&doc, id, display).unwrap();
                     renderer.use_fast_display(false);
                     let b = renderer.display_tile(&doc, id, display).unwrap();
                     assert_eq!(matches!(path, ScreenPath::Fast), *fast, "{what}: {path:?}");

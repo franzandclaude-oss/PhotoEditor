@@ -1373,13 +1373,13 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
             let failed = shared.hooks.fail_tile.as_ref().map(|fail| fail(id));
             let drawn = match failed {
                 Some(Err(error)) => Err(error),
-                _ => renderer.display_tile(&request.doc, id, &request.display),
+                _ => renderer
+                    .display_tile_and_path(&request.doc, id, &request.display)
+                    .map(|(tile, path)| {
+                        *lock(&shared.screen_path) = Some(path);
+                        tile
+                    }),
             };
-            if drawn.is_ok()
-                && let Ok(path) = renderer.screen_path(&request.doc, &request.display)
-            {
-                *lock(&shared.screen_path) = Some(path);
-            }
             let count = match drawn {
                 Ok(_) => &shared.tiles_rendered,
                 Err(_) => &shared.tiles_failed,

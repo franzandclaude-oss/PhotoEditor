@@ -386,23 +386,6 @@ impl Renderer {
         self.fast_display.store(on, Ordering::Relaxed);
     }
 
-    /// The way `doc`'s display tiles go to `display`, and if not the fast
-    /// way, why not. Builds (once) what a tile would build.
-    pub fn screen_path(
-        &self,
-        doc: &EditDoc,
-        display: &IccProfile,
-    ) -> Result<ScreenPath, EngineError> {
-        let channels = match self.tone_stage(&doc.tone) {
-            Some(stage) => stage.out_channels(),
-            None => self.channels(),
-        };
-        Ok(match self.screen(display, channels)? {
-            Screen::Fast(_) => ScreenPath::Fast,
-            Screen::Exact(_, why) => why,
-        })
-    }
-
     /// How working data of `channels` channels goes to `display`: the fast
     /// path when it is on and takes the screen, otherwise Little CMS.
     fn screen(&self, display: &IccProfile, channels: u8) -> Result<Screen, EngineError> {
@@ -431,6 +414,19 @@ impl Renderer {
         id: TileId,
         display: &IccProfile,
     ) -> Result<DisplayTile, EngineError> {
+        self.display_tile_and_path(doc, id, display)
+            .map(|(tile, _)| tile)
+    }
+
+    /// [`Renderer::display_tile`], and which way its colours went to the
+    /// screen (the fast display path, or why not), as the tile itself
+    /// found it.
+    pub fn display_tile_and_path(
+        &self,
+        doc: &EditDoc,
+        id: TileId,
+        display: &IccProfile,
+    ) -> Result<(DisplayTile, ScreenPath), EngineError> {
         let level = self.level(id.level)?;
         let (src_w, src_h) = (level.width, level.height);
         let geometry = &doc.geometry;
@@ -514,12 +510,17 @@ impl Renderer {
                 rgba.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
             }
         }
-        Ok(DisplayTile {
+        let path = match screen {
+            Screen::Fast(_) => ScreenPath::Fast,
+            Screen::Exact(_, why) => why,
+        };
+        let tile = DisplayTile {
             id,
             width: w,
             height: h,
             rgba,
-        })
+        };
+        Ok((tile, path))
     }
 
     /// One band of working-space rows in output orientation at level 0, for
