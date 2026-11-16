@@ -117,3 +117,22 @@ The review asked for the fast path to back its promise with a worked-out bound (
 | the strip | 59.6 | 49.6; 59.8 in two more runs |
 
 Within noise of the figures before the review. Full redraw with no tone: 29, 22 and 13 ms; stage alone 351, 349 and 45 ns/px (full tone), as before.
+
+### Windows (16 November, at `5647302`; AMD Ryzen 5 5500U, 12 threads, 11 drawing tiles; 8 GB)
+
+The same bench at 1920 × 1080, release, nothing else running. Each run once with the built-in sRGB screen and once with `--screen "C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm"`; both said "screen sRGB IEC61966-2.1: fast display on".
+
+| Scan, fit view | Tone | Edits drawn a second (built-in / PC profile) | Median edit to drawn | Full redraw, toned / no tone | Stage's share | Stage alone, one core |
+|---|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif`, level 0, 15 tiles, 3.47 Mpx | full | **13.4 / 13.8** (66 of 67, 68 of 69 coarser) | 67 ms (coarser) | 233 / 17 ms; 228 / 20 ms | 93%; 91% | 481; 501 ns/px |
+| | Levels only | **9.8 / 9.8** (none coarser) | 100 ms | 87 / 16 ms; 92 / 20 ms | 82%; 78% | 187; 185 ns/px |
+| `120-colour/BAD.tif`, level 2, 12 tiles, 2.28 Mpx | full | **19.0 / 18.8** (94 of 95, 93 of 94 coarser) | 50 ms (coarser) | 145 / 11 ms; 148 / 14 ms | 92%; 91% | 491; 489 ns/px |
+| | Levels only | **14.4 / 14.2** (none coarser) | 67 ms | 58 / 11 ms; 62 / 14 ms | 81%; 78% | 183; 183 ns/px |
+| `souped-bw/22 - … Nico_2.tif` (the strip), level 3, 6 tiles, 1.12 Mpx | full | **34.8 / 29.8** (none coarser) | 33 ms | 17 / 6 ms; 18 / 8 ms | 63%; 56% | 84; 81 ns/px |
+| | Levels only | **59.2 / 51.2** (none coarser) | 17 ms | 15 / 6 ms; 16 / 8 ms | 56%; 52% | 65; 66 ns/px |
+
+- **No edit drawn with a part missing** in any run. Opening: `Lots.tif` 0.06 s, `BAD.tif` 0.88 to 0.89 s, the strip 0.10 to 0.11 s.
+- **Stage build:** median 1.7 to 7.8 µs, longest 23 µs to 1.3 ms (the 1.3 ms once, `Lots.tif` Levels only with the PC profile).
+- **Histogram stand-in:** 2.6 to 2.7 s (`Lots.tif`, full), 1.6 to 1.7 s (`BAD.tif`, full), 1.2 / 0.8 s (Levels only), 129 to 150 ms (the strip).
+- **Against the target (15 a second on the laptop):** met for `BAD.tif` with the full tone (19.0) and for the strip (30 to 59); **missed** for `Lots.tif` (13.4 to 13.8 full, 9.8 Levels only) and for `BAD.tif` with Levels alone (14.2 to 14.4). Recorded, not relaxed. Against step 8 on the PC (4.8 / 5.0 full, 8.0 / 8.2 Levels only, 12 the strip), the full redraw with no tone fell from 96 to 160 ms to 11 to 20 ms; the tone stage now takes 78 to 93% of a colour redraw.
+- **In the app:** "fast display: on"; `BAD.tif` open to sharp 1.06 s, tiles drawn 4, failed 0.

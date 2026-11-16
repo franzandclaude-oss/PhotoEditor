@@ -160,6 +160,17 @@ You chose to speed things up before any slider is built. Billy tried the three a
 - **The export questions by hand (step 4):** all as described. A new name exports at once; the same name asks "Replace …?" and keeps the old file as `.replaced`; the scan's own name is refused with "That would overwrite your original scan" and the scan isn't touched. The new question, "A file called … appeared before the export started. Replace it?", appears; *Replace* keeps the first file as `.replaced`, *Cancel* leaves it alone, and opening another photo instead says it "wasn't exported: the photo was closed before you answered." Two small things seen: the "would overwrite" line stays after you change the name until you press Export again, and a scan added to the open folder didn't show up in the thumbnail strip.
 - **The screen-profile message (step 5):** tried. Billy set the PC's screen to Windows' own greyscale profile and opened a scan. The photo drew normally in standard sRGB (the safe result), but the warning didn't appear. That's because Windows won't hand a greyscale screen profile to the app at all: it answers "not found", so the app is told there's no profile and, as designed, says nothing. The other way to test it (a profile file renamed away) needs administrator rights on the PC, so it wasn't tried. Your colour settings were put back exactly as they were. It's for Billy on the Mac to decide whether the Windows side needs more.
 
+**Done on the PC (16 November):**
+- **The automatic tests:** 693 pass, 4 are skipped, and 1 fails (694 were expected to pass). The failing one checks that the fast screen drawing gives exactly the same numbers on every computer, using two made-up screen profiles; on the PC it gives different numbers from the Mac. But the check that counts, the screen fingerprints, matches the Mac's exactly, so the drawing itself is the same on both. The likely cause is how those made-up profiles come out on Windows; it's for Billy on the Mac to look into. The test was left as it is.
+- **Pictures:** all the check pictures match the Mac exactly, and the 21 samples are untouched.
+- **Speed:** much faster than before on the laptop. Updates a second while dragging, target 15:
+  - `Lots.tif`: **about 14 with several tools** and **10 with Levels alone**. Missed.
+  - `BAD.tif`: **19 with several tools** (met) and **14 with Levels alone** (just missed).
+  - The long strip: **30 to 59**. Met.
+  
+  Before this work the laptop managed 5, 8 and 12. With several tools, the colour scans get their speed by showing a slightly coarser picture while you drag; with Levels alone they don't, which is why those are slower. Using the PC's own screen profile made no real difference.
+- **In the app:** `BAD.tif` opens and is sharp in about a second, and the new line says "fast display: on", so the laptop's screen gets the fast path.
+
 ## Still to come in stage 2
 
 - Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on, and you decide what comes next before any slider is built.
