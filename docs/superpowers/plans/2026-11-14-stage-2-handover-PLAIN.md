@@ -106,6 +106,30 @@ Two small things you and the PC noticed by hand are written down to look at late
 
 **What happens next.** The laptop runs the same test drive (below). With its numbers, Billy and you decide how to speed it up (the plan's next step: a faster way to convert for the screen, and showing half detail from the start of every drag). Nothing about how pictures look has changed: all 678 automatic tests pass on the Mac, and the check pictures are untouched.
 
+## The ninth job, second half: making the drag faster
+
+You chose to speed things up before any slider is built. Billy tried the three agreed ways, one at a time, measuring each on the Mac with the same test drive (60 changes a second for 5 seconds).
+
+1. **A faster way to show colours on the screen.** Before, every square of the picture went through the general colour library to suit your screen. For ordinary screens (yours included) there is a much quicker way that gives the same picture to within one shade step in 255. Showing the picture without tone now takes about a quarter of the time. Exports and the small stored previews don't use it: they stay exact. Because the screen picture changed by up to one shade step, the "fingerprints" of the screen pictures in the automatic tests were taken again, once, in their own step. The PC must get exactly the same fingerprints; if it doesn't, Billy stops and reports.
+2. **Cheaper tone sums.** Billy tried a quicker way to do one of the sums. On its own it was quicker, but inside the real tone work it made no difference, so it was not kept.
+3. **Sharing each square among the processors.** Before, each square of the picture was drawn by one processor, so at the end of a redraw some processors sat idle. Now the rows of each square are shared among whichever processors are free. The picture is exactly the same.
+
+**Your screen.** Billy read the Mac screen's own colour profile ("Color LCD"). It is the ordinary kind, so the faster way is used on it. The PC's standard Windows profile should be the same kind; the PC will check. With `--debug`, a new line says "fast display: on" (or why not).
+
+**Updates a second on the Mac** (target 30):
+
+| Scan | Several tools: before → now | Levels alone: before → now |
+|---|---|---|
+| 35mm colour (`Lots.tif`) | 6.4 → **19** | 12 → **14** |
+| 120 colour (`BAD.tif`) | 6.4 → **10 to 18** | 10 → **17** |
+| the long black-and-white strip | 20 → **59** | 19 → **60** |
+
+(`BAD.tif` with several tools jumps between about 10 and 18 from one run to the next: each full-detail redraw takes just under the time at which the app switches to half detail.)
+
+**Still short of 30**, except the strip. Billy also tried the plan's last idea, half detail from the very start of every drag: with Levels alone that gives 45 to 48 a second, but with several tools still only 20 and 26. It was measured, not kept, because it changes how every drag looks. What is left to pay for is mostly the tone sums themselves.
+
+**Over to you.** As agreed, Billy has stopped here: you decide what happens next before any slider is built. Billy also made the three small fixes the last review asked for (one about counting half-detail redraws correctly when you zoom during a drag, two in the tests). All 691 automatic tests pass on the Mac.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -124,6 +148,8 @@ Two small things you and the PC noticed by hand are written down to look at late
 
 8. **Task 9: the speed test on the laptop.** Billy runs the same test drive on the three scans (each with several tools and with Levels alone), and times exporting `BAD.tif` and the made-up 120 HDRi file with tone set. He expects 674 automatic tests to pass on Windows, with 4 skipped; that is worked out from the PC's own last count and the tests added since, not yet seen on the PC. If you like, open `BAD.tif` with `--debug` and check it opens and fits sharply as before (the Mac's screen was asleep, so this wasn't looked at there). The laptop's numbers come to you before any slider is built.
 
+9. **The faster drag on the laptop.** Billy brings the PC up to date and runs all the automatic tests (he expects 687 to pass and 4 to be skipped; worked out, not yet seen). The screen fingerprints must match the Mac's exactly; if they don't, he stops and reports. He runs the same test drive as in step 8, once as before and once with the PC's own screen profile, and opens `BAD.tif` with `--debug` to see whether the new line says "fast display: on". The new numbers come to you.
+
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
 - **Pictures:** the 21 samples are untouched, and every check picture, the two new tone ones included, matches the Mac exactly.
@@ -135,6 +161,6 @@ Two small things you and the PC noticed by hand are written down to look at late
 
 ## Still to come in stage 2
 
-- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves; how fast, and whether it needs speeding up, waits on the laptop's numbers.
+- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on, and you decide what comes next before any slider is built.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.

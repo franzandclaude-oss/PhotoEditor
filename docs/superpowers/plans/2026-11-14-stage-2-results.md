@@ -60,3 +60,48 @@ Full redraws, the stage's share and ns/px are as in the first table within 2%; s
 - **Toned exports** (median of three; peak resident memory): `BAD.tif` **10.2 s** toned (10.0, 10.2, 10.4; peak 258 MB; 271 MB written), **5.1 s** untoned (4.9, 5.1, 5.5; peak 246 MB; 138 MB). The made-up 120 HDRi: **8.7 s** toned (8.5, 8.7, 8.9; peak 467 MB; 127 MB), **4.7 s** untoned (4.5, 4.7, 5.1; peak 465 MB; 113 MB). All within the 30 s target. (Stage 1's 21 to 24 s for the HDRi was before the export speed-up of `575686d`.)
 - **Against the target (15 a second on the laptop): missed on all three**: 4.8 and 5.0 with the full tone on the colour scans, 8.0 and 8.2 with Levels alone, 12 for the strip. Recorded, not relaxed. The colour scans' stage costs about 1.3 times the Mac's per pixel (447 against 352 ns/px).
 - **In the app** (`pe-app --debug samples\120-colour\BAD.tif`): opens, fits, sharp in 1.11 s; tiles drawn 4, failed 0; the two new lines read "edits drawn: 0 in the last second" and "edits drawn with a part missing: 0 in the last second".
+
+## Task 9 Step 4: speeding up the redraw (Mac)
+
+### In plain English
+
+Billy tried the three ways of speeding up the drag that were agreed, one at a time, measuring before and after each on the same Mac with the same test drive. **The faster way to convert for the screen** made the screen part about four times faster: with no tone a whole fit view is now drawn in about 25 ms instead of 80 to 110, and the long strip now reaches the screen's own limit of 60 a second. **The cheaper tone sum** (a cube root in place of a power) turned out no faster inside the real tone work, so it was not kept. **Sharing each square's rows among the processors** more than doubled the colour scans with several tools on (35mm: 8 to 19 a second). Even so, the Mac's target of 30 a second is still missed with several tools on (19 and about 10 to 18), and Levels alone is at 14 to 17. Drawing half detail from the start of every drag (tried, not kept) gives 46 to 48 a second with Levels alone, but still only 20 and 26 with several tools. You decide what comes next before any panel is built.
+
+### What was run
+
+As before (`redraw_bench`, 1920 × 1080 at fit, the full tone and `--levels-only`, histogram stand-in on), each line once, on the Mac (10 cores, 9 drawing tiles), 16 November, with nothing else heavy running. "Full" is balance, Levels, a master curve, saturation and vibrance. The screen is sRGB unless it says otherwise.
+
+### Edits drawn a second
+
+| Scan | Tone | Baseline (`9bd37c3`) | + fast display (`d171724`) | + cheaper encode (tried, not kept) | + rows in bands (`58e6213`) | + coarser first in every drag (tried, not kept) |
+|---|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | full | 6.4 (31 of 32 coarser) | 8.4 (41 of 42) | 8.2 | **19.0** (94 of 95) | 19.6 (all) |
+| | Levels only | 12.0 (59 of 60) | 12.8 (none) | 12.4 | **13.8** (none) | 47.8 (all) |
+| `120-colour/BAD.tif` | full | 6.4 (31 of 32) | 8.4 (39 of 42) | 8.2 | **9.8** (15 of 49); 17.6 in another run (71 of 88) | 26.0 (all) |
+| | Levels only | 10.0 (none) | 17.4 (none) | 17.6 | **17.2** (none); 17.8 in another run | 45.2 (all) |
+| the strip (`souped-bw/22 - … Nico_2.tif`) | full | 19.8 | 59.2 | 59.6 | **58.8** | 59.0 (all coarser) |
+| | Levels only | 19.4 | 59.8 | 59.8 | **59.6** | 59.8 (all coarser) |
+
+In brackets: of the edits drawn, how many at the coarser level. 60 a second is the frame rate, so the strip is now at the ceiling.
+
+**`BAD.tif` with the full tone is two-faced** after the bands: a sharp redraw takes about 133 ms, just under the 150 ms that makes the drag go coarser (`SLOW_REDRAW`). In a run where it stays under, it draws sharp at about 7 a second; once one redraw goes over, it draws coarser at about 34 ms each, and the rate is near 18. Two runs gave 9.8 and 17.6.
+
+**Median edit to drawn** (bands): Lots 50 ms coarser (full), 67 ms sharp (Levels only); BAD 133 ms sharp and 34 ms coarser (full), 52 to 56 ms sharp (Levels only); the strip 16.7 ms (one frame).
+
+**Full redraw with no tone** (the screen part, Little CMS against the fast path): Lots 111 → 27 ms, BAD 80 → 22 ms, the strip 59 → 21 ms (then 24, 20 and 17 ms with the bands). Toned, single redraw: Lots 310 → 241 → 201 ms, BAD 188 → 153 → 144 ms with the full tone; 175 → 102 → 91 ms and 114 → 72 → 67 ms with Levels alone. The tone stage is now 67 to 90% of a toned redraw of the colour scans.
+
+### Lever by lever
+
+1. **Fast display path** (`d171724`, then `1e5c7f3` re-baselining the display-tile hashes). Little CMS's float transform cost 80 to 150 ns a pixel; the fast path 8 to 14. On the Mac's own screen profile (`--screen`, "Color LCD") the figures are the same within noise: Lots 8.2 / 12.0, BAD 8.2 / 17.0, the strip 57.8 / 58.8, and the bench says "fast display on". Its accuracy against Little CMS, before rounding, on a 64³ grid over −0.1..1.2: at most 0.04 of an 8-bit step on every RGB profile in macOS's own folder, sRGB, Display P3, the made-up calibrator profile, and the Mac's "Color LCD" (0.027 colour, 0.008 grey); after rounding and dither, display tiles of the five golden documents are within 1 everywhere, with 0 to 1,629 values in 5.1 million one step apart.
+2. **Cheaper encode** (tried, not kept). `x^(1/2.4)` as `c·√√c` with `c` a cube root. Rust's `f64::cbrt` calls each system's own maths library (macOS's libm, Windows' UCRT), which is not promised to give the same bits, so Billy wrote the cube root in plain arithmetic (a guess from the bits, then three Halley steps; within 3 ulps of `cbrt`, within 10 ulps of `powf`). On its own, in a loop, it was 1.5 to 2.3 times as fast as `powf`; **inside the tone stage it was not faster**: the stage alone on one core went from 350 to 381 ns/px (full tone, Lots) and 105 to 106 (Levels only), and the drag figures did not move. So it was dropped. With it, both tone goldens were still exact (largest difference 0) and every tone test passed. The other tone maths was left alone.
+3. **Rows in bands** (`58e6213`). Each tile's rows in bands of 32, on the pool's free threads. On its own this made `BAD.tif` with Levels alone *slower* (17.4 → 15): a thread waiting for the rest of its own tile took up a whole tile queued in the pool, and finished its own late. So the worker now hands a tile to the pool only when a thread is free for it; that alone (without bands) changes nothing, and with the bands it gives the figures above. The in-place three-to-three tone step was not tried: the stage's own sums are the cost, not its buffers.
+4. **Coarser first in every drag** (plan step 4.6; tried, not kept, `self.slow` taken as always true during a drag). Every edit is then drawn at half detail until the drag pauses, the strip included (which did not need it). Levels alone then meets 30 on the Mac (47.8 and 45.2); the full tone does not (19.6 and 26.0).
+
+### Against the target (30 a second on the Mac)
+
+Still missed with the full tone on the colour scans (19.0 and 9.8 to 17.6) and with Levels alone (13.8 and 17.2 to 17.8); met on the strip. With coarser-first, Levels alone would meet it and the full tone would not. Not relaxed. What is left is the tone stage itself (about 350 ns a pixel with the full tone, mostly `powf` in the exact Levels, encode and saturation paths) and, at the sharp level, the 8-tile upload limit (two frames for Lots' 15 tiles). Plan step 4.7: Ste decides before panels.
+
+### The screens' profiles
+
+- **Ste's Mac** ("Color LCD", the built-in Retina screen, read from the screen as the app reads it): ICC v2.1, display class, **matrix and curves** (its colorants are Display P3's), **no lookup tables**, each curve **sampled** at 1,024 points (the sRGB curve: 0, 5, 10, 15 … 65535), **black zero**. Its white tag says D65, which the relative intent doesn't use; Apple's own extra tags (`vcgt`, and three `para` copies of the sRGB curve) Little CMS ignores. **The fast path takes it.**
+- **The PC** ("sRGB Color Space Profile.icm", Windows' built-in): from what is known of that file, ICC v2.1, matrix and curves, three 1,024-point sampled sRGB curves, a black-point tag of zero (which Little CMS doesn't use), no lookup tables: the same kind as the Mac's, so the fast path should take it. **Not yet seen on the PC**: the handover's PC step 9 checks it with `--debug` and with `redraw_bench --screen`.
