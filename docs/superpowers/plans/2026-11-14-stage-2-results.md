@@ -255,3 +255,14 @@ The same Levels settings were put on the same photo by the editor and by Photosh
 | Master, then colours (two steps) | 5.555 | 13.32 | 27.84 |
 
 The editor's export against the Levels formula applied to its own untouched export, colours first: mean 0.002, worst 0.01 (the 16-bit rounding). With the master first: mean 5.55, worst 27.8. Photoshop's single step, which is what its dialog does, matches colours first whichever way its list is ordered. Its small remaining difference is its own 15-bit working precision, largest where the gamma 1.40 curve is steepest.
+
+## Windows: the redraw rate in the live window (17 November, at `fd357bc`)
+
+The milestone check's reading with `--debug`, release build, window maximised (1920 x 1080), Levels alone, the grey handle swept back and forth without a pause (synthetic mouse, a move every 8 ms or more), the readout read from screenshots mid-drag:
+
+| Scan | Edits drawn a second | Coarser | With a part missing | Window frames a second |
+|---|---|---|---|---|
+| `Lots.tif` | 28, 29 | 0 | 0 | 61 (longest gap 18 ms) |
+| `BAD.tif` | 32, 39 | 0 | 0 | 61 (longest gap 18 to 19 ms) |
+
+In line with the bench at the same commit (28.6 and 34.8 with Levels alone). With the pointer moved only every 30 ms, `Lots.tif` read 24 and 25: the mouse was the limit there.
