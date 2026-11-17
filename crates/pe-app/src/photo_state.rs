@@ -669,6 +669,25 @@ impl PhotoState {
         }
     }
 
+    /// One step of a drag (Task 11): as [`PhotoState::edit`], but steps
+    /// with the same `tag` share one undo step until [`PhotoState::end_drag`]
+    /// (or an undo, a redo or any other edit).
+    pub fn edit_dragging(&mut self, tag: &'static str, f: impl FnOnce(&mut EditDoc)) {
+        let mut doc = (**self.doc()).clone();
+        f(&mut doc);
+        doc.tone.make_valid();
+        if doc != **self.doc() {
+            self.history_mut().commit_coalesced(doc, tag);
+            self.revision += 1;
+        }
+    }
+
+    /// The drag is over: what it did stays as one undo step, or none if it
+    /// ended where it began.
+    pub fn end_drag(&mut self) {
+        self.history_mut().end_coalesce();
+    }
+
     /// Steps back. `Ok(false)` if there is nothing to undo. Refused, with
     /// nothing changed, if the step would make the edits too large to save
     /// (an earlier document can hold a large custom profile that other

@@ -1,0 +1,162 @@
+//! A drag as one undo step (plan, Task 11; B4, R-C11).
+//!
+//! The session owns the rules ([`crate::session::Action::StartDrag`] and
+//! the others). [`DragDriver`] is the window's side: it turns a panel's
+//! reports of a moving handle into the actions, and ends a drag whose end
+//! was lost.
+
+use crate::session::Action;
+use crate::worker::PhotoId;
+use pe_engine::EditDoc;
+
+/// Fixed at mouse-down (B4, R-C11): the photo and version a drag is of, and
+/// which drag it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragToken {
+    pub photo: PhotoId,
+    pub version: usize,
+    pub id: u64,
+}
+
+/// What the window knows of the drag its panels are making.
+#[derive(Debug, Default)]
+pub struct DragDriver {
+    /// The drag this window opened and has not ended.
+    open: Option<DragToken>,
+    /// The session ended the drag (an undo, a switch) while the button was
+    /// still down: pointer movement means nothing until it is released
+    /// (R-C11).
+    ignoring: bool,
+}
+
+impl DragDriver {
+    /// Call at the start of every frame. `button_down`: any mouse button is
+    /// down. `session`: the drag the session has open.
+    ///
+    /// A frame with no button down ends any open drag, so a lost end can
+    /// never let two drags merge. A drag the session has closed meanwhile is
+    /// forgotten, and the pointer ignored until the button is up.
+    pub fn frame(&mut self, button_down: bool, session: Option<DragToken>) -> Option<Action> {
+        if !button_down {
+            self.ignoring = false;
+            return self.open.take().map(Action::EndDrag);
+        }
+        if self.open.is_some() && self.open != session {
+            self.open = None;
+            self.ignoring = true;
+        }
+        None
+    }
+
+    /// The panel reports one step of a drag. `new_token` asks the session
+    /// for a token, called only when a drag has to be opened. The actions
+    /// to take, in order: `StartDrag` first for a new drag.
+    pub fn step(
+        &mut self,
+        new_token: impl FnOnce() -> Option<DragToken>,
+        tag: &'static str,
+        edit: impl FnOnce(&mut EditDoc) + 'static,
+    ) -> Vec<Action> {
+        if self.ignoring {
+            return Vec::new();
+        }
+        let mut actions = Vec::with_capacity(2);
+        let token = match self.open {
+            Some(token) => token,
+            None => {
+                let Some(token) = new_token() else {
+                    return actions;
+                };
+                self.open = Some(token);
+                actions.push(Action::StartDrag(token));
+                token
+            }
+        };
+        actions.push(Action::EditDrag {
+            token,
+            tag,
+            edit: Box::new(edit),
+        });
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(id: u64) -> DragToken {
+        DragToken {
+            photo: 1,
+            version: 0,
+            id,
+        }
+    }
+
+    fn gamma(value: f32) -> impl FnOnce(&mut EditDoc) {
+        move |doc| doc.tone.levels.master.gamma = value
+    }
+
+    /// The tokens of the actions, in order, named.
+    fn names(actions: &[Action]) -> Vec<(&'static str, u64)> {
+        actions
+            .iter()
+            .map(|action| match action {
+                Action::StartDrag(t) => ("start", t.id),
+                Action::EditDrag { token, .. } => ("edit", token.id),
+                Action::EndDrag(t) => ("end", t.id),
+                other => panic!("not a drag action: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_step_opens_the_drag_and_the_rest_continue_it() {
+        let mut driver = DragDriver::default();
+        let first = driver.step(|| Some(token(7)), "levels", gamma(1.1));
+        assert_eq!(names(&first), [("start", 7), ("edit", 7)]);
+        let second = driver.step(|| panic!("a drag is open"), "levels", gamma(1.2));
+        assert_eq!(names(&second), [("edit", 7)]);
+    }
+
+    #[test]
+    fn a_frame_with_no_button_down_ends_the_drag_once() {
+        let mut driver = DragDriver::default();
+        driver.step(|| Some(token(3)), "levels", gamma(1.1));
+        // The button is still down, and the session agrees.
+        assert!(driver.frame(true, Some(token(3))).is_none());
+        let end = driver.frame(false, Some(token(3))).unwrap();
+        assert_eq!(names(&[end]), [("end", 3)]);
+        assert!(driver.frame(false, Some(token(3))).is_none(), "once");
+        // The next drag is a new one.
+        let next = driver.step(|| Some(token(4)), "levels", gamma(1.3));
+        assert_eq!(names(&next), [("start", 4), ("edit", 4)]);
+    }
+
+    #[test]
+    fn a_drag_the_session_closed_is_ignored_until_the_button_is_up() {
+        let mut driver = DragDriver::default();
+        driver.step(|| Some(token(5)), "levels", gamma(1.1));
+        // An Undo ended it: the session has none open, the button is down.
+        assert!(driver.frame(true, None).is_none());
+        let moving = driver.step(|| panic!("no new drag while held"), "levels", gamma(1.4));
+        assert!(moving.is_empty(), "the pointer is ignored");
+        assert!(driver.frame(true, None).is_none());
+        assert!(
+            driver
+                .step(|| panic!("still held"), "levels", gamma(1.5))
+                .is_empty()
+        );
+        // Released: nothing to end, and the next press is a new drag.
+        assert!(driver.frame(false, None).is_none());
+        let next = driver.step(|| Some(token(6)), "levels", gamma(1.6));
+        assert_eq!(names(&next), [("start", 6), ("edit", 6)]);
+    }
+
+    #[test]
+    fn without_a_photo_there_is_no_drag() {
+        let mut driver = DragDriver::default();
+        assert!(driver.step(|| None, "levels", gamma(1.1)).is_empty());
+        assert!(driver.frame(false, None).is_none());
+    }
+}

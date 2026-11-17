@@ -25,6 +25,7 @@
 use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId};
+use crate::drag::DragToken;
 use crate::export::folder_memory::FolderMemory;
 use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
@@ -55,6 +56,16 @@ pub enum Action {
     Open(PathBuf),
     CancelLoad,
     Edit(Box<dyn FnOnce(&mut EditDoc)>),
+    /// The mouse went down on a slider or handle: a drag starts (B4).
+    StartDrag(DragToken),
+    /// One step of a drag: these collapse into one undo step until
+    /// `EndDrag`.
+    EditDrag {
+        token: DragToken,
+        tag: &'static str,
+        edit: Box<dyn FnOnce(&mut EditDoc)>,
+    },
+    EndDrag(DragToken),
     Undo,
     Redo,
     AddVersion(String),
@@ -175,6 +186,9 @@ impl fmt::Debug for Action {
             Action::Open(path) => return write!(f, "Open({path:?})"),
             Action::CancelLoad => "CancelLoad",
             Action::Edit(_) => "Edit",
+            Action::StartDrag(_) => "StartDrag",
+            Action::EditDrag { .. } => "EditDrag",
+            Action::EndDrag(_) => "EndDrag",
             Action::Undo => "Undo",
             Action::Redo => "Redo",
             Action::AddVersion(_) => "AddVersion",
@@ -380,6 +394,8 @@ pub struct PhotoView<'a> {
     /// What the app remembers about the scan's folder.
     pub remembered: &'a FolderMemory,
     pub histogram: Option<&'a ShownHistogram>,
+    /// The drag in progress, if any (Task 11).
+    pub drag: Option<DragToken>,
 }
 
 /// What a histogram is of (Task 10): the photo, its opening (the photo's
@@ -558,6 +574,9 @@ struct OpenPhoto {
     /// dropped). One that can't be made sends none, so it stays asked: it
     /// isn't asked for again until another has been.
     histogram_asked: Option<HistogramFor>,
+    /// The drag in progress, if any (Task 11, B4): the one `EditDrag` and
+    /// `EndDrag` are taken from. It goes with the photo.
+    drag: Option<DragToken>,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -618,6 +637,14 @@ fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
 }
 
 impl OpenPhoto {
+    /// Ends the open drag, if there is one: what it did stays as one undo
+    /// step, and its token is no longer taken.
+    fn end_drag(&mut self) {
+        if self.drag.take().is_some() {
+            self.state.end_drag();
+        }
+    }
+
     /// Works the notice out again when the choices that decide it have
     /// changed (an edit, an undo, a version switch): a profile the user
     /// chose is not "assumed", and a scan marked as a raw negative says so.
@@ -678,6 +705,7 @@ pub struct Session {
     load_error: Option<String>,
     refusal: Option<Refusal>,
     next_token: u64,
+    next_drag: u64,
     next_generation: u64,
     next_profile_request: u64,
     /// How many profile reads have come back, used or not.
@@ -727,6 +755,7 @@ impl Session {
             load_error: None,
             refusal: None,
             next_token: 1,
+            next_drag: 1,
             next_generation: 1,
             next_profile_request: 1,
             profile_results: 0,
@@ -789,6 +818,19 @@ impl Session {
         self.histogram_results
     }
 
+    /// A token for a new drag of the open photo and version, or none when
+    /// no photo is open (or it is view-only).
+    pub fn drag_token(&mut self) -> Option<DragToken> {
+        let photo = self.open.as_ref()?;
+        let id = self.next_drag;
+        self.next_drag += 1;
+        Some(DragToken {
+            photo: photo.state.photo,
+            version: photo.state.current_version(),
+            id,
+        })
+    }
+
     /// Something the user did.
     pub fn act(&mut self, action: Action, now: Instant) -> Vec<Effect> {
         self.refusal = None;
@@ -837,6 +879,29 @@ impl Session {
     }
 
     fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
+        // Anything that changes what a drag is of, or ends the pointer's
+        // hold on it, ends the drag first and cancels its token (B4,
+        // R-C11): going back or forward, any other edit, another photo or
+        // version, closing. A step the held button reports afterwards is
+        // refused.
+        if matches!(
+            action,
+            Action::Open(_)
+                | Action::Edit(_)
+                | Action::Undo
+                | Action::Redo
+                | Action::AddVersion(_)
+                | Action::DeleteVersion(_)
+                | Action::SwitchVersion(_)
+                | Action::Resolve(_)
+                | Action::DiscardUnsaved
+                | Action::Reload
+                | Action::RequestClose
+                | Action::CloseAnyway
+        ) && let Some(photo) = &mut self.open
+        {
+            photo.end_drag();
+        }
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
@@ -844,6 +909,41 @@ impl Session {
                 let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
                 self.change(now, |state| state.edit(edit));
                 self.remember_film(before);
+            }
+            Action::StartDrag(token) => {
+                // Only for the open photo and version as they are now, and
+                // not while another photo is being opened. A drag already
+                // open (its end was lost) ends first: two drags never
+                // merge.
+                if let Some(photo) = &mut self.open
+                    && !photo.frozen
+                    && photo.state.photo == token.photo
+                    && photo.state.current_version() == token.version
+                {
+                    photo.end_drag();
+                    photo.drag = Some(token);
+                }
+            }
+            Action::EditDrag { token, tag, edit } => {
+                // A step that is not the open drag's (it ended, or another
+                // began, or the photo or version moved on) is dropped
+                // without a word: nothing in it is the user's doing now.
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|photo| photo.drag == Some(token))
+                {
+                    let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
+                    self.change(now, |state| state.edit_dragging(tag, edit));
+                    self.remember_film(before);
+                }
+            }
+            Action::EndDrag(token) => {
+                if let Some(photo) = &mut self.open
+                    && photo.drag == Some(token)
+                {
+                    photo.end_drag();
+                }
             }
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
@@ -1078,6 +1178,7 @@ impl Session {
                 autosave_armed: photo.debounce.pending(),
                 remembered: &photo.remembered,
                 histogram: photo.histogram.as_ref(),
+                drag: photo.drag,
             }),
             loading: self
                 .loading
@@ -1536,6 +1637,7 @@ impl Session {
         let token = self.next_token;
         self.next_token += 1;
         if let Some(photo) = &mut self.open {
+            photo.end_drag();
             photo.frozen = true;
             photo.debounce.clear();
         }
@@ -1863,6 +1965,7 @@ impl Session {
                 });
                 match usable {
                     Ok(choice) => {
+                        open.end_drag();
                         open.state.edit(|doc| doc.input_profile = choice);
                         self.after_change(now);
                     }
@@ -1929,6 +2032,7 @@ impl Session {
             generation,
             histogram: None,
             histogram_asked: None,
+            drag: None,
             scan,
             renderer,
             state,
