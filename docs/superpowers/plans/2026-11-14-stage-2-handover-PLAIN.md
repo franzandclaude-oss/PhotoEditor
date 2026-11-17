@@ -268,6 +268,8 @@ You asked for the graph in the Levels panel to work like Photoshop's, and Billy 
 
 ## Still to come in stage 2
 
+- **Paused for an outside review (17 November, as you asked).** Levels is finished on the PC side, so the work so far goes to the independent reviewer before the curve editor is built on it. What they are asked: `docs/Reviews/2026-11-17-stage-2-milestone-review-brief-PLAIN.md`. The curve editor (job thirteen) starts once their report is in and you have decided on it.
+
 - **The twelfth job is built** (the eyedroppers, the *Clip* button and Alt-drag; see above), and waits for your hand check on the Mac, for its review and for the laptop. After it the plan has the milestone check on both machines (step 5 of that job), then the curve editor (job thirteen).
 
 - Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next. The histogram's workings are built (the tenth job); the Levels panel that shows it is next.
