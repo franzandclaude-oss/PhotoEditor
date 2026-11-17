@@ -322,7 +322,7 @@ fn fast_display_clamps_and_takes_nan_as_black() {
 fn fast_display_gives_the_same_bits_on_every_system() {
     let mut src: Vec<f32> = axis(4099);
     // Values near black, where the curves are steepest.
-    src.extend((0..300).map(|i| 1e-9 * 1.07f32.powi(i)));
+    src.extend((0..300).map(|i| 1e-9 * power(1.07, i)));
     src.truncate(src.len() / 3 * 3);
     let mut hasher = Fnv::default();
     for (_, profile) in matched() {
@@ -344,6 +344,25 @@ fn fast_display_gives_the_same_bits_on_every_system() {
 }
 
 const FAST_DISPLAY_BITS: u64 = 0x210a_8895_0939_0538;
+
+/// `x` to the power `n`, by repeated squaring in plain `f32`
+/// multiplication, so the same on every system. `f32::powi` is not: its
+/// rounding is left to the system, and on Windows it gave 106 of the 300
+/// values near black differently from the Mac (Windows seems to work it
+/// out with the system's `powf`), so the test failed there while the fast
+/// path itself gave the same bits. These are the Mac's `powi` values,
+/// every one.
+fn power(mut x: f32, mut n: u32) -> f32 {
+    let mut r = 1.0f32;
+    while n > 0 {
+        if n & 1 == 1 {
+            r *= x;
+        }
+        n >>= 1;
+        x *= x;
+    }
+    r
+}
 
 /// FNV-1a over 32-bit words.
 struct Fnv(u64);
