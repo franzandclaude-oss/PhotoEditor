@@ -15,7 +15,7 @@ Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The 
 
 The failing test checks that the new fast way of drawing the picture on screen gives exactly the same numbers on the Mac and on Windows. On this PC it gave a different number. The more important check, that the pictures themselves still come out exactly as before, **passed**. Billy's notes already say what this combination most likely means: the difference is in the made-up colour settings the test builds for itself, not in how your photos are drawn. Billy should look at it before going on.
 
-**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped; with your choice of 17 November built in as well (five new automatic tests, step 11 below), 699 pass, none fail and 4 skipped.
+**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped; with your choice of 17 November built in as well (seven new automatic tests, step 11 below), 701 pass, none fail and 4 skipped.
 
 ## What has been done: the first job of stage 2
 
@@ -147,7 +147,9 @@ While you drag a slider, the picture now stays sharp as long as it keeps up. Onl
 | 120 colour (`BAD.tif`) | 25, a little softer while dragging | **56 to 58**, a little softer while dragging |
 | the long black-and-white strip | **60**, sharp all the way | **60**, sharp all the way |
 
-So with Levels alone, and on the strip, the Mac now beats its target comfortably. With several tools on, the colour scans are still short of 30; as you agreed, that is written down, not hidden. Nothing about how your finished pictures look has changed, and all 703 automatic tests pass on the Mac.
+So with Levels alone, and on the strip, the Mac now beats its target comfortably. With several tools on, the colour scans are still short of 30; as you agreed, that is written down, not hidden.
+
+A check of Billy's work asked for a few small things, now done. The one you might notice: if you switch to another photo, or another version, in the middle of a drag, it now starts sharp too, rather than carrying the last photo's softness over. Nothing about how your finished pictures look has changed, and all 705 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
@@ -171,7 +173,7 @@ So with Levels alone, and on the strip, the Mac now beats its target comfortably
 
 10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped. If that test still fails, he stops and reports.
 
-11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 699 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. The long strip should stay sharp all the way; if it ever goes softer, he stops and tells you. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
+11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 701 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. With Levels alone, the long strip should stay sharp all the way; if it ever goes softer then, he stops and tells you. With several tools on, the strip is right at the edge on the laptop, so it may go a little softer: if it does, he writes down how much and from when, and carries on. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
 
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
