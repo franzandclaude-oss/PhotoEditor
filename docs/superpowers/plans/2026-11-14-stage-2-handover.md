@@ -4,7 +4,7 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `c84118b`, 17 November 2026, 16:18 (+0000).
+Latest unattended run on the Windows PC: commit `be43781`, 17 November 2026, 17:00 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
@@ -13,7 +13,7 @@ Latest unattended run on the Windows PC: commit `c84118b`, 17 November 2026, 16:
 
 Expected at this head (On the PC, step 13.1: Task 11 and its review): 761 passed, 0 failed, 4 ignored (765 tests). **Matches.**
 
-- Task 11's forty-five new tests are in the count and pass in dev (`pe-app`'s lib: 232 passed). Steps 13.2 to 13.4 (the new tests alone, the golden diff, the hand check) and the bench were not run by the watcher.
+- The only change since the last run (`b856884`) is documents (`ca4f214`, Task 11 speed on Whitefield); no code changed. `pe-app`'s lib: 232 passed. Steps 13.2 to 13.4 (the new tests alone, the golden diff, the hand check) and the bench were not run by the watcher.
 
 ## On the PC, in this order
 
