@@ -576,6 +576,60 @@ mod tests {
         assert_eq!(levels.master, LevelsChannel::default());
     }
 
+    /// Through the real tone stage, with Levels already set on the master
+    /// and on the channels (an input range, a gamma and an output range
+    /// each): the traced output of the sampled pixel has R = G = B within
+    /// 1e-3 after the grey point. It assumes the curves are the identity
+    /// (decision 98): Task 14 must revisit it.
+    #[test]
+    fn grey_eyedropper_neutralises_the_traced_output_with_levels_already_set() {
+        use pe_engine::ToneStage;
+        let linear = [0.36f32, 0.17, 0.07];
+        let mut tone = Tone::default();
+        tone.levels.master = LevelsChannel {
+            in_black: 0.05,
+            in_white: 0.92,
+            gamma: 1.25,
+            out_black: 0.02,
+            out_white: 0.97,
+        };
+        tone.levels.red = LevelsChannel {
+            in_black: 0.08,
+            in_white: 0.95,
+            gamma: 1.1,
+            out_black: 0.0,
+            out_white: 1.0,
+        };
+        tone.levels.green = LevelsChannel {
+            in_black: 0.0,
+            in_white: 0.9,
+            gamma: 0.8,
+            out_black: 0.05,
+            out_white: 0.9,
+        };
+        let before = ToneStage::new(&tone, 3).unwrap().trace(&linear);
+        // The channels differ in the picture now.
+        assert!((before.out[0] - before.out[2]).abs() > 0.05);
+        // Click on that pixel with the grey point.
+        let mut levels = tone.levels.clone();
+        levels_eyedropper(&mut levels, false, Eyedropper::Grey, &before).unwrap();
+        let after_tone = Tone {
+            levels: levels.clone(),
+            ..tone.clone()
+        };
+        assert!(after_tone.validate().is_ok());
+        let after = ToneStage::new(&after_tone, 3).unwrap().trace(&linear);
+        for c in 1..3 {
+            assert!(
+                (after.out[c] - after.out[0]).abs() < 1e-3,
+                "{:?}",
+                after.out
+            );
+        }
+        // The master is not touched.
+        assert_eq!(levels.master, tone.levels.master);
+    }
+
     #[test]
     fn grey_eyedropper_asks_for_a_mid_tone_at_the_extremes() {
         let cases: [[f32; 3]; 8] = [
