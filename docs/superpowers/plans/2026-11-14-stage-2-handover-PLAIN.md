@@ -15,7 +15,7 @@ Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The 
 
 The test that failed last time (the one checking that the fast way of drawing the picture gives exactly the same numbers on the Mac and on Windows) now passes on this PC, so Billy's fix to that test works here too.
 
-With your choice of 17 November built in as well (seven new automatic tests, step 11 below), Billy expects 701 to pass, none to fail and 4 to be skipped.
+With your choice of 17 November built in as well (seven new automatic tests, step 11 below), Billy expects 701 to pass, none to fail and 4 to be skipped. With the histogram as well (thirteen more, step 12 below), 714 to pass and 4 to be skipped.
 
 ## What has been done: the first job of stage 2
 
@@ -151,6 +151,16 @@ So with Levels alone, and on the strip, the Mac now beats its target comfortably
 
 A check of Billy's work asked for a few small things, now done. The one you might notice, once there are sliders: if you switch to another photo, or another version, in the middle of a drag, it now starts sharp too, rather than carrying the last photo's softness over. Nothing about how your finished pictures look has changed, and all 705 automatic tests pass on the Mac.
 
+## The tenth job: the histogram
+
+The histogram is the little graph above the Levels sliders that shows how much of the picture is dark, middling or bright, for each colour and overall. Billy has built the part that works it out; **nothing new shows on screen yet**: the Levels panel, the next job, will draw it.
+
+- It shows the **finished picture**, with all your tone settings, on the same scale as the Levels sliders.
+- It is worked out in the background **once the picture has finished redrawing**, so it never slows the picture down. Zooming in or out doesn't make it start again; changing a setting does, and so does resizing the window by enough to change the picture size it is worked out from.
+- It also counts how much of the picture is **clipped**: pure black or pure white, where detail is lost. The same rule will light up those places on the photo when the eyedroppers come (job twelve), so the two always agree.
+- Only one is worked out at a time. While you drag a slider, the ones that are already out of date are thrown away; the one for where you stop is kept. An answer for another photo or version is never shown on the wrong one.
+- On the Mac it takes about a second or a second and a half for the big colour scans, and dragging is as quick as before. All 718 automatic tests pass on the Mac, and none of the check pictures changed.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -174,6 +184,8 @@ A check of Billy's work asked for a few small things, now done. The one you migh
 10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped (or 701 and 4 if he brings it up to date after the next step's work has been sent up). If that test still fails, he stops and reports.
 
 11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 701 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. With Levels alone, the long strip should stay sharp all the way; if it ever goes softer then, he stops and tells you. With several tools on, the strip is right at the edge on the laptop, so it may go a little softer: if it does, he writes down how much and from when, and carries on. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
+
+12. **The histogram on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 714 to pass and 4 to be skipped; worked out, not yet seen), then the new histogram tests on their own, and checks that the check pictures and the 21 samples haven't changed (they shouldn't: the histogram changes nothing you see or export). Then, just to write down, he runs the test drive once on `Lots.tif` and once on `BAD.tif` and notes how fast the drag is and how long a histogram takes on the laptop.
 
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
@@ -199,6 +211,6 @@ A check of Billy's work asked for a few small things, now done. The one you migh
 
 ## Still to come in stage 2
 
-- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next.
+- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next. The histogram's workings are built (the tenth job); the Levels panel that shows it is next.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.

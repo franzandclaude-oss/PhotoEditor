@@ -166,3 +166,22 @@ As before (`redraw_bench`, 1920 × 1080 at fit, sRGB screen, histogram stand-in 
 - **Against the target (30 a second on the Mac):** met with Levels alone (51.4, 57.8, 56.0) and on the strip (59.6, 59.8); missed with the full tone (17.8 and 25.2, drawn softer). Recorded, not relaxed (handover, decision 64).
 
 Commits: `16b00a8` (the rule and its tests), at which these figures were taken; then the review's fixes, `cd753f2` (another photo or version clears the softer state; more tests), which change nothing in a drag on one photo, so the figures stand.
+
+## Task 10: the histogram (Mac)
+
+### In plain English
+
+The histogram is now worked out in the background each time the picture has finished redrawing, from the same picture size that fits the window. It takes about a second and a half for `Lots.tif` and one second for `BAD.tif` with several tools on, but it never holds the picture up: dragging is as fast as it was (17 and 26 updates a second with several tools, against 18 and 25 before, which is the usual run-to-run wobble). Nothing shows on screen yet; the Levels panel will draw it.
+
+### What was run
+
+`redraw_bench`, 1920 × 1080 at fit, sRGB screen, the full tone, with the real `Renderer::histogram` at the fit level in place of the stand-in (one at a time on its own thread, the newest request replacing a waiting one, as the worker does it). One run each, one at a time, nothing else heavy running, on the Mac (10 cores, 9 drawing tiles), 17 November, at `f73e26d`.
+
+| Scan, fit view | Edits drawn a second | Of them coarser | Median edit to drawn: sharp (edits) / coarser | Histogram: made, each | Stage alone, one core |
+|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif`, level 0, 15 tiles, 3.47 Mpx | **17.2** | 84 of 86 | 197 ms (2) / 51 ms | 4, **1507 ms** | 1215 ms (351 ns/px) |
+| `120-colour/BAD.tif`, level 2, 12 tiles, 2.28 Mpx | **25.8** | 127 of 129 | 136 ms (2) / 34 ms | 5, **1026 ms** | 809 ms (354 ns/px) |
+
+- **The drag:** 17.2 and 25.8 against 17.8 and 25.2 at `16b00a8` (Task 9 step 4.6), one run each, with a histogram running beside it in both. The bench asks for one after every edit drawn, more often than the app does (the app asks only when the document drawn is still the photo's), so these are on the cautious side. No edit drawn with a part missing.
+- **A histogram** costs the tone stage over the fit level on one core and a little more: 1507 against 1215 ms, and 1026 against 809 ms; the counting, luma and clipping are the rest. On the laptop the stand-in took 1.2 to 2.7 s; the real one is to be timed there (handover, On the PC step 12).
+- **Single redraws:** full redraw toned / with no tone, `Lots.tif` 193 / 21 ms, `BAD.tif` 144 / 19 ms; stage build median 2.7 and 1.8 µs.
