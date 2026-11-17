@@ -149,7 +149,7 @@ While you drag a slider, the picture now stays sharp as long as it keeps up. Onl
 
 So with Levels alone, and on the strip, the Mac now beats its target comfortably. With several tools on, the colour scans are still short of 30; as you agreed, that is written down, not hidden.
 
-A check of Billy's work asked for a few small things, now done. The one you might notice: if you switch to another photo, or another version, in the middle of a drag, it now starts sharp too, rather than carrying the last photo's softness over. Nothing about how your finished pictures look has changed, and all 705 automatic tests pass on the Mac.
+A check of Billy's work asked for a few small things, now done. The one you might notice, once there are sliders: if you switch to another photo, or another version, in the middle of a drag, it now starts sharp too, rather than carrying the last photo's softness over. Nothing about how your finished pictures look has changed, and all 705 automatic tests pass on the Mac.
 
 ## What to do on the PC
 
@@ -171,7 +171,7 @@ A check of Billy's work asked for a few small things, now done. The one you migh
 
 9. **The faster drag on the laptop.** Billy brings the PC up to date and runs all the automatic tests (he expects 694 to pass and 4 to be skipped; worked out, not yet seen). The screen fingerprints must match the Mac's exactly; if they don't, he stops and reports. He runs the same test drive as in step 8, once as before and once with the PC's own screen profile, and opens `BAD.tif` with `--debug` to see whether the new line says "fast display: on". The new numbers come to you.
 
-10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped. If that test still fails, he stops and reports.
+10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped (or 701 and 4 if he brings it up to date after the next step's work has been sent up). If that test still fails, he stops and reports.
 
 11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 701 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. With Levels alone, the long strip should stay sharp all the way; if it ever goes softer then, he stops and tells you. With several tools on, the strip is right at the edge on the laptop, so it may go a little softer: if it does, he writes down how much and from when, and carries on. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
 
