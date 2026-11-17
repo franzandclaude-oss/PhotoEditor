@@ -445,7 +445,9 @@ impl PhotoEditorApp {
                 gray,
                 editable,
             };
-            let histogram = photo.current_histogram();
+            let shown = photo.shown_histogram();
+            let histogram = shown.map(|now| now.histogram);
+            let histogram_current = shown.is_none_or(|now| now.current);
             let levels_panel = &mut self.levels_panel;
             egui::Panel::right("tool_panels")
                 .resizable(false)
@@ -457,6 +459,7 @@ impl PhotoEditorApp {
                             ui,
                             &HistogramView {
                                 histogram,
+                                current: histogram_current,
                                 gray,
                                 clipping: false,
                             },
@@ -467,6 +470,7 @@ impl PhotoEditorApp {
                                 levels: &doc.tone.levels,
                                 pick,
                                 histogram,
+                                histogram_current,
                                 gray,
                             };
                             let (changed, body) =

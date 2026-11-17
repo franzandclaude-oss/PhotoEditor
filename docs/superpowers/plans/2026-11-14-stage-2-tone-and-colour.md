@@ -756,7 +756,7 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange>;
 - **Numbers.** Numeric fields for all five values.
 - **Buttons.** The three eyedropper buttons (Task 12), and the panel's on/off and reset.
 - **Drags.** A handle drag sends `StartDrag`, then `EditDrag` steps, then `EndDrag`.
-- **Clipping while dragging.** Alt-dragging the input black or white handle shows the clipping overlay for as long as the drag lasts, as Photoshop does (call C9; B12).
+- **Clipping while dragging.** Alt-dragging the input black or white handle shows the clipping overlay for as long as the drag lasts, as Photoshop does (call C9; B12). **Built in Task 12, not here** (Task 12 below carries it).
 
 **Histogram widget.** R, G, B overlaid (or one grey) plus luminance, at the top of the panel, with corner buttons for the clipping overlay (Task 12).
 
@@ -820,6 +820,8 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
   - On a grey scan, only master black and white are offered.
   - Each click is one undo step, through `make_valid`. Esc or another tool ends the eyedropper.
 - **Clipping overlay.** With `Overlay.clipping`, a pixel whose final value has any channel at or above 1 is drawn red, and any channel at or below 0 is drawn blue, using the histogram's margin (call C9; A12). The toggle is part of the tile request, so tiles redraw when it changes.
+- **Alt-drag shows the clipping overlay** *(carried over from Task 11)*. Task 11 drew the Levels panel and its handles but not this; Task 12 builds **both halves**: the Alt detection in `levels_ui` and the overlay it turns on. While Alt is held during a drag of the input black or white handle, the overlay is shown for as long as the drag lasts, and goes off when the drag ends (call C9; B12), as Photoshop does. `levels_ui` reports it with `LevelsChange::ShowClipping(true)` when such a drag starts with Alt held and `ShowClipping(false)` when it ends or Alt is let go; because a frame returns one change, the Set step and the clipping flag travel together (a second field on `Set`, or a second return value: Billy's choice, recorded as a decision). It is not left on after the drag, Undo, a switch or Esc.
+- **Turning on the disabled controls.** Task 11 drew the eyedropper buttons, the histogram's *Clip* button and a *Show clipping* control disabled behind `IMAGE_TOOLS_BUILT = false` (`panels/tool_panel.rs`). Task 12 sets it to `true` (and wires the buttons). The plan says "corner buttons" for the histogram; Task 11 drew a single *Clip* button in the top right corner, and **Task 12 settles it**: one toggle, or one each for shadows and highlights, with a decision recorded.
 
 - [ ] **Step 1:** Write tests:
   - Sampling: `sample_averages_the_square` (known colours); `sample_at_the_edge_uses_what_exists`; `sample_follows_turns`.
@@ -827,6 +829,7 @@ pub enum Effect { .., Sampled { purpose: SamplePurpose, trace: ToneTrace } }   /
   - `stale_sample_is_ignored_after_switch` (B5).
   - On the same, unchanged document *(S2-M3)*, with the worker's sample held back until the test lets it go: `a_sample_after_esc_makes_no_edit` (a complete click, then Esc, then the reply); `a_sample_after_another_tool_makes_no_edit`; `a_levels_eyedropper_click_completes_after_release` (press, release, then the reply: exactly one edit, one undo step; S2-M3-R1); `replies_out_of_order_keep_the_newest` (two replies for one `ToolUse`, delivered newest first: the older one is dropped).
   - `clipping_overlay_marks_only_clipped_pixels` (nothing clipped: the tile is the same as without the overlay; all clipped: every pixel marked).
+  - Alt-drag *(carried over from Task 11)*: `alt_drag_of_an_input_handle_shows_clipping_until_the_drag_ends` (Alt held while the input black or white handle is dragged: clipping on at the first step, off after the drag's end; a drag of the grey handle or an output handle, or without Alt, never turns it on); `alt_let_go_mid_drag_turns_clipping_off`; `undo_or_a_switch_during_an_alt_drag_turns_clipping_off`. The Alt detection is in `levels_ui` (egui's `modifiers.alt` while a handle's drag is running), tested in the same headless way as `the_panel_draws_and_changes_nothing_by_itself`, with a scripted pointer and Alt.
   - `image_at_inverts_the_transform`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. Commit: `feat: eyedroppers, image samples and the clipping overlay`.
 - [ ] **Step 5: The milestone check** (above), on both machines, with the results in the results file and the handover. On the PC: the four gates (record the Windows count), `golden` and `samples` in release, and the redraw readings during a drag. Problems found here are fixed before Task 13.

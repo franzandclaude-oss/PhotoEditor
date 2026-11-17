@@ -18,6 +18,13 @@ pub struct DragToken {
     pub id: u64,
 }
 
+impl DragToken {
+    /// Whether this drag is of the photo and version that are open now.
+    pub fn is_for(&self, photo: PhotoId, version: usize) -> bool {
+        self.photo == photo && self.version == version
+    }
+}
+
 /// What the window knows of the drag its panels are making.
 #[derive(Debug, Default)]
 pub struct DragDriver {
@@ -108,6 +115,14 @@ mod tests {
                 other => panic!("not a drag action: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_token_is_for_its_own_photo_and_version_only() {
+        let t = token(1);
+        assert!(t.is_for(1, 0));
+        assert!(!t.is_for(2, 0), "another photo");
+        assert!(!t.is_for(1, 1), "another version");
     }
 
     #[test]

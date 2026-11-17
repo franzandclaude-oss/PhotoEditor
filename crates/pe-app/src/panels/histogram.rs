@@ -1,8 +1,9 @@
 //! The histogram at the top of the right-hand panel (plan, Task 11): red,
 //! green and blue overlaid (or one grey) with the luminance over them, from
 //! the histogram the session keeps for the open photo
-//! (`PhotoView::current_histogram`: drawn only while it is of the document
-//! on screen).
+//! (`PhotoView::shown_histogram`): at full strength while it is of the
+//! document on screen, dimmed (the last one for this photo and version)
+//! until the new one comes.
 
 use crate::panels::tool_panel::IMAGE_TOOLS_BUILT;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -13,8 +14,12 @@ pub const HEIGHT: f32 = 80.0;
 
 /// What the histogram is drawn from.
 pub struct HistogramView<'a> {
-    /// The current histogram, if there is one.
+    /// The histogram to draw, if there is one.
     pub histogram: Option<&'a Histogram>,
+    /// It is of the document on screen: full strength. Otherwise it is the
+    /// last one for this photo and version, drawn dimmed until the new one
+    /// comes.
+    pub current: bool,
     /// A grey scan: one grey set of bins.
     pub gray: bool,
     /// The clipping overlay is on (Task 12).
@@ -95,6 +100,17 @@ const BLUE: Color32 = Color32::from_rgba_premultiplied(30, 50, 130, 120);
 const GREY: Color32 = Color32::from_rgba_premultiplied(140, 140, 140, 190);
 const LUMA: Color32 = Color32::from_gray(225);
 
+/// How strongly a histogram is drawn: full while it is of the document on
+/// screen, dimmed while it is the last one, kept until the new one comes.
+pub const STALE_STRENGTH: f32 = 0.35;
+
+pub fn strength(current: bool) -> f32 {
+    match current {
+        true => 1.0,
+        false => STALE_STRENGTH,
+    }
+}
+
 /// Draws the histogram, as wide as the panel. While none is current, an
 /// empty box of the same size (nothing jumps when it comes).
 pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<HistogramChange> {
@@ -103,13 +119,30 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, Color32::from_gray(24));
     if let Some(histogram) = view.histogram {
+        let strength = strength(view.current);
         match view.gray {
-            true => draw_bins(&painter, rect, &histogram.luma, GREY),
+            true => draw_bins(
+                &painter,
+                rect,
+                &histogram.luma,
+                GREY.gamma_multiply(strength),
+            ),
             false => {
-                draw_bins(&painter, rect, &histogram.red, RED);
-                draw_bins(&painter, rect, &histogram.green, GREEN);
-                draw_bins(&painter, rect, &histogram.blue, BLUE);
-                draw_line(&painter, rect, &histogram.luma, Stroke::new(1.0, LUMA));
+                draw_bins(&painter, rect, &histogram.red, RED.gamma_multiply(strength));
+                draw_bins(
+                    &painter,
+                    rect,
+                    &histogram.green,
+                    GREEN.gamma_multiply(strength),
+                );
+                draw_bins(
+                    &painter,
+                    rect,
+                    &histogram.blue,
+                    BLUE.gamma_multiply(strength),
+                );
+                let line = Stroke::new(1.0, LUMA.gamma_multiply(strength));
+                draw_line(&painter, rect, &histogram.luma, line);
             }
         }
     }
@@ -119,12 +152,17 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
         rect.right_top() + Vec2::new(-34.0, 3.0),
         Vec2::new(31.0, 18.0),
     );
-    let button = ui.place(
-        corner,
+    // Disabled until Task 12 makes it work; placed without moving the
+    // cursor (`place`, not `put`, which would pull the layout up).
+    let mut corner_ui = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+    ));
+    let button = corner_ui.add_enabled(
+        IMAGE_TOOLS_BUILT,
         egui::Button::new(egui::RichText::new("Clip").small()).selected(view.clipping),
     );
     let button = button.on_hover_text("Show clipped shadows (blue) and highlights (red)");
-    if IMAGE_TOOLS_BUILT && button.clicked() {
+    if button.clicked() {
         change = Some(HistogramChange::ShowClipping(!view.clipping));
     }
     change
@@ -133,6 +171,12 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_histogram_is_dimmed_and_a_current_one_is_not() {
+        assert_eq!(strength(true), 1.0);
+        assert!(strength(false) > 0.0 && strength(false) < 1.0);
+    }
 
     fn bins(values: &[(usize, u32)]) -> [u32; 256] {
         let mut bins = [0; 256];

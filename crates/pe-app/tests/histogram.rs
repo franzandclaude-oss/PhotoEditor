@@ -204,48 +204,52 @@ fn an_undo_back_to_a_document_asks_for_it_again() {
     assert_eq!(asked(&w), 2);
 }
 
-/// What the panel draws (Task 11): the kept histogram, only while it is
-/// of the document, version, opening and photo on screen.
+/// What the panel draws (Task 11): the kept histogram, at full strength
+/// while it is of the document, version, opening and photo on screen, and
+/// dimmed (the last one for this photo and version) after an edit until
+/// the new one comes. Never one of another version.
 #[test]
-fn a_histogram_is_shown_only_while_it_is_current() {
+fn a_histogram_is_dimmed_when_stale_and_never_of_another_version() {
     let mut w = World::new();
     let scan = w.scan("frame.tif", 600, 400);
     w.open(&scan);
-    let shown_pixels = |w: &World| {
+    // The pixel count and whether it is current; none if nothing is drawn.
+    let shown = |w: &World| {
         let view = w.session.view();
-        view.photo.unwrap().current_histogram().map(|h| h.pixels)
+        view.photo
+            .unwrap()
+            .shown_histogram()
+            .map(|now| (now.histogram.pixels, now.current))
     };
-    assert_eq!(shown_pixels(&w), None, "nothing is kept yet");
+    assert_eq!(shown(&w), None, "nothing is kept yet");
 
     let (a, renderer) = open_photo(&w, 0);
     ask(&mut w, &a, renderer.clone());
-    assert_eq!(shown_pixels(&w), Some(600 * 400));
+    assert_eq!(shown(&w), Some((600 * 400, true)));
 
-    // An edit makes it the histogram of another document: not shown, though
-    // it is still kept for when its replacement comes.
+    // An edit: the one kept is still drawn, but it is not current.
     w.act(Action::Edit(Box::new(|doc| {
         doc.tone.levels.master.gamma = 1.4
     })));
     assert!(shown_is(&w, &a), "still kept");
-    assert_eq!(shown_pixels(&w), None, "but it is not of this document");
+    assert_eq!(shown(&w), Some((600 * 400, false)), "stale: dimmed");
     let (b, _) = open_photo(&w, 0);
     ask(&mut w, &b, renderer.clone());
-    assert_eq!(shown_pixels(&w), Some(600 * 400), "the new one is");
+    assert_eq!(shown(&w), Some((600 * 400, true)), "the new one is current");
 
-    // Back to the first document by an undo: its histogram is gone, the
-    // second's is not of it.
+    // Back to the first document by an undo: the second's is stale for it.
     w.act(Action::Undo);
-    assert_eq!(shown_pixels(&w), None);
+    assert_eq!(shown(&w), Some((600 * 400, false)));
     w.act(Action::Redo);
     assert_eq!(
-        shown_pixels(&w),
-        Some(600 * 400),
+        shown(&w),
+        Some((600 * 400, true)),
         "and redone to the second"
     );
 
-    // Another version of the photo: its own document, so not shown.
+    // Another version of the photo: never the other version's histogram.
     w.act(Action::AddVersion("Two".into()));
-    assert_eq!(shown_pixels(&w), None);
+    assert_eq!(shown(&w), None);
     w.act(Action::SwitchVersion(0));
-    assert_eq!(shown_pixels(&w), Some(600 * 400), "and back to its own");
+    assert_eq!(shown(&w), Some((600 * 400, true)), "and back to its own");
 }

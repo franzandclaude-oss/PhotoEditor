@@ -68,3 +68,29 @@ fn other_edits_leave_the_folder_alone() {
     w.pump_for(300);
     assert_eq!(remembered(&w), None);
 }
+
+/// A drag step goes through the same bookkeeping as an edit (Task 11): a
+/// film chosen by dragging is remembered for the folder too.
+#[test]
+fn a_film_changed_by_a_drag_step_is_remembered_too() {
+    let mut w = World::new();
+    let first = w.scan("one.tif", 300, 200);
+    let second = w.scan("two.tif", 300, 200);
+    w.open(&first);
+    let token = w.session.drag_token().unwrap();
+    w.act(Action::StartDrag(token));
+    w.act(Action::EditDrag {
+        token,
+        tag: "film",
+        edit: Box::new(|doc| {
+            doc.film.film = FilmKind::Slide;
+            doc.film.souped = true;
+        }),
+    });
+    w.act(Action::EndDrag(token));
+    w.settle("the folder to remember the film", |w| {
+        remembered(w).is_some_and(|f| f.film == FilmKind::Slide && f.souped)
+    });
+    w.open(&second);
+    assert_eq!(w.state().doc().film.film, FilmKind::Slide);
+}

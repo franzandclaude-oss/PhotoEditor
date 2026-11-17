@@ -8,7 +8,7 @@
 //! itself, so what the panel makes is already valid and never leans on
 //! `make_valid` (which would make the other handle jump).
 
-use crate::panels::histogram::{HEIGHT as HISTOGRAM_HEIGHT, draw_bins};
+use crate::panels::histogram::{HEIGHT as HISTOGRAM_HEIGHT, draw_bins, strength};
 use crate::panels::tool_panel::IMAGE_TOOLS_BUILT;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use pe_engine::{Histogram, Levels, LevelsChannel};
@@ -150,8 +150,10 @@ pub enum ToolKind {
 pub struct LevelsView<'a> {
     pub levels: &'a Levels,
     pub pick: LevelsChannelPick,
-    /// The current histogram, if there is one.
+    /// The histogram to draw, if there is one.
     pub histogram: Option<&'a Histogram>,
+    /// It is of the document on screen (otherwise drawn dimmed).
+    pub histogram_current: bool,
     /// A grey scan: the master channel alone.
     pub gray: bool,
 }
@@ -316,7 +318,8 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
     ui.painter().rect_filled(plot, 2.0, Color32::from_gray(24));
     if let Some(histogram) = view.histogram {
         let painter = ui.painter_at(plot);
-        draw_bins(&painter, plot, bins_for(histogram, pick), pick_fill(pick));
+        let fill = pick_fill(pick).gamma_multiply(strength(view.histogram_current));
+        draw_bins(&painter, plot, bins_for(histogram, pick), fill);
     }
     let (strip, _) = ui.allocate_exact_size(Vec2::new(width, STRIP), Sense::hover());
     let base = ui.scope_id().with("levels_handles").with(pick as u8);
@@ -691,6 +694,7 @@ mod tests {
                     levels: &levels,
                     pick: LevelsChannelPick::Red,
                     histogram,
+                    histogram_current: true,
                     gray,
                 };
                 result = Some(levels_ui(ui, &view));

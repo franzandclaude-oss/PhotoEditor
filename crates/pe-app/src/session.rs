@@ -398,18 +398,35 @@ pub struct PhotoView<'a> {
     pub drag: Option<DragToken>,
 }
 
+/// The histogram to draw, and whether it is of the document on screen.
+#[derive(Clone, Copy, Debug)]
+pub struct ShownNow<'a> {
+    pub histogram: &'a Histogram,
+    /// Of this very document. When not, it is the last one made for this
+    /// photo and version, and the panel draws it dimmed until the new one
+    /// comes.
+    pub current: bool,
+}
+
 impl PhotoView<'_> {
-    /// The histogram to draw (Task 11): the kept one, only while it is of
-    /// this photo, opening, version and document as they are now. After an
-    /// edit it is none until the edited document's own has been made.
-    pub fn current_histogram(&self) -> Option<&Histogram> {
+    /// The histogram to draw (Task 11): the kept one. Full strength while
+    /// it is of this photo, opening, version and document as they are now
+    /// (`current`); after an edit, dimmed until the edited document's own
+    /// has been made. Never one of another photo or version.
+    pub fn shown_histogram(&self) -> Option<ShownNow<'_>> {
         let shown = self.histogram?;
         let of = &shown.of;
-        let current = of.photo == self.state.photo
-            && of.opening == self.generation
-            && of.version == self.state.current_version()
-            && Arc::ptr_eq(&of.doc, self.state.doc());
-        current.then_some(&*shown.histogram)
+        // Another photo's or version's is never drawn. The same photo and
+        // version, but not the document or opening now on screen, is
+        // stale: drawn dimmed.
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let current = of.opening == self.generation && Arc::ptr_eq(&of.doc, self.state.doc());
+        Some(ShownNow {
+            histogram: &shown.histogram,
+            current,
+        })
     }
 }
 
@@ -932,8 +949,7 @@ impl Session {
                 // merge.
                 if let Some(photo) = &mut self.open
                     && !photo.frozen
-                    && photo.state.photo == token.photo
-                    && photo.state.current_version() == token.version
+                    && token.is_for(photo.state.photo, photo.state.current_version())
                 {
                     photo.end_drag();
                     photo.drag = Some(token);
@@ -941,13 +957,15 @@ impl Session {
             }
             Action::EditDrag { token, tag, edit } => {
                 // A step that is not the open drag's (it ended, or another
-                // began, or the photo or version moved on) is dropped
-                // without a word: nothing in it is the user's doing now.
-                if self
-                    .open
-                    .as_ref()
-                    .is_some_and(|photo| photo.drag == Some(token))
-                {
+                // began), or whose photo or version is no longer the open
+                // one's, is dropped without a word: nothing in it is the
+                // user's doing now. (Both are checked: ending a drag on any
+                // switch means the second can't fail today, and must not
+                // be left to that.)
+                if self.open.as_ref().is_some_and(|photo| {
+                    photo.drag == Some(token)
+                        && token.is_for(photo.state.photo, photo.state.current_version())
+                }) {
                     let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
                     self.change(now, |state| state.edit_dragging(tag, edit));
                     self.remember_film(before);
@@ -956,6 +974,7 @@ impl Session {
             Action::EndDrag(token) => {
                 if let Some(photo) = &mut self.open
                     && photo.drag == Some(token)
+                    && token.is_for(photo.state.photo, photo.state.current_version())
                 {
                     photo.end_drag();
                 }
