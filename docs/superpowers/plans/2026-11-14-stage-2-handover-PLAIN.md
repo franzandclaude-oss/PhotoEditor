@@ -15,7 +15,7 @@ Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The 
 
 The test that failed last time (the one checking that the fast way of drawing the picture gives exactly the same numbers on the Mac and on Windows) now passes on this PC, so Billy's fix to that test works here too.
 
-With your choice of 17 November built in as well (seven new automatic tests, step 11 below), Billy expects 701 to pass, none to fail and 4 to be skipped. With the histogram as well (thirteen more, step 12 below), 714 to pass and 4 to be skipped.
+With your choice of 17 November built in as well (seven new automatic tests, step 11 below), Billy expects 701 to pass, none to fail and 4 to be skipped. With the histogram as well (fifteen more, step 12 below), 716 to pass and 4 to be skipped.
 
 ## What has been done: the first job of stage 2
 
@@ -159,7 +159,9 @@ The histogram is the little graph above the Levels sliders that shows how much o
 - It is worked out in the background **once the picture has finished redrawing**, so it never slows the picture down. Zooming in or out doesn't make it start again; changing a setting does, and so does resizing the window by enough to change the picture size it is worked out from.
 - It also counts how much of the picture is **clipped**: pure black or pure white, where detail is lost. The same rule will light up those places on the photo when the eyedroppers come (job twelve), so the two always agree.
 - Only one is worked out at a time. While you drag a slider, the ones that are already out of date are thrown away; the one for where you stop is kept. An answer for another photo or version is never shown on the wrong one.
-- On the Mac it takes about a second or a second and a half for the big colour scans, and dragging is as quick as before. All 718 automatic tests pass on the Mac, and none of the check pictures changed.
+- On the Mac it takes about a second or a second and a half for the big colour scans, and dragging is as quick as before. All 720 automatic tests pass on the Mac, and none of the check pictures changed.
+- A check of Billy's work found nothing serious and asked for a few small fixes, now done. The one that matters: if you change a setting and then undo it before the picture has caught up, the histogram for the undone picture is now worked out again, instead of being forgotten.
+- When the Levels panel is built, Billy will check by hand on the Mac that the histogram appears when a photo opens, isn't worked out again when you zoom, and changes when you finish dragging a Levels slider.
 
 ## What to do on the PC
 
@@ -185,7 +187,7 @@ The histogram is the little graph above the Levels sliders that shows how much o
 
 11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 701 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. With Levels alone, the long strip should stay sharp all the way; if it ever goes softer then, he stops and tells you. With several tools on, the strip is right at the edge on the laptop, so it may go a little softer: if it does, he writes down how much and from when, and carries on. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
 
-12. **The histogram on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 714 to pass and 4 to be skipped; worked out, not yet seen), then the new histogram tests on their own, and checks that the check pictures and the 21 samples haven't changed (they shouldn't: the histogram changes nothing you see or export). Then, just to write down, he runs the test drive once on `Lots.tif` and once on `BAD.tif` and notes how fast the drag is and how long a histogram takes on the laptop.
+12. **The histogram on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 716 to pass and 4 to be skipped; worked out, not yet seen), then the new histogram tests on their own, and checks that the check pictures and the 21 samples haven't changed (they shouldn't: the histogram changes nothing you see or export). Then, just to write down, he runs the test drive once on `Lots.tif` and once on `BAD.tif` and notes how fast the drag is and how long a histogram takes on the laptop.
 
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
