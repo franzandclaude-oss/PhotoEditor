@@ -4,19 +4,16 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `5647302`, 16 November 2026, 19:27 (+0000).
+Latest unattended run on the Windows PC: commit `20ced8b`, 17 November 2026, 10:16 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace`: **failed** (one test). Full count with `--no-fail-fast`: **693 passed, 1 failed, 4 ignored** (698 tests).
+- `cargo test --workspace` (run with `--no-fail-fast`): passed, **694 passed, 0 failed, 4 ignored** (698 tests).
 - `cargo deny check licenses`: passed (`licenses ok`).
 
-Expected at this head (On the PC, step 9.1): 694 passed, 0 failed, 4 ignored (698 tests). **Differs**: the total is the same, but one test failed.
+Expected at this head (On the PC, step 10): 694 passed, 0 failed, 4 ignored (698 tests). **Matches.**
 
-The failure, the same in both runs (`cargo test --workspace`, then `--no-fail-fast`, and again alone):
-- `pe-color --test fast_display`: `fast_display_gives_the_same_bits_on_every_system` panicked at `crates\pe-color\tests\fast_display.rs:343:5`: ``assertion `left == right` failed: got 0x51337b823562e7f0`` (left `5851156140056045552`, right `2380865526704964920`).
-- Everything else passed, including the `golden` binary (so `identity_tone_leaves_every_stage_1_output_alone` passed in dev). Step 9.2 says that if the bits test fails while the identity test passes, the likely cause is how the test profiles made during the test come out on Windows; not investigated (the release golden run and the rest of step 9 were not run by the watcher).
-- **Looked into on the Mac, 17 November: the test's own input values, not the fast path, and not the test profiles** (decision 63). Fixed in the test at `bb167a3`, `FAST_DISPLAY_BITS` unchanged. Expected at the next head (On the PC, step 10): **694 passed, 0 failed, 4 ignored** (698 tests).
+- `fast_display_gives_the_same_bits_on_every_system` now passes on Windows in dev (`fast_display`: 8 passed), with `FAST_DISPLAY_BITS` unchanged; the fix of `bb167a3` (decision 63) holds here. The release run of `fast_display` in step 10 was not run by the watcher.
 
 ## On the PC, in this order
 

@@ -4,18 +4,16 @@ The plain-English companion to `2026-11-14-stage-2-handover.md`. Started 15 Nove
 
 ## PC test watcher
 
-The latest automatic check on the Windows PC: the version called `5647302`, checked at 19:27 on 16 November 2026.
+The latest automatic check on the Windows PC: the version called `20ced8b`, checked at 10:16 on 17 November 2026.
 
 - Code layout check: passed.
 - Code quality check: passed.
-- Tests: **one test failed**. 693 passed, 1 failed, 4 skipped on purpose.
+- Tests: passed. 694 passed, none failed, 4 skipped on purpose.
 - Licence check: passed.
 
-Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The number of tests is right, but the result **differs**: one test failed, every time it was run.
+Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The result **matches**.
 
-The failing test checks that the new fast way of drawing the picture on screen gives exactly the same numbers on the Mac and on Windows. On this PC it gave a different number. The more important check, that the pictures themselves still come out exactly as before, **passed**. Billy's notes already say what this combination most likely means: the difference is in the made-up colour settings the test builds for itself, not in how your photos are drawn. Billy should look at it before going on.
-
-**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped.
+The test that failed last time (the one checking that the fast way of drawing the picture gives exactly the same numbers on the Mac and on Windows) now passes on this PC, so Billy's fix to that test works here too.
 
 ## What has been done: the first job of stage 2
 
