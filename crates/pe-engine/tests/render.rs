@@ -1483,3 +1483,377 @@ fn a_grey_scan_has_four_equal_sets_of_bins_unless_toned() {
     let in_colour = colour.histogram(&EditDoc::default(), 0).unwrap();
     assert_ne!(in_colour.red, in_colour.blue);
 }
+
+// ------------------------------------- samples and the overlay (Task 12)
+
+use pe_engine::{Overlay, ToneStage, ToneTrace};
+
+/// A pixel's perceptual value, the plain way: `encode_f64`.
+fn enc(v: f32) -> f32 {
+    pe_engine::encode::encode_f64(f64::from(v)) as f32
+}
+
+/// The linear working values of one sRGB pixel.
+fn linear_of(colour: [u8; 3]) -> [f32; 3] {
+    let to_working = ToWorking::new(&IccProfile::srgb(), Ch::Rgb).unwrap();
+    let mut linear = [0.0f32; 3];
+    to_working.apply_u8(&colour, &mut linear);
+    linear
+}
+
+fn mean(pixels: &[[f32; 3]]) -> [f32; 3] {
+    let mut sum = [0.0f64; 3];
+    for px in pixels {
+        for (s, v) in sum.iter_mut().zip(px) {
+            *s += f64::from(*v);
+        }
+    }
+    sum.map(|s| (s / pixels.len() as f64) as f32)
+}
+
+fn assert_near(a: [f32; 3], b: [f32; 3], by: f32, what: &str) {
+    for c in 0..3 {
+        assert!((a[c] - b[c]).abs() <= by, "{what}: {a:?} vs {b:?}");
+    }
+}
+
+/// What `sample` should give for linear working values `avg` under `tone`.
+fn traced(tone: &Tone, channels: u8, avg: [f32; 3]) -> ToneTrace {
+    match ToneStage::new(tone, channels) {
+        Some(stage) => stage.trace(&avg[..usize::from(channels)]),
+        None => {
+            let e = avg.map(enc);
+            ToneTrace {
+                levels_in: e,
+                curves_in: e,
+                out: e,
+            }
+        }
+    }
+}
+
+/// A 20 × 20 scan whose left ten columns are `a` and right ten are `b`.
+fn two_halves(a: [u8; 3], b: [u8; 3]) -> Scan {
+    srgb_holding(20, 20, |x, _| if x < 10 { a } else { b })
+}
+
+#[test]
+fn sample_averages_the_square() {
+    let (a, b) = ([200u8, 40, 90], [30u8, 160, 220]);
+    let r = Renderer::new(two_halves(a, b), big_cache());
+    // Radius 2 at (10, 10): columns 8 to 12, two of `a` and three of `b`.
+    let avg = mean(&[
+        linear_of(a),
+        linear_of(a),
+        linear_of(b),
+        linear_of(b),
+        linear_of(b),
+    ]);
+    for tone in [Tone::default(), colour_tone()] {
+        let doc = with_tone(tone.clone(), 0);
+        let got = r.sample(&doc, 0, 10, 10, 2).unwrap();
+        let want = traced(&tone, 3, avg);
+        assert_near(got.levels_in, want.levels_in, 1e-5, "levels_in");
+        assert_near(got.curves_in, want.curves_in, 1e-5, "curves_in");
+        assert_near(got.out, want.out, 1e-5, "out");
+    }
+    // Radius 0 is the one pixel.
+    let doc = EditDoc::default();
+    let one = r.sample(&doc, 0, 3, 3, 0).unwrap();
+    assert_near(one.levels_in, linear_of(a).map(enc), 1e-5, "one pixel");
+    // A level the scan doesn't have.
+    assert!(matches!(
+        r.sample(&doc, 9, 0, 0, 2),
+        Err(EngineError::OutOfRange)
+    ));
+}
+
+#[test]
+fn sample_at_the_edge_uses_what_exists() {
+    let colour = |x: u32, y: u32| [(x * 11) as u8, (y * 9) as u8, 60 + (x + y) as u8];
+    let r = Renderer::new(srgb_holding(20, 20, colour), big_cache());
+    let doc = EditDoc::default();
+    // The corner: a 3 × 3 square is all there is of the 5 × 5.
+    let corner: Vec<[f32; 3]> = (0..3)
+        .flat_map(|y| (0..3).map(move |x| (x, y)))
+        .map(|(x, y)| linear_of(colour(x, y)))
+        .collect();
+    let got = r.sample(&doc, 0, 0, 0, 2).unwrap();
+    assert_near(got.levels_in, mean(&corner).map(enc), 1e-5, "corner");
+    // A side: 3 wide, 5 high.
+    let side: Vec<[f32; 3]> = (0..5)
+        .flat_map(|y| (17..20).map(move |x| (x, y)))
+        .map(|(x, y)| linear_of(colour(x, y)))
+        .collect();
+    let got = r.sample(&doc, 0, 19, 2, 2).unwrap();
+    assert_near(got.levels_in, mean(&side).map(enc), 1e-5, "side");
+    // A point off the picture is taken as the nearest on it.
+    let far = r.sample(&doc, 0, 500, 700, 2).unwrap();
+    let last = r.sample(&doc, 0, 19, 19, 2).unwrap();
+    assert_eq!(far, last);
+    // A one-pixel scan.
+    let tiny = Renderer::new(srgb_holding(1, 1, |_, _| [90, 120, 150]), big_cache());
+    let got = tiny.sample(&doc, 0, 0, 0, 2).unwrap();
+    assert_near(
+        got.levels_in,
+        linear_of([90, 120, 150]).map(enc),
+        1e-5,
+        "1 × 1",
+    );
+}
+
+#[test]
+fn sample_follows_turns() {
+    // Every pixel different, in a scan that is not square.
+    let (w, h) = (30u32, 18u32);
+    let colour = |x: u32, y: u32| [(x * 8) as u8, (y * 13) as u8, (x * 3 + y * 5) as u8];
+    let r = Renderer::new(srgb_holding(w, h, colour), big_cache());
+    for turns in 0..4u8 {
+        let doc = turned(turns);
+        let (ow, oh) = turned_size(turns, w, h);
+        for (x, y) in [(0, 0), (ow - 1, 0), (0, oh - 1), (ow - 1, oh - 1), (5, 7)] {
+            let (sx, sy) = source_xy(turns, x, y, w, h);
+            let got = r.sample(&doc, 0, x, y, 0).unwrap();
+            let want = linear_of(colour(sx, sy)).map(enc);
+            assert_near(
+                got.levels_in,
+                want,
+                1e-5,
+                &format!("{turns} turns at {x},{y}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_grey_scan_is_sampled_as_one_value_in_three_places() {
+    let r = Renderer::new(scan_of(300, 200, Depth::U8, Chan::Gray, None), big_cache());
+    let mut tone = Tone::default();
+    tone.levels.master.gamma = 1.4;
+    let doc = with_tone(tone, 0);
+    let t = r.sample(&doc, 0, 100, 100, 2).unwrap();
+    assert_eq!(t.levels_in[0], t.levels_in[1]);
+    assert_eq!(t.levels_in[0], t.levels_in[2]);
+    assert!(t.levels_in[0].is_finite() && t.out[0].is_finite());
+    // Untoned, too.
+    let t = r.sample(&EditDoc::default(), 0, 100, 100, 2).unwrap();
+    assert_eq!(t.levels_in[0], t.levels_in[2]);
+    assert!(t.levels_in[0].is_finite());
+}
+
+/// The bytes of tile (0, 0) with and without the overlay.
+fn tiles_with_and_without(r: &Renderer, doc: &EditDoc) -> (DisplayTile, DisplayTile) {
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let plain = r.display_tile(doc, id, &IccProfile::srgb()).unwrap();
+    let marked = r
+        .display_tile_with(doc, id, &IccProfile::srgb(), Overlay { clipping: true })
+        .unwrap();
+    (plain, marked)
+}
+
+#[test]
+fn clipping_overlay_marks_only_clipped_pixels() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let doc = EditDoc::default();
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+
+    // Nothing clipped: the tile is the same as without the overlay, and
+    // the default overlay is off.
+    let mid = Renderer::new(
+        srgb_holding(64, 48, |x, y| [90 + x as u8, 100, 120 + y as u8]),
+        big_cache(),
+    );
+    let (plain, marked) = tiles_with_and_without(&mid, &doc);
+    assert_eq!(plain, marked);
+    let off = mid
+        .display_tile_with(&doc, id, &IccProfile::srgb(), Overlay::default())
+        .unwrap();
+    assert_eq!(off, plain);
+
+    // All clipped: every pixel is marked, the border too.
+    let white = Renderer::new(srgb_holding(64, 48, |_, _| [255, 255, 255]), big_cache());
+    let (plain, marked) = tiles_with_and_without(&white, &doc);
+    assert_ne!(plain, marked);
+    assert_eq!((marked.width, marked.height), (64, 48));
+    assert!(marked.rgba.as_chunks::<4>().0.iter().all(|p| *p == RED));
+    let black = Renderer::new(srgb_holding(64, 48, |_, _| [0, 0, 0]), big_cache());
+    let (_, marked) = tiles_with_and_without(&black, &doc);
+    assert!(marked.rgba.as_chunks::<4>().0.iter().all(|p| *p == BLUE));
+
+    // Mixed: white, a mid colour, black and a grey in bands.
+    let mixed = Renderer::new(
+        srgb_holding(64, 48, |x, _| match x {
+            0..=19 => [255, 255, 255],
+            20..=39 => [120, 130, 140],
+            40..=49 => [0, 0, 0],
+            _ => [128, 128, 128],
+        }),
+        big_cache(),
+    );
+    let (plain, marked) = tiles_with_and_without(&mixed, &doc);
+    for y in [0i64, 20, 47] {
+        for x in 0..64i64 {
+            let want = match x {
+                0..=19 => RED,
+                40..=49 => BLUE,
+                _ => px(&plain, x, y),
+            };
+            assert_eq!(px(&marked, x, y), want, "at {x},{y}");
+        }
+    }
+    // Where unmarked, every byte is the plain tile's, dither and all.
+    assert_eq!(px(&marked, 30, 10), px(&plain, 30, 10));
+
+    // It follows the tone: with Levels' input white at 0.3, every pixel
+    // at or above it clips, though none is white in the scan.
+    let toned = with_tone(
+        {
+            let mut tone = Tone::default();
+            tone.levels.master.in_white = 0.3;
+            tone
+        },
+        0,
+    );
+    let (plain, marked) = tiles_with_and_without(&mid, &toned);
+    assert_ne!(plain, marked);
+    assert_eq!(px(&marked, 10, 10), RED);
+    // One channel at the end is enough: red alone is pushed to its top.
+    let one_channel = with_tone(
+        {
+            let mut tone = Tone::default();
+            tone.levels.red.in_white = 0.2;
+            tone
+        },
+        0,
+    );
+    let (_, marked) = tiles_with_and_without(&mid, &one_channel);
+    assert_eq!(px(&marked, 10, 10), RED);
+    // A pixel clipped at both ends is a highlight: red wins over blue.
+    let both = with_tone(
+        {
+            let mut tone = Tone::default();
+            tone.levels.red.in_white = 0.2;
+            tone.levels.green.out_white = 0.0;
+            tone
+        },
+        0,
+    );
+    let (_, marked) = tiles_with_and_without(&mid, &both);
+    assert_eq!(px(&marked, 10, 10), RED);
+    // With only the shadow side, it is blue.
+    let shadows = with_tone(
+        {
+            let mut tone = Tone::default();
+            tone.levels.green.out_white = 0.0;
+            tone
+        },
+        0,
+    );
+    let (_, marked) = tiles_with_and_without(&mid, &shadows);
+    assert_eq!(px(&marked, 10, 10), BLUE);
+}
+
+#[test]
+fn the_overlay_is_the_same_on_every_tile_and_in_the_border() {
+    // Over more than one tile: a pixel's mark doesn't depend on which tile
+    // draws it, and a tile's border holds its neighbour's marks.
+    let (w, h) = (700u32, 300u32);
+    let scan = srgb_holding(w, h, |x, y| match (x / 37 + y / 41) % 3 {
+        0 => [255, 255, 255],
+        1 => [0, 0, 0],
+        _ => [128, 100, 90],
+    });
+    let r = Renderer::new(scan, big_cache());
+    let doc = EditDoc::default();
+    let overlay = Overlay { clipping: true };
+    let tile = |tx| {
+        r.display_tile_with(
+            &doc,
+            TileId {
+                level: 0,
+                tx,
+                ty: 0,
+            },
+            &IccProfile::srgb(),
+            overlay,
+        )
+        .unwrap()
+    };
+    let (left, right) = (tile(0), tile(1));
+    for y in 0..300i64 {
+        assert_eq!(
+            px(&left, 512, y),
+            px(&right, 0, y),
+            "row {y}: left's border"
+        );
+        assert_eq!(
+            px(&right, -1, y),
+            px(&left, 511, y),
+            "row {y}: right's border"
+        );
+    }
+}
+
+#[test]
+fn the_overlay_never_leaks_into_other_tiles_or_exports() {
+    let scan = srgb_holding(600, 400, |x, y| {
+        if (x / 50 + y / 50) % 2 == 0 {
+            [255, 255, 255]
+        } else {
+            [120, 130, 140]
+        }
+    });
+    let cache = big_cache();
+    let r = Renderer::new(scan.clone(), Arc::clone(&cache));
+    let doc = with_tone(colour_tone(), 0);
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let display = IccProfile::srgb();
+
+    // What a fresh renderer on its own cache draws, plain.
+    let fresh = Renderer::new(scan.clone(), big_cache());
+    let reference = fresh.display_tile(&doc, id, &display).unwrap();
+    // How many working tiles drawing that tile takes: the same number, once,
+    // with the overlay.
+    let tiles_needed = fresh.stats().working_tiles_made;
+    let mut rows = vec![0.0f32; 400 * 600 * 3];
+    fresh.working_rows(&doc, 0, 400, &mut rows).unwrap();
+    let preview = render_preview(&scan.level0, &IccProfile::srgb(), &doc, 256).unwrap();
+
+    // Draw it with the overlay on the shared cache, twice, then plain.
+    let marked = r
+        .display_tile_with(&doc, id, &display, Overlay { clipping: true })
+        .unwrap();
+    assert_ne!(marked, reference, "the overlay changed something here");
+    let again = r
+        .display_tile_with(&doc, id, &display, Overlay { clipping: true })
+        .unwrap();
+    assert_eq!(again, marked);
+    let after = r.display_tile(&doc, id, &display).unwrap();
+    assert_eq!(after, reference, "a plain tile after an overlaid one");
+    assert_eq!(
+        r.stats().working_tiles_made,
+        tiles_needed,
+        "the overlay used the working tiles a plain tile does, made once"
+    );
+
+    // Exports and previews don't take an overlay: what they give is the
+    // same after overlaid tiles were drawn.
+    let mut rows_after = vec![0.0f32; 400 * 600 * 3];
+    r.working_rows(&doc, 0, 400, &mut rows_after).unwrap();
+    assert_eq!(rows_after, rows);
+    let preview_after = render_preview(&scan.level0, &IccProfile::srgb(), &doc, 256).unwrap();
+    assert_eq!(preview_after, preview);
+}

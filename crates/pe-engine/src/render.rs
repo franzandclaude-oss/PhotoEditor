@@ -6,8 +6,10 @@
 use crate::cache::{CacheKey, TILE, TileCache, TileId};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Geometry;
+use crate::histogram::clipped;
 use crate::input_profile::resolve_effective_input_profile;
-use crate::{EngineError, Raster, Scan, Tone, ToneStage};
+use crate::tone::encode::encode_f64;
+use crate::{EngineError, Raster, Scan, Tone, ToneStage, ToneTrace};
 use pe_color::{Ch, FastDisplay, FromWorking, IccProfile, Refusal, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
 use rayon::prelude::*;
@@ -67,6 +69,24 @@ impl Screen {
         }
     }
 }
+
+/// What is drawn over a display tile (Task 12). Off by default: a tile drawn
+/// with the default is byte for byte the tile drawn without any overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Overlay {
+    /// Mark clipped pixels: highlights red, shadows blue (call C9), by the
+    /// shared rule [`crate::clipped`].
+    pub clipping: bool,
+}
+
+/// The colour of a clipped highlight and of a clipped shadow in the overlay
+/// (call C9: Lightroom's red and blue), written to the tile as they are,
+/// not through the display profile.
+const CLIPPED_HIGHLIGHT: [u8; 3] = [255, 0, 0];
+const CLIPPED_SHADOW: [u8; 3] = [0, 0, 255];
+
+/// The largest radius [`Renderer::sample`] takes: a square of 65 × 65.
+pub const MAX_SAMPLE_RADIUS: u32 = 32;
 
 /// A finished tile for the screen: RGBA, 8 bits, in the display profile.
 ///
@@ -418,6 +438,98 @@ impl Renderer {
             .map(|(tile, _)| tile)
     }
 
+    /// [`Renderer::display_tile`] with `overlay` drawn over it (Task 12).
+    /// Only the pixels the overlay marks change; every other byte is the
+    /// plain tile's. The overlay is made on the tile after it is
+    /// finished: it is never in the working-tile cache, and exports and
+    /// previews never take one.
+    pub fn display_tile_with(
+        &self,
+        doc: &EditDoc,
+        id: TileId,
+        display: &IccProfile,
+        overlay: Overlay,
+    ) -> Result<DisplayTile, EngineError> {
+        self.display_tile_and_path_with(doc, id, display, overlay)
+            .map(|(tile, _)| tile)
+    }
+
+    /// The average of a (2r+1)² square around (`x`, `y`) in output
+    /// coordinates at `level`, traced through the tone stage (Task 12): the
+    /// pixel's perceptual values at Levels' input, at Curves' input and at
+    /// the end. The linear working values are averaged first, then traced
+    /// once. Where the square runs off the picture it is the part that
+    /// exists; a point off the picture is taken as the nearest on it.
+    /// `radius` is at most [`MAX_SAMPLE_RADIUS`]. On one thread, from the
+    /// cached working tiles; nothing is made larger than a tile.
+    pub fn sample(
+        &self,
+        doc: &EditDoc,
+        level: u8,
+        x: u32,
+        y: u32,
+        radius: u32,
+    ) -> Result<ToneTrace, EngineError> {
+        let raster = self.level(level)?;
+        let (src_w, src_h) = (raster.width, raster.height);
+        let geometry = &doc.geometry;
+        let (out_w, out_h) = geometry.output_size(src_w, src_h);
+        if out_w == 0 || out_h == 0 {
+            return Err(EngineError::OutOfRange);
+        }
+        let radius = radius.min(MAX_SAMPLE_RADIUS);
+        let (x, y) = (x.min(out_w - 1), y.min(out_h - 1));
+        let (x0, x1) = (x.saturating_sub(radius), (x + radius).min(out_w - 1));
+        let (y0, y1) = (y.saturating_sub(radius), (y + radius).min(out_h - 1));
+        let profile = self.input_profile(doc)?;
+        let ch = usize::from(raster.channels);
+        let mut sum = [0.0f64; 3];
+        let mut count = 0u32;
+        // The working tile last read: a square mostly lies in one.
+        let mut held: Option<(u32, u32, Arc<[f32]>)> = None;
+        for oy in y0..=y1 {
+            for ox in x0..=x1 {
+                let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+                let (tx, ty) = (sx / TILE, sy / TILE);
+                if !held
+                    .as_ref()
+                    .is_some_and(|(hx, hy, _)| (*hx, *hy) == (tx, ty))
+                {
+                    let tile = self.working_tile_in(&profile, TileId { level, tx, ty })?;
+                    held = Some((tx, ty, tile));
+                }
+                let Some((_, _, tile)) = &held else {
+                    continue;
+                };
+                let tile_w = TILE.min(src_w - tx * TILE);
+                let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
+                for (total, value) in sum.iter_mut().zip(&tile[at..at + ch]) {
+                    *total += f64::from(*value);
+                }
+                count += 1;
+            }
+        }
+        let mut average = [0.0f32; 3];
+        for (a, total) in average.iter_mut().zip(sum).take(ch) {
+            *a = (total / f64::from(count.max(1))) as f32;
+        }
+        Ok(match self.tone_stage(&doc.tone) {
+            Some(stage) => stage.trace(&average[..ch]),
+            // Nothing counts: what is seen is the pixel encoded.
+            None => {
+                let mut seen = average.map(|v| encode_f64(f64::from(v)) as f32);
+                if ch == 1 {
+                    seen = [seen[0]; 3];
+                }
+                ToneTrace {
+                    levels_in: seen,
+                    curves_in: seen,
+                    out: seen,
+                }
+            }
+        })
+    }
+
     /// [`Renderer::display_tile`], and which way its colours went to the
     /// screen (the fast display path, or why not), as the tile itself
     /// found it.
@@ -426,6 +538,17 @@ impl Renderer {
         doc: &EditDoc,
         id: TileId,
         display: &IccProfile,
+    ) -> Result<(DisplayTile, ScreenPath), EngineError> {
+        self.display_tile_and_path_with(doc, id, display, Overlay::default())
+    }
+
+    /// [`Renderer::display_tile_and_path`] with `overlay` drawn over it.
+    pub fn display_tile_and_path_with(
+        &self,
+        doc: &EditDoc,
+        id: TileId,
+        display: &IccProfile,
+        overlay: Overlay,
     ) -> Result<(DisplayTile, ScreenPath), EngineError> {
         let level = self.level(id.level)?;
         let (src_w, src_h) = (level.width, level.height);
@@ -491,6 +614,18 @@ impl Renderer {
                 };
                 screen.apply(ready, &mut encoded);
                 quantize_u8(&encoded, rgb, rx0, oy, 3);
+                if overlay.clipping {
+                    // After the colours are final, so every pixel it
+                    // doesn't mark keeps exactly the bytes it had.
+                    for (px, out) in ready.chunks_exact(toned_ch).zip(rgb.as_chunks_mut::<3>().0) {
+                        let clip = clipped(px);
+                        if clip.highlights {
+                            *out = CLIPPED_HIGHLIGHT;
+                        } else if clip.shadows {
+                            *out = CLIPPED_SHADOW;
+                        }
+                    }
+                }
             }
         };
         real.par_chunks_mut(band_len)
