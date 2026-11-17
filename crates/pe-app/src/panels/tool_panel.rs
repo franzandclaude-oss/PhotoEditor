@@ -5,9 +5,11 @@
 use eframe::egui::{self, Ui};
 
 /// Whether the eyedroppers, the clipping overlay and what goes with it
-/// are built (Task 12). Until then their buttons are drawn but disabled,
-/// so nothing on screen promises what does not work yet.
-pub const IMAGE_TOOLS_BUILT: bool = false;
+/// are built. They are since Task 12; while they weren't, their buttons
+/// were drawn but disabled, so nothing on screen promised what did not
+/// work yet. (The switch stays, for a button that is drawn before its tool
+/// is built.)
+pub const IMAGE_TOOLS_BUILT: bool = true;
 
 /// A tool panel's own state, kept by the window between frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

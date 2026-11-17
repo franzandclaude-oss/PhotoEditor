@@ -194,6 +194,7 @@ impl Viewing {
                     version: 0,
                     display: display.hash(),
                     linear: true,
+                    clipping: false,
                 },
                 doc: &doc,
                 renderer: Arc::downgrade(renderer),
@@ -412,4 +413,117 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
     // then thrown away.
     assert_eq!(v.started().count(), v.resolved().count());
     assert_eq!(h.worker.stats().tiles_skipped, 0);
+}
+
+// ------------------------------------------------------ the overlay (Task 12)
+
+/// Textures that keep the bytes of the tile they were made from.
+#[derive(Default)]
+struct Pixels;
+
+impl pe_app::view::gpu_tiles::TextureAlloc for Pixels {
+    type Handle = Vec<u8>;
+
+    fn upload(&mut self, tile: &pe_engine::DisplayTile, _linear: bool) -> Vec<u8> {
+        tile.rgba.clone()
+    }
+}
+
+/// The clipping overlay is part of what a tile is drawn for: a change of it
+/// starts a new generation at once, whose request carries it, so every tile
+/// is drawn again with it or without it. The tile cache is not touched:
+/// the overlay is made on the finished tile, so switching it on and off
+/// makes no working tile (a cache or identity point, Task 12).
+#[test]
+fn the_overlay_is_part_of_the_tile_request_so_tiles_redraw_when_it_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(WorkerHooks::default());
+    let photo = h.open(&strip(dir.path()));
+    let mut view = TileView::<Pixels>::new(1 << 30);
+    let doc = Arc::clone(photo.state.doc());
+    let first = level0_tiles(&photo)[0];
+    // The pattern is 0 at the first pixel: black on a grey scan, so
+    // clipped in the shadows. Its place in a tile with a border of one.
+    let corner = |rgba: &[u8]| {
+        let stride = (pe_engine::TILE as usize + 2) * 4;
+        let at = stride + 4;
+        [rgba[at], rgba[at + 1], rgba[at + 2]]
+    };
+
+    let mut frame = |view: &mut TileView<Pixels>, clipping: bool| {
+        let renderer = &photo.renderer;
+        let visible = |level: u8| {
+            let (w, height) = renderer.output_size(&doc, level);
+            renderer.tiles_in(&doc, level, 0, 0, w, height)
+        };
+        let display = IccProfile::srgb();
+        view.frame(
+            &FrameInput {
+                now: Instant::now(),
+                key: DrawKey {
+                    photo: 1,
+                    version: 0,
+                    display: display.hash(),
+                    linear: true,
+                    clipping,
+                },
+                doc: &doc,
+                renderer: Arc::downgrade(renderer),
+                display: &display,
+                new_layout: false,
+                moved: false,
+                level: 0,
+                levels: photo.scan.level_count(),
+                visible: &visible,
+                uploads: 8,
+            },
+            &h.worker,
+            &mut Pixels,
+        );
+    };
+    // Frames until the first tile shows `want`.
+    let until_corner = |view: &mut TileView<Pixels>,
+                        frame: &mut dyn FnMut(&mut TileView<Pixels>, bool),
+                        clipping: bool,
+                        want: [u8; 3]| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            frame(view, clipping);
+            if view.texture(first).is_some_and(|rgba| corner(rgba) == want) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {want:?}, clipping {clipping}"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    until_corner(&mut view, &mut frame, false, [0, 0, 0]);
+    // Every tile of the strip drawn, so that no working tile of the first
+    // generation is still being made when they are counted.
+    let tiles = level0_tiles(&photo);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !tiles.iter().all(|id| view.texture(*id).is_some()) {
+        assert!(Instant::now() < deadline, "timed out waiting for the strip");
+        frame(&mut view, false);
+        thread::sleep(Duration::from_millis(2));
+    }
+    let generation = view.generation();
+    let made = photo.renderer.stats().working_tiles_made;
+
+    // On: a new generation, and the tile is drawn again, marked.
+    until_corner(&mut view, &mut frame, true, [0, 0, 255]);
+    assert!(view.generation() > generation, "a new generation started");
+    let on = view.generation();
+
+    // Off again: another, and the plain tile comes back, whole.
+    until_corner(&mut view, &mut frame, false, [0, 0, 0]);
+    assert!(view.generation() > on);
+    assert_eq!(
+        photo.renderer.stats().working_tiles_made,
+        made,
+        "the overlay made no working tile and left none behind"
+    );
 }

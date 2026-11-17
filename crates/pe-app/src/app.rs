@@ -14,9 +14,9 @@ use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
-use crate::panels::histogram::{HistogramView, histogram_ui};
+use crate::panels::histogram::{HistogramChange, HistogramView, histogram_ui};
 use crate::panels::levels::{
-    LevelsChange, LevelsChannelPick, LevelsView, channel_mut, effective_pick, levels_ui,
+    Eyedropper, LevelsChange, LevelsChannelPick, LevelsView, ToolKind, effective_pick, levels_ui,
 };
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::panels::versions::{default_version_name, usable};
@@ -26,6 +26,10 @@ use crate::session::{Action, CloseStep, Effect, Refusal, Session};
 use crate::shortcuts::{Command, take_commands};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
+use crate::tools::{
+    ClippingControl, SampleOutcome, SamplePurpose, eyedropper_in_use, handle_sample, image_tool,
+    levels_change_actions,
+};
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
@@ -74,6 +78,11 @@ pub struct PhotoEditorApp {
     levels_pick: LevelsChannelPick,
     /// The drag the panels are making (Task 11).
     drag: DragDriver,
+    /// Whether the clipping overlay is on (Task 12).
+    clip: ClippingControl,
+    /// What the last eyedropper click had to say, shown under the buttons
+    /// while the eyedropper is in use.
+    eyedropper_note: Option<&'static str>,
 }
 
 /// A question about versions, with what has been typed so far.
@@ -167,6 +176,8 @@ impl PhotoEditorApp {
             },
             levels_pick: LevelsChannelPick::Master,
             drag: DragDriver::default(),
+            clip: ClippingControl::default(),
+            eyedropper_note: None,
         }
     }
 
@@ -423,10 +434,15 @@ impl PhotoEditorApp {
         if let Some(end) = self.drag.frame(button_down, pressed, open_drag) {
             self.act(end, effects);
         }
+        // An Alt-drag shows the clipping overlay in the frames its steps
+        // say so (below), so it is off the moment the drag is not.
+        self.clip.begin_frame();
 
         let mut levels_change = None;
         let mut panel_change = None;
         let mut film_change = None;
+        let mut histogram_change = None;
+        let eyedropper: Option<Eyedropper>;
         {
             let session = self.session.view();
             let Some(photo) = &session.photo else {
@@ -450,6 +466,10 @@ impl PhotoEditorApp {
             let shown = photo.shown_histogram();
             let histogram = shown.map(|now| now.histogram);
             let histogram_current = shown.is_none_or(|now| now.current);
+            eyedropper = eyedropper_in_use(&photo.tool_uses).map(|(_, _, which)| which);
+            let clipping = self.clip.toggle();
+            // What the eyedropper last said, while it is in use.
+            let note = eyedropper.and(self.eyedropper_note);
             let levels_panel = &mut self.levels_panel;
             egui::Panel::right("tool_panels")
                 .resizable(false)
@@ -457,13 +477,13 @@ impl PhotoEditorApp {
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.add_space(6.0);
-                        histogram_ui(
+                        histogram_change = histogram_ui(
                             ui,
                             &HistogramView {
                                 histogram,
                                 current: histogram_current,
                                 gray,
-                                clipping: false,
+                                clipping,
                             },
                         );
                         ui.add_space(6.0);
@@ -474,6 +494,8 @@ impl PhotoEditorApp {
                                 histogram,
                                 histogram_current,
                                 gray,
+                                eyedropper,
+                                note,
                             };
                             let (changed, body) =
                                 tool_panel(ui, levels_panel, doc.tone.levels.on, |ui| {
@@ -490,7 +512,14 @@ impl PhotoEditorApp {
                 });
         }
 
+        if let Some(HistogramChange::ShowClipping(on)) = histogram_change {
+            self.clip.set_toggle(on);
+        }
         if let Some(change) = panel_change {
+            // A tool that is switched off has no eyedropper in use.
+            if change == PanelChange::On(false) {
+                self.act(Action::EndImageTools, effects);
+            }
             let edit: Box<dyn FnOnce(&mut EditDoc)> = match change {
                 PanelChange::On(on) => Box::new(move |doc| doc.tone.levels.on = on),
                 PanelChange::Reset => Box::new(|doc| {
@@ -506,26 +535,26 @@ impl PhotoEditorApp {
         match levels_change {
             None => {}
             Some(LevelsChange::Pick(pick)) => self.levels_pick = pick,
-            Some(LevelsChange::Set {
-                channel,
-                value,
-                dragging,
-            }) => {
-                let edit = move |doc: &mut EditDoc| {
-                    *channel_mut(&mut doc.tone.levels, channel) = value;
-                };
-                match dragging {
-                    true => {
-                        let actions = self.drag.step(|| self.session.drag_token(), "levels", edit);
-                        for action in actions {
-                            self.act(action, effects);
-                        }
-                    }
-                    false => self.act(Action::Edit(Box::new(edit)), effects),
+            Some(change @ LevelsChange::Set { .. }) => {
+                let actions = levels_change_actions(change, &mut self.drag, &mut self.clip, || {
+                    self.session.drag_token()
+                });
+                for action in actions {
+                    self.act(action, effects);
                 }
             }
-            // The eyedroppers and the clipping overlay: Task 12.
-            Some(LevelsChange::Eyedropper(_) | LevelsChange::ShowClipping(_)) => {}
+            // The button of the eyedropper in use puts it down; another
+            // takes it up in its place (the session ends the old use).
+            Some(LevelsChange::Eyedropper(which)) => {
+                self.eyedropper_note = None;
+                let action = match eyedropper == Some(which) {
+                    true => Action::EndImageTools,
+                    false => {
+                        Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Levels, which))
+                    }
+                };
+                self.act(action, effects);
+            }
         }
         let action = match film_change {
             None => return,
@@ -555,6 +584,58 @@ impl PhotoEditorApp {
             }
         };
         self.act(action, effects);
+    }
+
+    /// The samples the session has found still wanted, each turned into an
+    /// edit worked out on the document as it is now, or into what the
+    /// eyedropper has to say (Task 12).
+    fn take_samples(&mut self, effects: &mut Vec<Effect>) {
+        let mut sampled = Vec::new();
+        effects.retain(|effect| match effect {
+            Effect::Sampled { purpose, trace } => {
+                sampled.push((*purpose, *trace));
+                false
+            }
+            _ => true,
+        });
+        for (purpose, trace) in sampled {
+            let (doc, gray) = {
+                let view = self.session.view();
+                let Some(photo) = &view.photo else {
+                    continue;
+                };
+                (
+                    (**photo.state.doc()).clone(),
+                    photo.scan.level0.channels == 1,
+                )
+            };
+            match handle_sample(&doc, gray, purpose, trace) {
+                SampleOutcome::Edit(edit) => {
+                    self.eyedropper_note = None;
+                    self.act(Action::Edit(edit), effects);
+                }
+                SampleOutcome::Message(note) => self.eyedropper_note = Some(note),
+                SampleOutcome::Nothing => {}
+            }
+        }
+    }
+
+    /// Esc puts down the image tool in use. Not while a name is being
+    /// typed or a dialog is open: the key belongs to them.
+    fn escape(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let free = self.version_dialog.is_none()
+            && self.export_window.is_none()
+            && ctx.memory(|memory| memory.focused().is_none());
+        let pressed = free && ctx.input(|input| input.key_pressed(Key::Escape));
+        let in_use = self
+            .session
+            .view()
+            .photo
+            .is_some_and(|photo| !photo.tool_uses.is_empty());
+        if pressed && in_use {
+            self.eyedropper_note = None;
+            self.act(Action::EndImageTools, effects);
+        }
     }
 
     fn open_dialog(&mut self, effects: &mut Vec<Effect>) {
@@ -1073,6 +1154,10 @@ impl eframe::App for PhotoEditorApp {
             self.act(action, &mut effects);
         }
         effects.extend(self.session.pump(Instant::now()));
+        // Samples that have come, before anything else this frame can
+        // change the document they are turned into an edit of.
+        self.take_samples(&mut effects);
+        self.escape(&ctx, &mut effects);
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
@@ -1080,15 +1165,26 @@ impl eframe::App for PhotoEditorApp {
         self.thumbnail_strip(ui, &ctx, &mut effects);
 
         let mut histogram_wanted = None;
+        let mut pressed_for = None;
+        let overlay = self.clip.overlay().clipping;
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
             .show(ui, |ui| {
                 let view = self.session.view();
                 match &view.photo {
                     Some(photo) => {
-                        histogram_wanted =
-                            self.viewer
-                                .show(ui, photo, self.session.worker(), &commands);
+                        let out = self.viewer.show(
+                            ui,
+                            photo,
+                            self.session.worker(),
+                            &commands,
+                            image_tool(&photo.tool_uses),
+                            overlay,
+                        );
+                        histogram_wanted = out.wanted;
+                        // A press on the photo with an eyedropper in use:
+                        // sample there, at the level on screen.
+                        pressed_for = out.click.zip(eyedropper_in_use(&photo.tool_uses));
                     }
                     None => {
                         self.viewer.clear();
@@ -1101,6 +1197,16 @@ impl eframe::App for PhotoEditorApp {
                     }
                 }
             });
+
+        if let Some((click, (tool_use, panel, which))) = pressed_for {
+            let action = Action::Sample {
+                tool_use,
+                purpose: SamplePurpose::Eyedropper(panel, which),
+                level: click.level,
+                at: click.at,
+            };
+            self.act(action, &mut effects);
+        }
 
         // The visible tiles of a document have all arrived: its histogram,
         // if the session hasn't it already (Task 10).
@@ -1129,6 +1235,7 @@ impl eframe::App for PhotoEditorApp {
                     self.display_read(monitor, read);
                     ctx.request_repaint();
                 }
+                Effect::Sampled { .. } => {}
                 Effect::DestinationChecked {
                     dest,
                     result,

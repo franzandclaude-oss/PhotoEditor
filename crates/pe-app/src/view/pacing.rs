@@ -10,7 +10,7 @@ use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
 use crate::view::viewer::coarser;
 use crate::worker::{TileFailure, TileRequest, Worker};
 use pe_color::IccProfile;
-use pe_engine::{DisplayTile, EditDoc, Renderer, TileId};
+use pe_engine::{DisplayTile, EditDoc, Overlay, Renderer, TileId};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
@@ -51,6 +51,10 @@ pub struct DrawKey {
     pub display: u64,
     /// Linear filtering (below 100%), else nearest.
     pub linear: bool,
+    /// The clipping overlay is on (Task 12). It is part of what a tile is
+    /// drawn for: when it changes, a new generation starts at once and the
+    /// tiles are drawn again, with or without it.
+    pub clipping: bool,
 }
 
 /// What one frame is drawn from.
@@ -545,6 +549,9 @@ impl<A: TextureAlloc> TileView<A> {
                     renderer: input.renderer.clone(),
                     doc,
                     display: input.display.clone(),
+                    overlay: Overlay {
+                        clipping: current.key.clipping,
+                    },
                 },
                 &unresolved,
             );
@@ -860,6 +867,7 @@ mod tests {
                     version: 0,
                     display: 7,
                     linear: true,
+                    clipping: false,
                 },
                 doc: doc_with_gamma(1.0),
                 gamma: 1.0,

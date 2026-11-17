@@ -64,6 +64,17 @@ impl ViewTransform {
         self.offset[1] += delta[1];
     }
 
+    /// The point of the image (level 0 pixels, output orientation, with
+    /// whole numbers at pixel edges) under the screen position `screen`
+    /// (physical pixels of the viewport): the inverse of the way an image
+    /// point is put on screen. May be outside the image.
+    pub fn image_at(&self, screen: [f32; 2]) -> [f32; 2] {
+        [
+            (screen[0] - self.offset[0]) / self.zoom,
+            (screen[1] - self.offset[1]) / self.zoom,
+        ]
+    }
+
     /// The image pixels that are at least partly visible, as `[x0, y0, x1,
     /// y1)`, clamped to the image. Empty (`x0 == x1` or `y0 == y1`) when
     /// none are.
@@ -142,6 +153,34 @@ mod tests {
             (screen[0] - t.offset[0]) / t.zoom,
             (screen[1] - t.offset[1]) / t.zoom,
         ]
+    }
+
+    #[test]
+    fn image_at_inverts_the_transform() {
+        for t in [
+            ViewTransform::fit([4500, 3000], [1200.0, 900.0]),
+            ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]),
+            ViewTransform {
+                zoom: 7.5,
+                offset: [-310.25, 44.5],
+            },
+        ] {
+            // Forward: image point to screen, as the tile edges do.
+            let to_screen =
+                |p: [f32; 2]| [t.offset[0] + p[0] * t.zoom, t.offset[1] + p[1] * t.zoom];
+            for p in [[0.0, 0.0], [10.5, 3.25], [4499.0, 2999.5], [-12.0, 3100.0]] {
+                let back = t.image_at(to_screen(p));
+                for i in 0..2 {
+                    assert!(
+                        (back[i] - p[i]).abs() < 1e-3 * p[i].abs().max(1.0),
+                        "{p:?} came back as {back:?} (zoom {})",
+                        t.zoom
+                    );
+                }
+            }
+            // The image's own corner is under the offset.
+            assert_eq!(t.image_at(t.offset), [0.0, 0.0]);
+        }
     }
 
     #[test]

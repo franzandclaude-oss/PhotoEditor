@@ -10,6 +10,7 @@
 
 use crate::panels::histogram::{HEIGHT as HISTOGRAM_HEIGHT, draw_bins, strength};
 use crate::panels::tool_panel::IMAGE_TOOLS_BUILT;
+use crate::tools::eyedroppers_offered;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use pe_engine::{Histogram, Levels, LevelsChannel};
 
@@ -133,7 +134,7 @@ pub fn pos_of(x: f32, left: f32, width: f32) -> f32 {
     ((x - left) / width).clamp(0.0, 1.0)
 }
 
-/// Which eyedropper (what each does: Task 12).
+/// Which eyedropper (what each does: [`crate::tools::levels_eyedropper`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Eyedropper {
     Black,
@@ -141,9 +142,8 @@ pub enum Eyedropper {
     White,
 }
 
-/// Which tool an image tool belongs to. Not used yet: it is in the plan's
-/// interfaces for Task 12 (`ImageTool::Eyedropper { panel, which }`, and
-/// the sample's purpose), which needs it; the curve editor is Task 13.
+/// Which tool an image tool belongs to (`ImageTool::Eyedropper { panel,
+/// which }`, and the sample's purpose). The Curves panel is Task 13.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
     Levels,
@@ -160,6 +160,11 @@ pub struct LevelsView<'a> {
     pub histogram_current: bool,
     /// A grey scan: the master channel alone.
     pub gray: bool,
+    /// The eyedropper in use, drawn pressed in.
+    pub eyedropper: Option<Eyedropper>,
+    /// What the last eyedropper click had to say (the grey point's "Pick a
+    /// mid-tone"), under the buttons.
+    pub note: Option<&'a str>,
 }
 
 /// What the user changed.
@@ -168,14 +173,27 @@ pub enum LevelsChange {
     /// A channel's new values. `dragging`: a handle or number is being
     /// dragged, so the steps are one undo step (B4); otherwise this is one
     /// edit on its own (a number typed in).
+    ///
+    /// `alt`: this step is of an input black or white handle dragged with
+    /// Alt held, which shows the clipping overlay for as long as it lasts
+    /// (call C9; B12, decision 91). It is said again with every step of
+    /// the drag, so letting Alt go turns it off at once, and the drag's end,
+    /// which sends no step, does too.
     Set {
         channel: LevelsChannelPick,
         value: LevelsChannel,
         dragging: bool,
+        alt: bool,
     },
     Pick(LevelsChannelPick),
+    /// An eyedropper button was pressed (to use it, or to put it down).
     Eyedropper(Eyedropper),
-    ShowClipping(bool),
+}
+
+/// Whether dragging `handle` with Alt held (`alt`) shows the clipping
+/// overlay: the input black and white do, the grey handle does not.
+pub fn alt_shows_clipping(handle: InputHandle, alt: bool) -> bool {
+    alt && matches!(handle, InputHandle::Black | InputHandle::White)
 }
 
 /// The channel shown: a grey scan has the master alone.
@@ -444,6 +462,7 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
         channel: pick,
         value,
         dragging,
+        alt: false,
     };
     let width = ui.available_width();
 
@@ -483,7 +502,21 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
     ];
     let movable = |handle, right| can_move(&ch, handle, right);
     if let Some((which, at)) = handles(ui, strip, base.with("input"), &items, movable) {
-        change = Some(set(with_input(&ch, which, at), true));
+        let alt = alt_shows_clipping(which, ui.input(|i| i.modifiers.alt));
+        change = Some(match set(with_input(&ch, which, at), true) {
+            LevelsChange::Set {
+                channel,
+                value,
+                dragging,
+                ..
+            } => LevelsChange::Set {
+                channel,
+                value,
+                dragging,
+                alt,
+            },
+            other => other,
+        });
     }
 
     // The input numbers.
@@ -543,34 +576,29 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
         }
     });
 
-    // The eyedroppers and the clipping overlay: drawn now, working in Task
-    // 12 (until then disabled).
+    // The eyedroppers: one pressed in is in use, until Esc, another tool,
+    // Undo or a switch. A grey scan has the master's black and white alone.
     ui.add_space(4.0);
     ui.add_enabled_ui(IMAGE_TOOLS_BUILT, |ui| {
         ui.horizontal(|ui| {
-            for (which, label, hint) in [
-                (
-                    Eyedropper::Black,
-                    "Black",
-                    "Click the darkest part of the picture",
-                ),
-                (
-                    Eyedropper::Grey,
-                    "Grey",
-                    "Click a mid-tone that should be neutral",
-                ),
-                (
-                    Eyedropper::White,
-                    "White",
-                    "Click the brightest part of the picture",
-                ),
-            ] {
-                if ui.button(label).on_hover_text(hint).clicked() {
+            for &which in eyedroppers_offered(view.gray) {
+                let (label, hint) = match which {
+                    Eyedropper::Black => ("Black", "Click the darkest part of the picture"),
+                    Eyedropper::Grey => ("Grey", "Click a mid-tone that should be neutral"),
+                    Eyedropper::White => ("White", "Click the brightest part of the picture"),
+                };
+                let in_use = view.eyedropper == Some(which);
+                let button = egui::Button::new(label).selected(in_use);
+                let hint = format!("{hint}. Esc puts it down.");
+                if ui.add(button).on_hover_text(hint).clicked() {
                     change = Some(LevelsChange::Eyedropper(which));
                 }
             }
         });
     });
+    if let Some(note) = view.note {
+        ui.label(egui::RichText::new(note).small().weak());
+    }
     change
 }
 
@@ -795,7 +823,7 @@ mod tests {
             (true, Some(&histogram)),
         ] {
             let ctx = egui::Context::default();
-            let mut result = Some(Some(LevelsChange::ShowClipping(true)));
+            let mut result = Some(Some(LevelsChange::Pick(LevelsChannelPick::Master)));
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let view = LevelsView {
                     levels: &levels,
@@ -803,6 +831,8 @@ mod tests {
                     histogram,
                     histogram_current: true,
                     gray,
+                    eyedropper: None,
+                    note: None,
                 };
                 result = Some(levels_ui(ui, &view));
             });
@@ -1053,6 +1083,16 @@ mod tests {
         let c = ch(0, 255, GAMMA_MAX, 0, 255);
         assert!(!can_move(&c, InputHandle::Grey, false));
         assert!(can_move(&c, InputHandle::Grey, true));
+    }
+
+    #[test]
+    fn only_the_input_black_and_white_handles_show_clipping_with_alt() {
+        assert!(alt_shows_clipping(InputHandle::Black, true));
+        assert!(alt_shows_clipping(InputHandle::White, true));
+        assert!(!alt_shows_clipping(InputHandle::Grey, true));
+        for handle in [InputHandle::Black, InputHandle::Grey, InputHandle::White] {
+            assert!(!alt_shows_clipping(handle, false), "{handle:?} without Alt");
+        }
     }
 
     #[test]

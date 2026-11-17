@@ -30,15 +30,16 @@ use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::strip::thumbs::{Thumb, make_thumb};
+use crate::tools::{SamplePurpose, ToolUse};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, Histogram,
-    InputProfileChoice, Linearizer, LoadHooks, Notice, Progress, Renderer, Reservation, Scan,
-    ScanHeader, ScanMemory, ScreenPath, SourceFile, SourceStamp, TileCache, TileId, build_reduced,
-    can_keep_old, destination_now, export, hash_source, load_scan_hooked, reduced_bytes_needed,
-    resolve_effective_input_profile, scan_bytes_needed,
+    InputProfileChoice, Linearizer, LoadHooks, Notice, Overlay, Progress, Renderer, Reservation,
+    Scan, ScanHeader, ScanMemory, ScreenPath, SourceFile, SourceStamp, TileCache, TileId,
+    ToneTrace, build_reduced, can_keep_old, destination_now, export, hash_source, load_scan_hooked,
+    reduced_bytes_needed, resolve_effective_input_profile, scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -169,7 +170,29 @@ pub enum Job {
         renderer: Weak<Renderer>,
         level: u8,
     },
+    /// Sample the picture at `at` (output coordinates at `level`), a
+    /// [`SAMPLE_RADIUS`] square averaged and traced through the tone stage
+    /// (Task 12), on the pool of other jobs, never the tile pool (decision
+    /// 61). Every field but `renderer` and `level` and `at` is handed back
+    /// with the result, so that a reply that is no longer wanted can be
+    /// dropped (B5, S2-M3). Holds the renderer weakly, as a tile request
+    /// does.
+    Sample {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        tool_use: ToolUse,
+        seq: u64,
+        renderer: Weak<Renderer>,
+        level: u8,
+        at: [u32; 2],
+        purpose: SamplePurpose,
+    },
 }
+
+/// The radius of a sample: a 5 × 5 average, at the level on screen.
+pub const SAMPLE_RADIUS: u32 = 2;
 
 /// Why an export wasn't written. Typed, so that the session can ask again
 /// (B6).
@@ -205,6 +228,9 @@ pub struct TileRequest {
     pub renderer: Weak<Renderer>,
     pub doc: Arc<EditDoc>,
     pub display: IccProfile,
+    /// What is drawn over each tile (Task 12). Part of the request, so a
+    /// change of it is a new generation and the tiles are drawn again.
+    pub overlay: Overlay,
 }
 
 /// Something the background has to report.
@@ -277,6 +303,18 @@ pub enum Done {
         level: u8,
         histogram: Box<Histogram>,
     },
+    /// The sample asked for with the same fields, traced. Nothing is
+    /// reported for one that couldn't be taken.
+    Sampled {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        tool_use: ToolUse,
+        seq: u64,
+        purpose: SamplePurpose,
+        trace: ToneTrace,
+    },
 }
 
 /// The kinds of job, for test hooks.
@@ -290,6 +328,7 @@ pub enum JobKind {
     Export,
     CheckDestination,
     Histogram,
+    Sample,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -859,6 +898,35 @@ impl Worker {
                     self.shared.jobs.spawn(move || make_histograms(&shared));
                 }
             }
+            Job::Sample {
+                photo,
+                opening,
+                version,
+                doc,
+                tool_use,
+                seq,
+                renderer,
+                level,
+                at,
+                purpose,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    // Only while sampling is the photo held.
+                    if let Some(trace) = make_sample(&shared, photo, &doc, &renderer, level, at) {
+                        shared.send(Done::Sampled {
+                            photo,
+                            opening,
+                            version,
+                            doc,
+                            tool_use,
+                            seq,
+                            purpose,
+                            trace,
+                        });
+                    }
+                });
+            }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
@@ -1253,6 +1321,23 @@ fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
     })
 }
 
+/// One sample, or nothing if it can't be taken: its photo has been let go,
+/// the level isn't there, or a working tile failed.
+fn make_sample(
+    shared: &Shared,
+    photo: PhotoId,
+    doc: &EditDoc,
+    renderer: &Weak<Renderer>,
+    level: u8,
+    at: [u32; 2],
+) -> Option<ToneTrace> {
+    shared.before_job(JobKind::Sample, photo).ok()?;
+    let renderer = renderer.upgrade()?;
+    renderer
+        .sample(doc, level, at[0], at[1], SAMPLE_RADIUS)
+        .ok()
+}
+
 /// The scan's whole-file hash. `None` if the check was stopped.
 fn verify_scan(
     shared: &Shared,
@@ -1488,7 +1573,7 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
             let drawn = match failed {
                 Some(Err(error)) => Err(error),
                 _ => renderer
-                    .display_tile_and_path(&request.doc, id, &request.display)
+                    .display_tile_and_path_with(&request.doc, id, &request.display, request.overlay)
                     .map(|(tile, path)| {
                         *lock(&shared.screen_path) = Some(path);
                         tile
@@ -1677,6 +1762,7 @@ mod tests {
             renderer: Arc::downgrade(&photo.renderer),
             doc: Arc::clone(photo.state.doc()),
             display: IccProfile::srgb(),
+            overlay: Overlay::default(),
         }
     }
 
@@ -2741,11 +2827,44 @@ mod tests {
         assert!(h.profile_read().is_ok());
         h.worker.submit(histogram_job(&photo, 0, 0));
         h.take("the histogram", |d| matches!(d, Done::Histogram { .. }));
+        // Samples are the pool of other jobs' too (Task 12), and report
+        // what they were asked with.
+        h.worker.submit(Job::Sample {
+            photo: photo.photo,
+            opening: 1,
+            version: 0,
+            doc: Arc::clone(photo.state.doc()),
+            tool_use: ToolUse(7),
+            seq: 3,
+            renderer: Arc::downgrade(&photo.renderer),
+            level: 0,
+            at: [10, 20],
+            purpose: SamplePurpose::CurveMarker(crate::tools::CurveChannel::Master),
+        });
+        match h.take("the sample", |d| matches!(d, Done::Sampled { .. })) {
+            Done::Sampled {
+                tool_use,
+                seq,
+                version,
+                purpose,
+                trace,
+                ..
+            } => {
+                assert_eq!((tool_use, seq, version), (ToolUse(7), 3, 0));
+                assert_eq!(
+                    purpose,
+                    SamplePurpose::CurveMarker(crate::tools::CurveChannel::Master)
+                );
+                assert!(trace.levels_in.iter().all(|v| v.is_finite()));
+            }
+            other => panic!("{other:?}"),
+        }
         let ran_on = lock(&ran_on).clone();
         for kind in [
             JobKind::VerifyScan,
             JobKind::ReadProfile,
             JobKind::Histogram,
+            JobKind::Sample,
         ] {
             assert!(ran_on.iter().any(|(k, _)| *k == kind), "{kind:?} never ran");
         }

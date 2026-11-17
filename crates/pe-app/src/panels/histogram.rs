@@ -22,7 +22,8 @@ pub struct HistogramView<'a> {
     pub current: bool,
     /// A grey scan: one grey set of bins.
     pub gray: bool,
-    /// The clipping overlay is on (Task 12).
+    /// The clipping overlay is switched on with this button (the button is
+    /// drawn pressed in).
     pub clipping: bool,
 }
 
@@ -146,14 +147,15 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
             }
         }
     }
-    // The corner button for the clipping overlay (Task 12 makes it work).
+    // The corner button for the clipping overlay: one toggle for both ends
+    // (decision 90).
     let mut change = None;
     let corner = Rect::from_min_size(
         rect.right_top() + Vec2::new(-34.0, 3.0),
         Vec2::new(31.0, 18.0),
     );
-    // Disabled until Task 12 makes it work; placed without moving the
-    // cursor (a child ui, not `put`, which would pull the layout up).
+    // Placed without moving the cursor (a child ui, not `put`, which would
+    // pull the layout up).
     let mut corner_ui = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));

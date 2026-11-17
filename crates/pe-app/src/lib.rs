@@ -23,5 +23,6 @@ pub mod shortcuts;
 pub mod strip;
 #[doc(hidden)]
 pub mod test_support;
+pub mod tools;
 pub mod view;
 pub mod worker;

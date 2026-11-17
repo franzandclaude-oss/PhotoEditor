@@ -224,6 +224,7 @@ impl Viewing<'_> {
                     version: 0,
                     display: self.display.hash(),
                     linear: fit.t.zoom < 1.0,
+                    clipping: false,
                 },
                 doc,
                 renderer: Arc::downgrade(renderer),

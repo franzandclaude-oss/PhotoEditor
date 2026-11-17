@@ -5,6 +5,7 @@
 
 use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
+use crate::tools::ImageTool;
 use crate::view::gpu_tiles::TextureAlloc;
 use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
@@ -112,6 +113,39 @@ pub fn visible_tiles(
     let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
     nearest_centre_first(&mut ids, t, viewport);
     ids
+}
+
+// ------------------------------------------------------ pressing the photo
+
+/// A press on the photo made while an image tool is in use: where to
+/// sample, in the pixels of the level on screen (Task 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageClick {
+    pub level: u8,
+    pub at: [u32; 2],
+}
+
+/// The pixel of `level` under `screen` (physical pixels of the viewport),
+/// for an image of `image` pixels at level 0 in output orientation; none
+/// when the press is not on the image.
+pub fn click_on_image(
+    t: &ViewTransform,
+    screen: [f32; 2],
+    image: [u32; 2],
+    level: u8,
+) -> Option<ImageClick> {
+    let [x, y] = t.image_at(screen);
+    // Pixel edges are whole numbers: the pixel under a point is the whole
+    // number at or below it, and a point at or past the far edge is off the
+    // photo. (NaN is off it too.)
+    let inside = |v: f32, size: u32| v >= 0.0 && v < size as f32;
+    if !inside(x, image[0]) || !inside(y, image[1]) {
+        return None;
+    }
+    Some(ImageClick {
+        level,
+        at: [(x as u32) >> level, (y as u32) >> level],
+    })
 }
 
 // --------------------------------------------------------- the histogram
@@ -326,23 +360,32 @@ impl Viewer {
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
-    /// mouse. Returns the histogram wanted, when the visible tiles of the
-    /// photo's document have all just arrived: for the session to ask for
-    /// (Task 10).
+    /// mouse. `tool` is what a press on the photo is for now, and
+    /// `clipping` whether the clipping overlay is drawn over the tiles
+    /// (Task 12; the overlay is part of the tile request, so a change of
+    /// it draws the tiles again).
+    ///
+    /// Returns the histogram wanted, when the visible tiles of the photo's
+    /// document have all just arrived (for the session to ask for, Task
+    /// 10), and the place pressed when an eyedropper is in use (Task 12):
+    /// at the press, not the release, and never while Space is held (that
+    /// pans).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         photo: &PhotoView<'_>,
         worker: &Worker,
         commands: &[Command],
-    ) -> Option<HistogramFor> {
+        tool: ImageTool,
+        clipping: bool,
+    ) -> ViewerOutput {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, BACKGROUND);
         let ppp = ui.ctx().pixels_per_point();
         let viewport = [rect.width() * ppp, rect.height() * ppp];
         if viewport[0] < 1.0 || viewport[1] < 1.0 {
-            return None;
+            return ViewerOutput::default();
         }
         let doc = photo.state.doc();
         let renderer = photo.renderer;
@@ -443,6 +486,7 @@ impl Viewer {
                     version: photo.state.current_version(),
                     display: self.display.hash(),
                     linear,
+                    clipping,
                 },
                 doc,
                 renderer: Arc::downgrade(renderer),
@@ -508,8 +552,31 @@ impl Viewer {
             }
         }
         self.placement.transform = Some(t);
-        wanted
+
+        // An eyedropper in use: the cursor says so, and a press on the
+        // photo asks for a sample there.
+        let mut click = None;
+        if matches!(tool, ImageTool::Eyedropper { .. })
+            && !space
+            && let Some(at) = response.hover_pos()
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+                let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
+                click = click_on_image(&t, screen, image, level_for(t.zoom, levels));
+            }
+        }
+        ViewerOutput { wanted, click }
     }
+}
+
+/// What a frame of the viewer asks of the window.
+#[derive(Debug, Default)]
+pub struct ViewerOutput {
+    /// The histogram wanted: see [`Viewer::show`].
+    pub wanted: Option<HistogramFor>,
+    /// Where the photo was pressed for an image tool.
+    pub click: Option<ImageClick>,
 }
 
 #[cfg(test)]
@@ -687,6 +754,51 @@ mod tests {
         assert!(wished(&mut ask, frame(&[(6, &d)], Some((5, false))), &d).is_none());
         let doc = wished(&mut ask, frame(&[], Some((6, false))), &d).unwrap();
         assert!(Arc::ptr_eq(&doc, &d));
+    }
+
+    #[test]
+    fn a_press_gives_the_pixel_of_the_level_on_screen() {
+        let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
+        let click = |screen, level| click_on_image(&t, screen, [4500, 3000], level);
+        // The middle of the viewport is the middle of the image.
+        assert_eq!(
+            click([600.0, 450.0], 0),
+            Some(ImageClick {
+                level: 0,
+                at: [2250, 1500]
+            })
+        );
+        // At level 2 the same place is a quarter as far in.
+        assert_eq!(
+            click([600.7, 450.9], 2),
+            Some(ImageClick {
+                level: 2,
+                at: [562, 375]
+            })
+        );
+        // The first and the last pixel of the image.
+        let corner = t.offset;
+        assert_eq!(
+            click([corner[0] + 0.2, corner[1] + 0.2], 0).map(|c| c.at),
+            Some([0, 0])
+        );
+        let end = [corner[0] + 4499.9, corner[1] + 2999.9];
+        assert_eq!(click(end, 0).map(|c| c.at), Some([4499, 2999]));
+    }
+
+    #[test]
+    fn a_press_off_the_image_samples_nothing() {
+        let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
+        let off = |screen| click_on_image(&t, screen, [4500, 3000], 0);
+        let corner = t.offset;
+        assert_eq!(off([corner[0] - 0.5, corner[1] + 10.0]), None);
+        assert_eq!(off([corner[0] + 10.0, corner[1] - 0.5]), None);
+        assert_eq!(off([corner[0] + 4500.0, corner[1] + 10.0]), None);
+        assert_eq!(off([corner[0] + 10.0, corner[1] + 3000.0]), None);
+        // A fitted photo has a margin round it.
+        let fit = ViewTransform::fit([4500, 3000], [1200.0, 900.0]);
+        assert_eq!(click_on_image(&fit, [3.0, 3.0], [4500, 3000], 2), None);
+        assert!(click_on_image(&fit, [600.0, 450.0], [4500, 3000], 2).is_some());
     }
 
     #[test]

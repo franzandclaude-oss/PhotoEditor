@@ -33,12 +33,13 @@ use crate::photo_state::{
     Unsaved, may_leave,
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
+use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, Histogram,
-    InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, check_export,
-    resolve_effective_input_profile, resolve_input_profile,
+    InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, ToneTrace,
+    check_export, resolve_effective_input_profile, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -66,6 +67,23 @@ pub enum Action {
         edit: Box<dyn FnOnce(&mut EditDoc)>,
     },
     EndDrag(DragToken),
+    /// An image tool is chosen: an eyedropper, the curve marker or a curve
+    /// point (Task 12). A use of the same purpose that was live ends.
+    BeginToolUse(SamplePurpose),
+    /// One use of a tool ends: a curve point's release, a channel change,
+    /// the pointer leaving the image.
+    EndToolUse(ToolUse),
+    /// Esc, or any other tool: every use of an image tool ends.
+    EndImageTools,
+    /// A press on the photo for a live use of a tool: sample there. The
+    /// reply is an [`Effect::Sampled`], if it is still wanted when it
+    /// comes.
+    Sample {
+        tool_use: ToolUse,
+        purpose: SamplePurpose,
+        level: u8,
+        at: [u32; 2],
+    },
     Undo,
     Redo,
     AddVersion(String),
@@ -189,6 +207,10 @@ impl fmt::Debug for Action {
             Action::StartDrag(_) => "StartDrag",
             Action::EditDrag { .. } => "EditDrag",
             Action::EndDrag(_) => "EndDrag",
+            Action::BeginToolUse(_) => "BeginToolUse",
+            Action::EndToolUse(_) => "EndToolUse",
+            Action::EndImageTools => "EndImageTools",
+            Action::Sample { .. } => "Sample",
             Action::Undo => "Undo",
             Action::Redo => "Redo",
             Action::AddVersion(_) => "AddVersion",
@@ -233,6 +255,12 @@ pub enum Effect {
         dest: PathBuf,
         result: Result<DestinationNow, String>,
         room_to_keep: bool,
+    },
+    /// A sample from the picture that is still wanted (Task 12): for the
+    /// window to turn into an edit, against the document as it is then.
+    Sampled {
+        purpose: SamplePurpose,
+        trace: ToneTrace,
     },
 }
 
@@ -396,6 +424,8 @@ pub struct PhotoView<'a> {
     pub histogram: Option<&'a ShownHistogram>,
     /// The drag in progress, if any (Task 11).
     pub drag: Option<DragToken>,
+    /// The uses of image tools that are live (Task 12).
+    pub tool_uses: Vec<LiveToolUse>,
 }
 
 /// The histogram to draw, and whether it is of the document on screen.
@@ -609,6 +639,18 @@ struct OpenPhoto {
     /// The drag in progress, if any (Task 11, B4): the one `EditDrag` and
     /// `EndDrag` are taken from. It goes with the photo.
     drag: Option<DragToken>,
+    /// The uses of image tools that are live (Task 12): they go with the
+    /// photo, and each ends as its purpose says.
+    tool_uses: Vec<LiveUse>,
+}
+
+/// A live use of an image tool, and the order of its samples (S2-M3).
+struct LiveUse {
+    live: LiveToolUse,
+    /// The number the next sample asked for gets.
+    next_seq: u64,
+    /// The newest reply taken: an older one is dropped.
+    taken: Option<u64>,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -669,6 +711,11 @@ fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
 }
 
 impl OpenPhoto {
+    /// Ends every use of an image tool: its replies are no longer wanted.
+    fn end_tool_uses(&mut self) {
+        self.tool_uses.clear();
+    }
+
     /// Ends the open drag, if there is one: what it did stays as one undo
     /// step, and its token is no longer taken.
     fn end_drag(&mut self) {
@@ -744,6 +791,12 @@ pub struct Session {
     profile_results: u64,
     /// How many histograms have come back, used or not.
     histogram_results: u64,
+    /// How many samples have come back, used or not.
+    sample_results: u64,
+    /// The numbers tool uses are given.
+    next_tool_use: u64,
+    /// Samples that are still wanted, for the window at the next pump.
+    sampled: Vec<Effect>,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
     exports: Exports,
@@ -792,6 +845,9 @@ impl Session {
             next_profile_request: 1,
             profile_results: 0,
             histogram_results: 0,
+            sample_results: 0,
+            next_tool_use: 1,
+            sampled: Vec::new(),
             next_folder_write: 0,
             exports: Exports::default(),
             display_reads: Vec::new(),
@@ -848,6 +904,13 @@ impl Session {
     #[doc(hidden)]
     pub fn histogram_results(&self) -> u64 {
         self.histogram_results
+    }
+
+    /// Tests: how many samples have come back, whether or not they were
+    /// used. A checkpoint for showing that a late one was ignored.
+    #[doc(hidden)]
+    pub fn sample_results(&self) -> u64 {
+        self.sample_results
     }
 
     /// A token for a new drag of the open photo and version, or none when
@@ -934,6 +997,28 @@ impl Session {
         {
             photo.end_drag();
         }
+        // Anything that changes the photo, the version or the history, or
+        // closes, ends every use of an image tool (S2-M3): a late sample
+        // is never turned into an edit of something else. A plain edit
+        // doesn't: an eyedropper's own click is one, and the next click is
+        // still wanted.
+        if matches!(
+            action,
+            Action::Open(_)
+                | Action::Undo
+                | Action::Redo
+                | Action::AddVersion(_)
+                | Action::DeleteVersion(_)
+                | Action::SwitchVersion(_)
+                | Action::Resolve(_)
+                | Action::DiscardUnsaved
+                | Action::Reload
+                | Action::RequestClose
+                | Action::CloseAnyway
+        ) && let Some(photo) = &mut self.open
+        {
+            photo.end_tool_uses();
+        }
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
@@ -977,6 +1062,62 @@ impl Session {
                     && token.is_for(photo.state.photo, photo.state.current_version())
                 {
                     photo.end_drag();
+                }
+            }
+            Action::BeginToolUse(purpose) => {
+                // Not while another photo is being opened: it is view-only.
+                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen) {
+                    let id = ToolUse(self.next_tool_use);
+                    self.next_tool_use += 1;
+                    // At most one live use of each purpose.
+                    photo
+                        .tool_uses
+                        .retain(|used| used.live.purpose.kind() != purpose.kind());
+                    photo.tool_uses.push(LiveUse {
+                        live: LiveToolUse { id, purpose },
+                        next_seq: 1,
+                        taken: None,
+                    });
+                }
+            }
+            Action::EndToolUse(id) => {
+                if let Some(photo) = &mut self.open {
+                    photo.tool_uses.retain(|used| used.live.id != id);
+                }
+            }
+            Action::EndImageTools => {
+                if let Some(photo) = &mut self.open {
+                    photo.end_tool_uses();
+                }
+            }
+            Action::Sample {
+                tool_use,
+                purpose,
+                level,
+                at,
+            } => {
+                // Only for a use that is live and was begun for this
+                // purpose, on a photo that can still be edited.
+                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen)
+                    && let Some(used) = photo
+                        .tool_uses
+                        .iter_mut()
+                        .find(|used| used.live.id == tool_use && used.live.purpose == purpose)
+                {
+                    let seq = used.next_seq;
+                    used.next_seq += 1;
+                    self.worker.submit(Job::Sample {
+                        photo: photo.state.photo,
+                        opening: photo.generation,
+                        version: photo.state.current_version(),
+                        doc: Arc::clone(photo.state.doc()),
+                        tool_use,
+                        seq,
+                        renderer: Arc::downgrade(&photo.renderer),
+                        level,
+                        at,
+                        purpose,
+                    });
                 }
             }
             Action::Undo | Action::Redo => {
@@ -1141,6 +1282,7 @@ impl Session {
             .collect();
         self.drop_questions_for_closed_photos();
         effects.append(&mut self.exports.checked);
+        effects.append(&mut self.sampled);
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
         }
@@ -1213,6 +1355,7 @@ impl Session {
                 remembered: &photo.remembered,
                 histogram: photo.histogram.as_ref(),
                 drag: photo.drag,
+                tool_uses: photo.tool_uses.iter().map(|used| used.live).collect(),
             }),
             loading: self
                 .loading
@@ -1672,6 +1815,7 @@ impl Session {
         self.next_token += 1;
         if let Some(photo) = &mut self.open {
             photo.end_drag();
+            photo.end_tool_uses();
             photo.frozen = true;
             photo.debounce.clear();
         }
@@ -1837,6 +1981,46 @@ impl Session {
             } => self.destination_checked(photo, token, result, room_to_keep),
             Done::DisplayProfile { monitor, read } => {
                 self.display_reads.push((monitor, read));
+            }
+            Done::Sampled {
+                photo,
+                opening,
+                version,
+                doc,
+                tool_use,
+                seq,
+                purpose,
+                trace,
+            } => {
+                self.sample_results += 1;
+                // Wanted only if everything it was asked for is still so
+                // (B5, S2-M3): the photo, its opening, the version and the
+                // document as they are now; its tool use still live, by its
+                // purpose's lifetime; no newer reply for the same use taken
+                // already; and, for a curve point, its drag still open. A
+                // reply never opens a drag.
+                let Some(open) = self.open.as_mut().filter(|open| !open.frozen) else {
+                    return;
+                };
+                let current = open.state.photo == photo
+                    && open.generation == opening
+                    && open.state.current_version() == version
+                    && Arc::ptr_eq(open.state.doc(), &doc);
+                let drag_open = match purpose {
+                    SamplePurpose::CurvePoint { drag, .. } => open.drag == Some(drag),
+                    _ => true,
+                };
+                let used = open.tool_uses.iter_mut().find(|used| {
+                    used.live.id == tool_use && used.live.purpose.kind() == purpose.kind()
+                });
+                if let Some(used) = used
+                    && current
+                    && drag_open
+                    && used.taken.is_none_or(|newest| seq > newest)
+                {
+                    used.taken = Some(seq);
+                    self.sampled.push(Effect::Sampled { purpose, trace });
+                }
             }
             Done::Histogram {
                 photo,
@@ -2066,6 +2250,7 @@ impl Session {
             generation,
             histogram: None,
             histogram_asked: None,
+            tool_uses: Vec::new(),
             drag: None,
             scan,
             renderer,
