@@ -4,18 +4,16 @@ The plain-English companion to `2026-11-14-stage-2-handover.md`. Started 15 Nove
 
 ## PC test watcher
 
-The latest automatic check on the Windows PC: the version called `bc60ac3`, checked at 12:19 on 17 November 2026.
+The latest automatic check on the Windows PC: the version called `5171392`, checked at 15:19 on 17 November 2026.
 
 - Code layout check: passed.
 - Code quality check: passed.
-- Tests: passed. 701 passed, none failed, 4 skipped on purpose.
+- Tests: passed. 716 passed, none failed, 4 skipped on purpose.
 - Licence check: passed.
 
-Billy's notes predicted 701 passing, none failing and 4 skipped on this PC. The result **matches**.
+Billy's notes predicted 716 passing, none failing and 4 skipped on this PC. The result **matches**.
 
-This version includes your choice of 17 November (the picture goes softer only when it needs to). Its seven new automatic tests all pass on this PC. The speed measurements for it still need a quiet machine and are not part of this automatic check.
-
-With the histogram as well (fifteen more automatic tests, step 12 below), Billy expects 716 to pass, none to fail and 4 to be skipped.
+This version includes the histogram (the little graph of the photo's brightness). Its fifteen new automatic tests all pass on this PC. Looking at it by hand, and the speed measurements, still need a person and a quiet machine and are not part of this automatic check.
 
 ## What has been done: the first job of stage 2
 
