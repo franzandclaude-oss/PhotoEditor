@@ -4,17 +4,16 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `bc60ac3`, 17 November 2026, 12:19 (+0000).
+Latest unattended run on the Windows PC: commit `5171392`, 17 November 2026, 15:19 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace` (run with `--no-fail-fast`): passed, **701 passed, 0 failed, 4 ignored** (705 tests).
+- `cargo test --workspace` (run with `--no-fail-fast`): passed, **716 passed, 0 failed, 4 ignored** (720 tests).
 - `cargo deny check licenses`: passed (`licenses ok`).
 
-Expected at this head (On the PC, steps 10 and 11.1, pulled at `bde6d11` or later): 701 passed, 0 failed, 4 ignored (705 tests). **Matches.**
+Expected at this head (On the PC, step 12.1: Task 10 and its review, from `1098c41` on): 716 passed, 0 failed, 4 ignored (720 tests). **Matches.**
 
-- Step 11's seven new pacing tests are in the count and pass in dev (all of `pe-app`'s lib passes, 200; `pe-app --test pacing`: 3 passed in 3.5 s). The release checks, the bench and the rest of step 11 were not run by the watcher.
-- Expected from `1098c41` on (On the PC, step 12: Task 10 and its review, fifteen new tests): **716 passed, 0 failed, 4 ignored** (720 tests). (At `f73e26d`, before the review's fixes: 714 passed, 0 failed, 4 ignored.)
+- Task 10's fifteen new tests are in the count and pass in dev (`pe-app`'s lib: 203 passed). Task 11's hand check, the bench and the rest of step 12 were not run by the watcher.
 
 ## On the PC, in this order
 
