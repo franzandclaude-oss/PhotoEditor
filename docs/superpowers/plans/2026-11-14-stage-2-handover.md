@@ -4,17 +4,16 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `20ced8b`, 17 November 2026, 10:16 (+0000).
+Latest unattended run on the Windows PC: commit `bc60ac3`, 17 November 2026, 12:19 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace` (run with `--no-fail-fast`): passed, **694 passed, 0 failed, 4 ignored** (698 tests).
+- `cargo test --workspace` (run with `--no-fail-fast`): passed, **701 passed, 0 failed, 4 ignored** (705 tests).
 - `cargo deny check licenses`: passed (`licenses ok`).
 
-Expected at this head (On the PC, step 10): 694 passed, 0 failed, 4 ignored (698 tests). **Matches.**
+Expected at this head (On the PC, steps 10 and 11.1, pulled at `bde6d11` or later): 701 passed, 0 failed, 4 ignored (705 tests). **Matches.**
 
-- `fast_display_gives_the_same_bits_on_every_system` now passes on Windows in dev (`fast_display`: 8 passed), with `FAST_DISPLAY_BITS` unchanged; the fix of `bb167a3` (decision 63) holds here. The release run of `fast_display` in step 10 was not run by the watcher.
-- Expected at the next head, from `cd753f2` on (On the PC, step 11: seven new pacing tests): **701 passed, 0 failed, 4 ignored** (705 tests).
+- Step 11's seven new pacing tests are in the count and pass in dev (all of `pe-app`'s lib passes, 200; `pe-app --test pacing`: 3 passed in 3.5 s). The release checks, the bench and the rest of step 11 were not run by the watcher.
 
 ## On the PC, in this order
 
