@@ -113,6 +113,7 @@ impl Histogram {
 /// The bin of a linear working value, the plain way: the perceptual
 /// encoding, kept to 0..=1, times 255, rounded. A value that isn't a
 /// number goes in bin 0.
+#[doc(hidden)]
 pub fn plain_bin(linear: f32) -> usize {
     (encode(linear).clamp(0.0, 1.0) * 255.0).round() as usize
 }
@@ -120,6 +121,7 @@ pub fn plain_bin(linear: f32) -> usize {
 /// The bin of a linear working value: exactly [`plain_bin`]'s, for every
 /// f32, found among 255 edges in linear terms instead of by an f64 power
 /// per value.
+#[doc(hidden)]
 pub fn bin_of(linear: f32) -> usize {
     bin_in(bin_edges(), linear)
 }

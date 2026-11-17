@@ -382,12 +382,36 @@ pub struct PhotoView<'a> {
     pub histogram: Option<&'a ShownHistogram>,
 }
 
-/// The newest histogram of the open photo (Task 10), kept for the Levels
-/// panel (Task 11).
-#[derive(Debug)]
-pub struct ShownHistogram {
+/// What a histogram is of (Task 10): the photo, its opening (the photo's
+/// own generation, which a rebuild of the reduced levels moves on), the
+/// version, the document and the level counted (the fit view's, B7).
+#[derive(Clone, Debug)]
+pub struct HistogramFor {
+    pub photo: PhotoId,
+    pub opening: u64,
     pub version: usize,
     pub doc: Arc<EditDoc>,
+    pub level: u8,
+}
+
+impl HistogramFor {
+    /// The same histogram: the same photo, opening, version and level,
+    /// and the very same document.
+    pub fn same(&self, other: &HistogramFor) -> bool {
+        self.photo == other.photo
+            && self.opening == other.opening
+            && self.version == other.version
+            && Arc::ptr_eq(&self.doc, &other.doc)
+            && self.level == other.level
+    }
+}
+
+/// The newest histogram of the open photo (Task 10), kept for the Levels
+/// panel (Task 11), with what it is of, so the panel can tell whether it is
+/// the current one.
+#[derive(Debug)]
+pub struct ShownHistogram {
+    pub of: HistogramFor,
     pub histogram: Box<Histogram>,
 }
 
@@ -530,6 +554,10 @@ struct OpenPhoto {
     /// stays until a newer current one replaces it: one that can't be
     /// made leaves it as it is.
     histogram: Option<ShownHistogram>,
+    /// The histogram asked for last, until its reply comes (used or
+    /// dropped). One that can't be made sends none, so it stays asked: it
+    /// isn't asked for again until another has been.
+    histogram_asked: Option<HistogramFor>,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -716,6 +744,43 @@ impl Session {
     #[doc(hidden)]
     pub fn profile_results(&self) -> u64 {
         self.profile_results
+    }
+
+    /// The window would like the histogram `of` (Task 10): the visible
+    /// tiles of its document have just arrived. It is asked of the worker
+    /// unless it is not the open photo's now, is the one kept, or is the
+    /// one already asked for and not yet answered: so zooming and panning,
+    /// which draw the same document again, don't ask again (B7), while a
+    /// document come back to (an undo) does if its histogram was never
+    /// kept.
+    pub fn want_histogram(&mut self, of: HistogramFor) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let current = open.state.photo == of.photo
+            && open.generation == of.opening
+            && open.state.current_version() == of.version
+            && Arc::ptr_eq(open.state.doc(), &of.doc);
+        let kept = open
+            .histogram
+            .as_ref()
+            .is_some_and(|shown| shown.of.same(&of));
+        let asked = open
+            .histogram_asked
+            .as_ref()
+            .is_some_and(|asked| asked.same(&of));
+        if !current || kept || asked {
+            return;
+        }
+        self.worker.submit(Job::Histogram {
+            photo: of.photo,
+            opening: of.opening,
+            version: of.version,
+            doc: Arc::clone(&of.doc),
+            renderer: Arc::downgrade(&open.renderer),
+            level: of.level,
+        });
+        open.histogram_asked = Some(of);
     }
 
     /// Tests: how many histograms have come back.
@@ -1639,26 +1704,38 @@ impl Session {
             }
             Done::Histogram {
                 photo,
+                opening,
                 version,
                 doc,
+                level,
                 histogram,
             } => {
                 self.histogram_results += 1;
-                // A late reply never lands on the wrong photo, version or
-                // document: the photo is the same opening, the version is
-                // current, and the document is the very one on screen.
-                let Some(open) = self.open.as_mut().filter(|open| {
-                    open.state.photo == photo
-                        && open.state.current_version() == version
-                        && Arc::ptr_eq(open.state.doc(), &doc)
-                }) else {
-                    return;
-                };
-                open.histogram = Some(ShownHistogram {
+                let of = HistogramFor {
+                    photo,
+                    opening,
                     version,
                     doc,
-                    histogram,
-                });
+                    level,
+                };
+                let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+                    return;
+                };
+                if open
+                    .histogram_asked
+                    .as_ref()
+                    .is_some_and(|asked| asked.same(&of))
+                {
+                    open.histogram_asked = None;
+                }
+                // A late reply never lands on the wrong photo, opening,
+                // version or document: it must be the very one on screen.
+                let current = open.generation == opening
+                    && open.state.current_version() == version
+                    && Arc::ptr_eq(open.state.doc(), &of.doc);
+                if current {
+                    open.histogram = Some(ShownHistogram { of, histogram });
+                }
             }
             Done::LoadProgress { token, fraction } => {
                 if let Some(loading) = &mut self.loading
@@ -1851,6 +1928,7 @@ impl Session {
             abandoned: false,
             generation,
             histogram: None,
+            histogram_asked: None,
             scan,
             renderer,
             state,

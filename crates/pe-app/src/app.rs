@@ -969,14 +969,17 @@ impl eframe::App for PhotoEditorApp {
         self.film_setup(ui, &mut effects);
         self.thumbnail_strip(ui, &ctx, &mut effects);
 
+        let mut histogram_wanted = None;
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
             .show(ui, |ui| {
                 let view = self.session.view();
                 match &view.photo {
-                    Some(photo) => self
-                        .viewer
-                        .show(ui, photo, self.session.worker(), &commands),
+                    Some(photo) => {
+                        histogram_wanted =
+                            self.viewer
+                                .show(ui, photo, self.session.worker(), &commands);
+                    }
                     None => {
                         self.viewer.clear();
                         ui.centered_and_justified(|ui| {
@@ -989,6 +992,11 @@ impl eframe::App for PhotoEditorApp {
                 }
             });
 
+        // The visible tiles of a document have all arrived: its histogram,
+        // if the session hasn't it already (Task 10).
+        if let Some(of) = histogram_wanted {
+            self.session.want_histogram(of);
+        }
         self.debug_readout(&ctx, frame);
 
         // Something under way is looked at again soon.

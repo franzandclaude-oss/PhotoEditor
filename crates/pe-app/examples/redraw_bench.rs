@@ -18,9 +18,10 @@
 //!    (A11), and each edit drawn is followed by the histogram (Task 10,
 //!    `Renderer::histogram` at the fit level): one pass over that level's
 //!    working tiles through the stage, on a thread of its own, the latest
-//!    waiting one replacing an older, as the worker schedules it. Prints the edits drawn a second (every visible
-//!    tile drawn), how many were drawn at the coarser level, and the
-//!    median time from an edit's start to its being drawn.
+//!    waiting one replacing an older, as the worker schedules it. Prints
+//!    the edits drawn a second (every visible tile drawn), how many were
+//!    drawn at the coarser level, and the median time from an edit's start
+//!    to its being drawn.
 //! 2. **Single redraws.** Fifteen tone changes, each drawn whole before
 //!    the next, with frames as fast as they come (so the time is the
 //!    worker's): the median full redraw, toned and with no tone. The
