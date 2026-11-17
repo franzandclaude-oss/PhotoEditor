@@ -125,9 +125,18 @@ pub struct EditsDrawn {
     pub failed: usize,
 }
 
-/// How long a redraw may take during a drag before the next edits are
-/// asked for at the next coarser level (S2-M2).
-pub const SLOW_REDRAW: Duration = Duration::from_millis(150);
+/// How long a sharp redraw may take during a drag before it counts as slow
+/// (S2-M2, decision 65): between two and three frames of a 60 Hz screen.
+/// A drag whose sharp redraws land every two frames (30 a second) stays
+/// sharp; one that needs three frames or more is slow. Measured, it is
+/// clear of both the strip (about 33 ms) and `BAD.tif` with Levels alone
+/// on the Mac (52 to 56 ms).
+pub const SLOW_REDRAW: Duration = Duration::from_millis(42);
+
+/// How many sharp redraws in a row must be slow, during a drag, before the
+/// next edits are asked for at the next coarser level (decision 65). A
+/// lone slow one (a hiccup, such as a background job) is not enough.
+pub const SLOW_IN_A_ROW: u32 = 2;
 
 /// How long the document must stay the same for a drag to count as paused
 /// or ended, when full sharpness comes back (S2-M2). There is no drag
@@ -135,8 +144,9 @@ pub const SLOW_REDRAW: Duration = Duration::from_millis(150);
 pub const DRAG_PAUSE: Duration = Duration::from_millis(150);
 
 /// The two pacing times: [`SLOW_REDRAW`] and [`DRAG_PAUSE`] in the app.
-/// Tests on the real worker set them so that a loaded machine can't change
-/// what they test. Not for use by the app.
+/// Tests whose subject is not the app's own times set them: on the real
+/// worker, so that a loaded machine can't change what they test.
+/// [`SLOW_IN_A_ROW`] is not among them. Not for use by the app.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacingTimes {
@@ -184,12 +194,17 @@ struct Current {
 /// (S2-M2-R1). Another photo, version, screen profile or filtering, or a
 /// new layout, starts a new generation at once, as in stage 1; so does a
 /// change of zoom level or of the visible tiles while a document waits
-/// (not a pixel's change in the window's own layout). If a generation
-/// takes more than [`SLOW_REDRAW`] to resolve during a drag, the edits
-/// after it are asked for one level coarser, never more, until the
-/// document has stayed the same for [`DRAG_PAUSE`]; then the latest
-/// document is drawn at full sharpness. When more tiles have finished than
-/// a frame uploads, the view asks for another frame.
+/// (not a pixel's change in the window's own layout). When more tiles have
+/// finished than a frame uploads, the view asks for another frame.
+///
+/// **Softer only when needed** (decision 65). If [`SLOW_IN_A_ROW`] sharp
+/// generations (drawn at the zoom's level) in a row each take more than
+/// [`SLOW_REDRAW`] to resolve during a drag, the edits after them are
+/// asked for one level coarser, never more, until the document has stayed
+/// the same for [`DRAG_PAUSE`]; then the latest document is drawn at full
+/// sharpness. A sharp generation that is quicker starts the count again;
+/// coarser ones don't count, so a drag that has gone coarser stays so
+/// until it pauses. A new drag starts sharp and counts from nothing.
 pub struct TileView<A: TextureAlloc> {
     gpu: GpuTiles<A>,
     times: PacingTimes,
@@ -199,9 +214,12 @@ pub struct TileView<A: TextureAlloc> {
     waiting: Option<Arc<EditDoc>>,
     /// The latest document seen, and when it came.
     latest: Option<(Arc<EditDoc>, Instant)>,
-    /// A redraw in this drag was slow: edits are drawn coarser until it
-    /// pauses.
+    /// Sharp redraws in this drag were slow, [`SLOW_IN_A_ROW`] in a row:
+    /// edits are drawn coarser until it pauses.
     slow: bool,
+    /// How many sharp redraws in a row, up to the latest, took longer than
+    /// the slow-redraw time in this drag.
+    slow_in_a_row: u32,
     /// On the last frame, every visible tile was there at the level the
     /// zoom asks for (those that failed aside).
     sharp: bool,
@@ -233,6 +251,7 @@ impl<A: TextureAlloc> TileView<A> {
             waiting: None,
             latest: None,
             slow: false,
+            slow_in_a_row: 0,
             sharp: false,
             drawn: FrameRate::default(),
             coarse_drawn: FrameRate::default(),
@@ -291,6 +310,7 @@ impl<A: TextureAlloc> TileView<A> {
         self.waiting = None;
         self.latest = None;
         self.slow = false;
+        self.slow_in_a_row = 0;
         self.sharp = false;
         self.failures.clear();
         self.carried.clear();
@@ -353,10 +373,11 @@ impl<A: TextureAlloc> TileView<A> {
             .latest
             .as_ref()
             .is_some_and(|(doc, _)| Arc::ptr_eq(doc, input.doc));
-        // A slow redraw belongs to its drag: a drag that has paused, or a
-        // new one, starts at full sharpness.
+        // Slow redraws belong to their drag: a drag that has paused, or a
+        // new one, starts at full sharpness and counts them from nothing.
         if !self.dragging(now) {
             self.slow = false;
+            self.slow_in_a_row = 0;
         }
         if changed {
             self.latest = Some((Arc::clone(input.doc), now));
@@ -472,8 +493,16 @@ impl<A: TextureAlloc> TileView<A> {
                 }
                 outcome.resolved = Some(resolved);
                 self.carried.clone_from(&failures);
-                if resolved.took > self.times.slow_redraw && dragging {
-                    self.slow = true;
+                // Only a sharp redraw counts; a coarser one, fast or slow,
+                // changes nothing.
+                if dragging && !coarse {
+                    match resolved.took > self.times.slow_redraw {
+                        true => self.slow_in_a_row = self.slow_in_a_row.saturating_add(1),
+                        false => self.slow_in_a_row = 0,
+                    }
+                    if self.slow_in_a_row >= SLOW_IN_A_ROW {
+                        self.slow = true;
+                    }
                 }
             }
             self.failures = failures;
@@ -567,13 +596,15 @@ mod tests {
     //! is stood in for by `FakeWorker`, which keeps the worker's rules (a
     //! new generation drops the finished and failed tiles of the old one; a
     //! tile drawn for an older generation is thrown away; a failed tile is
-    //! not tried again in its generation) and takes a set time per tile.
-    //! The tests that need the worker itself are in `worker.rs`.
+    //! not tried again in its generation) and takes a set time per tile
+    //! (which may hang on the generation too). The tests that need the
+    //! worker itself are in `worker.rs`.
 
     use super::*;
     use crate::worker::TileFailureKind;
     use std::cell::{Cell, RefCell};
     use std::collections::{HashMap, VecDeque};
+    use std::ops::Range;
 
     const MS: Duration = Duration::from_millis(1);
     const FRAME: Duration = Duration::from_millis(16);
@@ -606,7 +637,8 @@ mod tests {
             .collect()
     }
 
-    type Cost = Box<dyn Fn(TileId) -> Duration>;
+    /// A tile's time, by the generation it is drawn for and the tile.
+    type Cost = Box<dyn Fn(u64, TileId) -> Duration>;
     type Fails = Box<dyn Fn(TileId) -> bool>;
 
     #[derive(Default)]
@@ -645,7 +677,8 @@ mod tests {
                     break;
                 };
                 *st.attempts.entry((st.generation, id)).or_default() += 1;
-                st.running.push((now + (self.cost)(id), st.generation, id));
+                let cost = (self.cost)(st.generation, id);
+                st.running.push((now + cost, st.generation, id));
             }
         }
 
@@ -790,8 +823,16 @@ mod tests {
         frames: Vec<Seen>,
     }
 
+    /// When a drag may start after [`Run::settle`].
+    const SETTLED: Duration = Duration::from_millis(500);
+
     impl Run {
         fn new(threads: usize, cost: impl Fn(TileId) -> Duration + 'static) -> Self {
+            Self::by_generation(threads, move |_, id| cost(id))
+        }
+
+        /// `new`, each tile's time hanging on its generation too.
+        fn by_generation(threads: usize, cost: impl Fn(u64, TileId) -> Duration + 'static) -> Self {
             Run {
                 view: TileView::new(1 << 30),
                 worker: FakeWorker {
@@ -824,6 +865,22 @@ mod tests {
         fn failing(self, fails: impl Fn(TileId) -> bool + 'static) -> Self {
             *self.worker.fails.borrow_mut() = Box::new(fails);
             self
+        }
+
+        /// Other pacing times than the app's. Before the first frame.
+        fn timed(mut self, times: PacingTimes) -> Self {
+            self.view = TileView::with_times(1 << 30, times);
+            self
+        }
+
+        /// The photo on screen before a slider is touched: drawn sharp,
+        /// then left alone for longer than [`DRAG_PAUSE`]. Returns when
+        /// the drag may start.
+        fn settle(&mut self) -> Duration {
+            self.frame(Duration::ZERO, false);
+            self.idle(FRAME, SETTLED);
+            assert!(self.view.sharp(), "the photo was never drawn sharp");
+            SETTLED
         }
 
         fn frame(&mut self, at: Duration, new_layout: bool) {
@@ -931,6 +988,24 @@ mod tests {
                 .collect()
         }
 
+        /// The edit generations started in `frames` (indices into
+        /// `self.frames`), oldest first.
+        fn edits(&self, frames: Range<usize>) -> Vec<&Started> {
+            self.frames[frames]
+                .iter()
+                .flat_map(|f| f.outcome.started.iter())
+                .filter(|s| s.edit)
+                .collect()
+        }
+
+        /// How long `generation` took to be resolved, if it was.
+        fn took(&self, generation: u64) -> Option<Duration> {
+            self.resolved()
+                .into_iter()
+                .find(|(_, r)| r.generation == generation)
+                .map(|(_, r)| r.took)
+        }
+
         /// Edit generations presented (every visible tile drawn) by `to`.
         fn presented_by(&self, to: Duration) -> usize {
             let edits: HashSet<u64> = self
@@ -962,7 +1037,8 @@ mod tests {
 
     #[test]
     fn a_tile_slower_than_the_timeout_still_reaches_the_screen() {
-        // Each tile takes 200 ms, longer than the 150 ms pacing timeout.
+        // Each tile takes 200 ms, far longer than a redraw may take before
+        // it counts as slow (`SLOW_REDRAW`).
         let mut run = Run::new(4, |_| 200 * MS);
         run.drag(Duration::ZERO, 1500 * MS);
         let presented = run.presented_by(1500 * MS);
@@ -1015,17 +1091,27 @@ mod tests {
 
     #[test]
     fn release_during_rendering_draws_the_latest_document() {
+        // Long enough for two slow sharp redraws (400 ms each), so the
+        // drag has gone coarser by the release.
         let mut run = Run::new(4, |_| 200 * MS);
-        run.drag(Duration::ZERO, 500 * MS);
+        run.drag(Duration::ZERO, 1000 * MS);
         let released = run.frames.len();
-        let rendering = run.started().last().unwrap().1.generation;
+        let (level, rendering) = run
+            .started()
+            .last()
+            .map(|(_, s)| (s.level, s.generation))
+            .unwrap();
+        assert!(
+            level > LEVEL,
+            "the test needs a coarser generation rendering at the release"
+        );
         assert!(
             !run.resolved()
                 .iter()
                 .any(|(_, r)| r.generation == rendering),
             "the test needs a generation still rendering at the release"
         );
-        run.idle(500 * MS, 2500 * MS);
+        run.idle(1000 * MS, 3000 * MS);
 
         // The generation being drawn at the release is finished...
         assert!(
@@ -1079,8 +1165,16 @@ mod tests {
 
     #[test]
     fn a_failed_redraw_is_not_counted_as_drawn() {
+        // Never coarser: the broken tile is at the zoom's level, and the
+        // coarser level doesn't have it. (These redraws take 64 ms, which
+        // the app's times would soon draw coarser.)
         let broken = id(1, 1, 0);
-        let mut run = Run::new(4, |_| 30 * MS).failing(move |id| id == broken);
+        let mut run = Run::new(4, |_| 30 * MS)
+            .failing(move |id| id == broken)
+            .timed(PacingTimes {
+                slow_redraw: Duration::from_secs(3600),
+                ..PacingTimes::default()
+            });
         run.drag(Duration::ZERO, 1000 * MS);
         let counts = run.view.edits_drawn(run.now());
         assert_eq!(counts.drawn, 0, "a redraw with a tile missing was counted");
@@ -1224,11 +1318,13 @@ mod tests {
     fn at_the_coarsest_level_a_slow_drag_stays_sharp() {
         // The zoom's level is the last: there is nothing coarser, so every
         // generation is already sharp, and no document is drawn a second
-        // time for sharpness after the release.
+        // time for sharpness after the release. The drag is long enough for
+        // two slow sharp redraws (200 ms each), and more.
         let mut run = Run::new(4, |_| 100 * MS);
         run.levels = LEVEL + 1;
-        run.drag(Duration::ZERO, 300 * MS);
-        run.idle(300 * MS, 2000 * MS);
+        run.drag(Duration::ZERO, 600 * MS);
+        assert!(run.view.slow, "the test needs a drag that went slow");
+        run.idle(600 * MS, 2000 * MS);
         assert!(run.started().iter().all(|(_, s)| s.level == LEVEL));
         let started = run.started();
         for (i, (at, s)) in started.iter().enumerate() {
@@ -1410,6 +1506,174 @@ mod tests {
         let st = run.worker.state.borrow();
         for (generation, id) in st.attempts.keys() {
             assert_eq!(id.level, started[generation].0, "generation {generation}");
+        }
+    }
+
+    // Softer only when needed (decision 65). On the test's 16 ms beat a
+    // redraw is resolved two frames (32 ms) or three frames (48 ms) after
+    // it starts, the nearest just under and just over `SLOW_REDRAW`, as on
+    // a 60 Hz screen. With eight threads, the six tiles of a sharp redraw
+    // are drawn at once: tiles of 20 or 30 ms give 32 ms, tiles of 40 ms
+    // give 48 ms.
+
+    #[test]
+    fn sharp_redraws_just_over_the_threshold_make_the_drag_coarser() {
+        let mut run = Run::new(8, |_| 40 * MS);
+        let from = run.settle();
+        let seen = run.frames.len();
+        run.drag(from, from + 500 * MS);
+        let edits = run.edits(seen..run.frames.len());
+        // Within its first three edits the drag went one level coarser,
+        // and stayed so.
+        let levels: Vec<u8> = edits.iter().map(|s| s.level).collect();
+        let coarser = levels.iter().position(|l| *l > LEVEL);
+        assert!(coarser.is_some_and(|i| i <= 2), "{levels:?}");
+        let coarser = coarser.unwrap();
+        assert!(levels.len() >= coarser + 5, "{levels:?}");
+        assert!(
+            levels[coarser..].iter().all(|l| *l == LEVEL + 1),
+            "{levels:?}"
+        );
+        // The sharp redraws before it were just over the threshold.
+        for s in &edits[..coarser] {
+            let took = run.took(s.generation).unwrap();
+            assert!(took == 48 * MS && took > SLOW_REDRAW, "{took:?}");
+        }
+    }
+
+    #[test]
+    fn one_slow_sharp_redraw_among_fast_ones_keeps_the_drag_sharp() {
+        // By turns: the even generations' tiles take 40 ms (48 ms, slow),
+        // the odd ones' 20 ms (32 ms, fast). The drag's first edit is the
+        // second generation, so its redraws go slow, fast, slow, fast…
+        let mut run = Run::by_generation(8, |generation, _| match generation % 2 {
+            0 => 40 * MS,
+            _ => 20 * MS,
+        });
+        let from = run.settle();
+        let seen = run.frames.len();
+        run.drag(from, from + 1000 * MS);
+        let edits = run.edits(seen..run.frames.len());
+        let levels: Vec<u8> = edits.iter().map(|s| s.level).collect();
+        assert!(
+            levels.iter().all(|l| *l == LEVEL),
+            "the drag went coarser: {levels:?}"
+        );
+        // It was slow, fast, slow, fast… all the drag (the last edit is
+        // still being drawn).
+        let took: Vec<Duration> = edits
+            .iter()
+            .filter_map(|s| run.took(s.generation))
+            .collect();
+        assert!(took.len() >= 20, "{took:?}");
+        for (i, took) in took.iter().enumerate() {
+            match i % 2 {
+                0 => assert!(*took == 48 * MS && *took > SLOW_REDRAW, "{i}: {took:?}"),
+                _ => assert!(*took == 32 * MS && *took <= SLOW_REDRAW, "{i}: {took:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn sharp_redraws_just_under_the_threshold_stay_sharp_all_drag() {
+        let mut run = Run::new(8, |_| 30 * MS);
+        let from = run.settle();
+        let seen = run.frames.len();
+        run.drag(from, from + 2000 * MS);
+        let dragged = run.frames.len();
+        run.idle(from + 2000 * MS, from + 2500 * MS);
+        // Nothing coarser, through the drag and its release.
+        let started: Vec<u8> = run.frames[seen..]
+            .iter()
+            .flat_map(|f| f.outcome.started.iter().map(|s| s.level))
+            .collect();
+        assert!(
+            started.iter().all(|l| *l == LEVEL),
+            "the drag went coarser: {started:?}"
+        );
+        // Every redraw of the drag was just under the threshold.
+        let took: Vec<Duration> = run.frames[seen..dragged]
+            .iter()
+            .filter_map(|f| f.outcome.resolved.map(|r| r.took))
+            .collect();
+        assert!(took.len() >= 50, "{took:?}");
+        assert!(
+            took.iter().all(|t| *t == 32 * MS && *t <= SLOW_REDRAW),
+            "{took:?}"
+        );
+        assert!(run.view.sharp());
+    }
+
+    #[test]
+    fn a_fast_coarser_redraw_does_not_bring_sharpness_back_mid_drag() {
+        // Sharp redraws just over the threshold (48 ms); the coarser
+        // level's tiles take 5 ms, so a coarser redraw is fast (one frame).
+        let mut run = Run::new(8, |id| match id.level {
+            LEVEL => 40 * MS,
+            _ => 5 * MS,
+        });
+        let from = run.settle();
+        let seen = run.frames.len();
+        run.drag(from, from + 1000 * MS);
+        let edits = run.edits(seen..run.frames.len());
+        let levels: Vec<u8> = edits.iter().map(|s| s.level).collect();
+        let coarser = levels
+            .iter()
+            .position(|l| *l > LEVEL)
+            .expect("the drag never went coarser");
+        // Once coarser, every edit of the drag is coarser.
+        assert!(
+            levels[coarser..].iter().all(|l| *l == LEVEL + 1),
+            "sharp again mid-drag: {levels:?}"
+        );
+        // Those redraws were fast, well under the threshold.
+        let took: Vec<Duration> = edits[coarser..]
+            .iter()
+            .filter_map(|s| run.took(s.generation))
+            .collect();
+        assert!(took.len() >= 20, "{took:?}");
+        assert!(
+            took.iter().all(|t| *t == FRAME && *t <= SLOW_REDRAW),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn after_a_pause_the_next_drag_needs_two_slow_redraws_again() {
+        let mut run = Run::new(8, |_| 40 * MS);
+        let from = run.settle();
+        let first = run.frames.len();
+        run.drag(from, from + 500 * MS);
+        let pause = run.frames.len();
+        run.idle(from + 500 * MS, from + 1000 * MS);
+        // The pause brought sharpness back: the latest document, drawn at
+        // the zoom's level.
+        let (_, last) = *run.started().last().unwrap();
+        assert!(Arc::ptr_eq(&last.doc, &run.doc));
+        assert_eq!(last.level, LEVEL);
+        assert!(run.view.sharp());
+        let second = run.frames.len();
+        run.drag(from + 1000 * MS, from + 1500 * MS);
+
+        // Each drag: two sharp edits, each just over the threshold, then
+        // one level coarser. The second drag counted from nothing.
+        for (which, frames) in [
+            ("first", first..pause),
+            ("second", second..run.frames.len()),
+        ] {
+            let edits = run.edits(frames);
+            let levels: Vec<u8> = edits.iter().map(|s| s.level).collect();
+            assert!(
+                levels.len() > 3 && levels[..3] == [LEVEL, LEVEL, LEVEL + 1],
+                "{which} drag: {levels:?}"
+            );
+            for s in &edits[..2] {
+                let took = run.took(s.generation).unwrap();
+                assert!(
+                    took == 48 * MS && took > SLOW_REDRAW,
+                    "{which} drag: {took:?}"
+                );
+            }
         }
     }
 }

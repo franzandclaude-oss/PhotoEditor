@@ -156,13 +156,10 @@ struct Viewing {
 }
 
 impl Viewing {
-    fn new(photo: &LoadedPhoto) -> Self {
-        Self::with_times(photo, PacingTimes::default())
-    }
-
     /// Never coarser: a redraw is never slow enough. For the tests of a
-    /// failing tile, which is at the zoom's level: on a loaded machine a
-    /// redraw can take over 150 ms, and the coarser level doesn't have it.
+    /// failing tile: it is at the zoom's level, and the coarser level
+    /// doesn't have it. Two redraws in a row slower than `SLOW_REDRAW` make
+    /// a drag coarser, and on a loaded machine any redraw can be that slow.
     fn never_coarser(photo: &LoadedPhoto) -> Self {
         let times = PacingTimes {
             slow_redraw: Duration::from_secs(3600),
@@ -356,8 +353,11 @@ fn release_and_undo_with_a_failed_tile_start_the_latest_document() {
 
 #[test]
 fn a_slow_drag_on_the_real_worker_drops_nothing() {
-    // Every tile takes 200 ms, more than the pacing timeout, on two
-    // threads whatever the machine; the document changes every 16 ms.
+    // Every tile takes 200 ms, on two threads whatever the machine; the
+    // document changes every 16 ms. The test's own times, not the app's:
+    // a redraw is slow over 100 ms, which every one is, and the drag counts
+    // as paused only after a second without a change, so a loaded machine's
+    // late frame can't end it and start the count of slow redraws again.
     let dir = tempfile::tempdir().unwrap();
     let path = strip(dir.path());
     let h = Harness::new(WorkerHooks {
@@ -366,7 +366,11 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
         ..WorkerHooks::default()
     });
     let photo = h.open(&path);
-    let mut v = Viewing::new(&photo);
+    let times = PacingTimes {
+        slow_redraw: Duration::from_millis(100),
+        drag_pause: Duration::from_secs(1),
+    };
+    let mut v = Viewing::with_times(&photo, times);
     // The drag lasts at least 2 s, and goes on until three edits have
     // reached the screen (however long a loaded machine takes, up to 30 s);
     // then the release.
@@ -401,8 +405,8 @@ fn a_slow_drag_on_the_real_worker_drops_nothing() {
     v.until(&h, &photo, "a sharp picture after the release", |v| {
         v.is_resolved(v.view.generation()) && v.view.sharp()
     });
-    // Each redraw took longer than the pacing timeout (a tile alone takes
-    // 200 ms), so the drag went one level coarser.
+    // Every sharp redraw was slow (a tile alone takes 200 ms), so after two
+    // of them the drag went one level coarser.
     assert!(v.started().any(|s| s.edit && s.level == 1));
     // Every generation started was finished, and no tile was started and
     // then thrown away.
