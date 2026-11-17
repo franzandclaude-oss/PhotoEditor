@@ -15,6 +15,8 @@ Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The 
 
 The failing test checks that the new fast way of drawing the picture on screen gives exactly the same numbers on the Mac and on Windows. On this PC it gave a different number. The more important check, that the pictures themselves still come out exactly as before, **passed**. Billy's notes already say what this combination most likely means: the difference is in the made-up colour settings the test builds for itself, not in how your photos are drawn. Billy should look at it before going on.
 
+**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped.
+
 ## What has been done: the first job of stage 2
 
 When you accepted stage 1, the independent reviewer asked for three things about exporting to be put right first. Billy has done all three, on the Mac.
@@ -151,6 +153,8 @@ You chose to speed things up before any slider is built. Billy tried the three a
 
 9. **The faster drag on the laptop.** Billy brings the PC up to date and runs all the automatic tests (he expects 694 to pass and 4 to be skipped; worked out, not yet seen). The screen fingerprints must match the Mac's exactly; if they don't, he stops and reports. He runs the same test drive as in step 8, once as before and once with the PC's own screen profile, and opens `BAD.tif` with `--debug` to see whether the new line says "fast display: on". The new numbers come to you.
 
+10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped. If that test still fails, he stops and reports.
+
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
 - **Pictures:** the 21 samples are untouched, and every check picture, the two new tone ones included, matches the Mac exactly.
@@ -170,6 +174,8 @@ You chose to speed things up before any slider is built. Billy tried the three a
   
   Before this work the laptop managed 5, 8 and 12. With several tools, the colour scans get their speed by showing a slightly coarser picture while you drag; with Levels alone they don't, which is why those are slower. Using the PC's own screen profile made no real difference.
 - **In the app:** `BAD.tif` opens and is sharp in about a second, and the new line says "fast display: on", so the laptop's screen gets the fast path.
+
+**The failing test, looked into on the Mac (17 November).** It was the test, not the editor. To check the darkest shades, the test made its own list of 300 tiny brightness values using a shortcut for "multiply 1.07 by itself so many times". Windows works that shortcut out slightly differently from the Mac, so 106 of the 300 values came out a hair different on the PC, and so did the answers. Billy proved it: when the Mac makes those values the Windows way, it gives exactly the number the PC got. So the drawing itself gives exactly the same numbers on both computers. The test now makes its values by plain multiplication, which comes out the same everywhere and gives the Mac's values exactly, so nothing else changed. The PC should now pass all 694 (step 10).
 
 ## Still to come in stage 2
 
