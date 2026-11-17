@@ -253,3 +253,76 @@ fn a_histogram_is_dimmed_when_stale_and_never_of_another_version() {
     w.act(Action::SwitchVersion(0));
     assert_eq!(shown(&w), Some((600 * 400, true)), "and back to its own");
 }
+
+/// The Levels panel's graph (Ste, 17 November, open item C10): the picture
+/// going into Levels, as Photoshop shows it. Levels doesn't change it, so a
+/// Levels edit (or Curves, or saturation) leaves it drawn at full strength
+/// and unchanged while the picture's histogram above is dimmed until its
+/// new one comes; balance comes before Levels and dims both.
+#[test]
+fn the_levels_graph_stays_current_through_a_levels_edit() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 600, 400);
+    w.open(&scan);
+    // Whether the picture's histogram is current, and the Levels graph
+    // with whether it is.
+    let both = |w: &World| {
+        let view = w.session.view();
+        let photo = view.photo.unwrap();
+        (
+            photo.shown_histogram().map(|now| now.current),
+            photo
+                .shown_levels_histogram()
+                .map(|now| (now.histogram.clone(), now.current)),
+        )
+    };
+    assert_eq!(both(&w), (None, None), "nothing is kept yet");
+
+    let (a, renderer) = open_photo(&w, 0);
+    ask(&mut w, &a, renderer.clone());
+    let (picture, levels) = both(&w);
+    assert_eq!(picture, Some(true));
+    let (graph, current) = levels.unwrap();
+    assert!(current);
+    assert_eq!(graph.pixels, 600 * 400);
+
+    // Levels, Curves and saturation edited: the picture's histogram is
+    // stale, the Levels graph isn't, and is the same graph.
+    for edit in [
+        Box::new(|doc: &mut pe_engine::EditDoc| doc.tone.levels.master.gamma = 1.4)
+            as Box<dyn Fn(&mut pe_engine::EditDoc) + Send>,
+        Box::new(|doc: &mut pe_engine::EditDoc| doc.tone.levels.red.in_white = 0.6),
+        Box::new(|doc: &mut pe_engine::EditDoc| {
+            doc.tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]]
+        }),
+        Box::new(|doc: &mut pe_engine::EditDoc| doc.tone.saturation.saturation = 30.0),
+    ] {
+        w.act(Action::Edit(Box::new(move |doc| edit(doc))));
+        assert_eq!(both(&w), (Some(false), Some((graph.clone(), true))));
+        let (now, _) = open_photo(&w, 0);
+        ask(&mut w, &now, renderer.clone());
+        assert_eq!(
+            both(&w),
+            (Some(true), Some((graph.clone(), true))),
+            "its own histogram has the same Levels graph"
+        );
+    }
+
+    // Balance comes before Levels: the Levels graph is stale too, and its
+    // new one differs.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.tone.balance.temperature = 40.0;
+    })));
+    assert_eq!(both(&w), (Some(false), Some((graph.clone(), false))));
+    let (balanced, _) = open_photo(&w, 0);
+    ask(&mut w, &balanced, renderer.clone());
+    let (picture, levels) = both(&w);
+    assert_eq!(picture, Some(true));
+    let (new_graph, current) = levels.unwrap();
+    assert!(current);
+    assert_ne!(new_graph, graph);
+
+    // Another version of the photo: never the other version's graph.
+    w.act(Action::AddVersion("Two".into()));
+    assert_eq!(both(&w), (None, None));
+}

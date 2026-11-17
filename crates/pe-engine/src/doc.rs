@@ -76,3 +76,16 @@ pub struct EditDoc {
     /// Added in format 3 of the edits file; earlier files have the default.
     pub tone: Tone,
 }
+
+impl EditDoc {
+    /// Whether `other` sends the same picture into Levels as this one, so
+    /// the histogram of what goes into Levels is the same for both: the
+    /// same film setup, input profile and balance. Levels, Curves,
+    /// saturation, black-and-white and toning come after it, and a turn
+    /// doesn't change what is counted, so none of them matter.
+    pub fn same_levels_input(&self, other: &EditDoc) -> bool {
+        self.film == other.film
+            && self.input_profile == other.input_profile
+            && self.tone.balance == other.tone.balance
+    }
+}

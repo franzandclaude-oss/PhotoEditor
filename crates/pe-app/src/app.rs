@@ -466,6 +466,11 @@ impl PhotoEditorApp {
             let shown = photo.shown_histogram();
             let histogram = shown.map(|now| now.histogram);
             let histogram_current = shown.is_none_or(|now| now.current);
+            // The Levels graph is of the picture going into Levels, so it
+            // lines up under the handles (Ste, 17 November).
+            let levels_shown = photo.shown_levels_histogram();
+            let levels_graph = levels_shown.map(|now| now.histogram);
+            let levels_graph_current = levels_shown.is_none_or(|now| now.current);
             eyedropper = eyedropper_in_use(&photo.tool_uses).map(|(_, _, which)| which);
             let clipping = self.clip.toggle();
             // What the eyedropper last said, while it is in use.
@@ -491,8 +496,8 @@ impl PhotoEditorApp {
                             let levels = LevelsView {
                                 levels: &doc.tone.levels,
                                 pick,
-                                histogram,
-                                histogram_current,
+                                histogram: levels_graph,
+                                histogram_current: levels_graph_current,
                                 gray,
                                 eyedropper,
                                 note,

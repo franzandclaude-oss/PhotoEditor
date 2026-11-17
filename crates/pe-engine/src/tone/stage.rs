@@ -136,6 +136,16 @@ impl Tone {
     pub fn output_channels(&self, scan_channels: u8) -> u8 {
         Counts::of(self, is_gray(scan_channels)).out_channels()
     }
+
+    /// The gains of step 1, balance, as the stage applies them: the only
+    /// step before Levels. 1, 1, 1 when balance doesn't count (always on a
+    /// grey scan). For the histogram of what goes into Levels.
+    pub fn gains_before_levels(&self, scan_channels: u8) -> [f32; 3] {
+        match Counts::of(self, is_gray(scan_channels)).balance {
+            true => balance_gains(&self.balance),
+            false => [1.0; 3],
+        }
+    }
 }
 
 /// One tone, built for one scan's channel count: the settings that count,

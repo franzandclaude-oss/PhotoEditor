@@ -1307,6 +1307,94 @@ fn histogram_follows_tone() {
     assert!(plain.clipped_highlights < made.clipped_highlights / 4);
 }
 
+/// The Levels panel's graph (Ste, 17 November, open item C10): the picture
+/// going into Levels, as Photoshop shows it, so it stays put under the
+/// handles. Balance comes before Levels and changes it; Levels and
+/// everything after it (Curves, saturation, black-and-white, toning) and
+/// the turn don't.
+#[test]
+fn the_levels_input_histogram_is_the_picture_before_levels() {
+    let r = Renderer::new(srgb_scan(600, 400), big_cache());
+    let level = 0;
+
+    // Nothing set: both are the plain picture.
+    let plain = r.histograms(&EditDoc::default(), level).unwrap();
+    assert_eq!(plain.levels_input, plain.picture);
+    assert_eq!(
+        plain.picture,
+        r.histogram(&EditDoc::default(), level).unwrap()
+    );
+
+    // Balance alone: its picture is what goes into Levels.
+    let balance_only = Tone {
+        balance: colour_tone().balance,
+        ..Tone::default()
+    };
+    let balanced = r.histograms(&with_tone(balance_only, 0), level).unwrap();
+    assert_eq!(balanced.levels_input, balanced.picture);
+    assert_ne!(balanced.levels_input, plain.levels_input, "balance counts");
+
+    // Levels, Curves and saturation on top, and turned: the same input,
+    // another picture (the one `histogram` gives).
+    for turns in [0, 1] {
+        let doc = with_tone(colour_tone(), turns);
+        let made = r.histograms(&doc, level).unwrap();
+        assert_eq!(made.levels_input, balanced.levels_input, "{turns} turns");
+        assert_eq!(made.picture, r.histogram(&doc, level).unwrap());
+        assert_ne!(made.picture, made.levels_input);
+    }
+
+    // Black-and-white and toning come after Levels: the input is still the
+    // colour picture, three channels apart.
+    for tone in [bw_tone(), toned_tone()] {
+        let made = r.histograms(&with_tone(tone, 0), level).unwrap();
+        assert_eq!(made.levels_input, plain.levels_input);
+        assert_ne!(made.levels_input.red, made.levels_input.blue);
+    }
+}
+
+#[test]
+fn a_grey_scans_levels_input_histogram_ignores_levels() {
+    let grey = Renderer::new(scan_of(600, 300, Depth::U16, Chan::Gray, None), big_cache());
+    let plain = grey.histograms(&EditDoc::default(), 0).unwrap();
+    for tone in [colour_tone(), toned_tone()] {
+        let made = grey.histograms(&with_tone(tone, 0), 0).unwrap();
+        assert_eq!(made.levels_input, plain.picture);
+        assert_ne!(made.picture, plain.picture);
+    }
+}
+
+/// When two documents give the same Levels input: what the session uses to
+/// keep the Levels graph at full strength through a Levels drag.
+#[test]
+fn documents_with_the_same_levels_input() {
+    let base = with_tone(colour_tone(), 0);
+    let same = |change: &dyn Fn(&mut EditDoc)| {
+        let mut other = base.clone();
+        change(&mut other);
+        base.same_levels_input(&other)
+    };
+    assert!(same(&|_| {}));
+    assert!(same(&|d| d.tone.levels.master.gamma = 2.0));
+    assert!(same(&|d| d.tone.levels.red.in_white = 0.5));
+    assert!(same(&|d| d.tone.levels.on = false));
+    assert!(same(
+        &|d| d.tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]]
+    ));
+    assert!(same(&|d| d.tone.saturation.saturation = -40.0));
+    assert!(same(&|d| d.tone.bw.on = true));
+    // A turn doesn't change what is counted (the histogram takes the
+    // tiles as the scan lies).
+    assert!(same(&|d| d.geometry = turned(1).geometry));
+    assert!(!same(&|d| d.tone = toned_tone()), "another balance");
+    assert!(!same(&|d| d.tone.balance.temperature = 0.0));
+    assert!(!same(&|d| d.tone.balance.on = !d.tone.balance.on));
+    assert!(!same(
+        &|d| d.input_profile = pe_engine::InputProfileChoice::AdobeRgb
+    ));
+    assert!(!same(&|d| d.film.film = pe_engine::FilmKind::Slide));
+}
+
 #[test]
 fn white_and_black_count_as_clipped_steadily() {
     // Thirds: white, black and a middle grey, in 8 and in 16 bits, sRGB.

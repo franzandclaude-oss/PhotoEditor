@@ -154,9 +154,11 @@ pub enum ToolKind {
 pub struct LevelsView<'a> {
     pub levels: &'a Levels,
     pub pick: LevelsChannelPick,
-    /// The histogram to draw, if there is one.
+    /// The histogram to draw, if there is one: of the picture going into
+    /// Levels (`PhotoView::shown_levels_histogram`), so it stays put under
+    /// the handles as they move, as in Photoshop (Ste, 17 November).
     pub histogram: Option<&'a Histogram>,
-    /// It is of the document on screen (otherwise drawn dimmed).
+    /// It is of what goes into Levels now (otherwise drawn dimmed).
     pub histogram_current: bool,
     /// A grey scan: the master channel alone.
     pub gray: bool,

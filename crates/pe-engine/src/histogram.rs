@@ -157,6 +157,22 @@ fn bin_edges() -> &'static [f32; 255] {
     })
 }
 
+/// The two histograms the window shows, made in one pass over the tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histograms {
+    /// The final picture, after the whole tone ([`Renderer::histogram`]):
+    /// the histogram at the top of the panel.
+    pub picture: Histogram,
+    /// The picture going into Levels: after balance, the only step before
+    /// it, and before Levels, Curves and everything after them. The Levels
+    /// panel draws this one under its handles, as Photoshop does, so the
+    /// graph stays put while the handles move (Ste, 17 November). Always
+    /// the scan's own channels (three for colour, even when black-and-white
+    /// comes later). Binned as the picture is: balance alone gives the
+    /// same counts in both.
+    pub levels_input: Histogram,
+}
+
 impl Renderer {
     /// The histogram of `doc` at `level`: every pixel of the level, once,
     /// after the tone (the same stage as the screen and exports), counted
@@ -167,14 +183,34 @@ impl Renderer {
     /// doesn't exist or any of its working tiles can't be made; nothing is
     /// counted then.
     pub fn histogram(&self, doc: &EditDoc, level: u8) -> Result<Histogram, EngineError> {
+        self.count_histograms(doc, level, false)
+            .map(|made| made.picture)
+    }
+
+    /// [`Renderer::histogram`] and the histogram of what goes into Levels,
+    /// in one pass over the same tiles. Fails as `histogram` does.
+    pub fn histograms(&self, doc: &EditDoc, level: u8) -> Result<Histograms, EngineError> {
+        self.count_histograms(doc, level, true)
+    }
+
+    fn count_histograms(
+        &self,
+        doc: &EditDoc,
+        level: u8,
+        with_levels_input: bool,
+    ) -> Result<Histograms, EngineError> {
         let raster = self.level(level)?;
         let (width, height) = (raster.width, raster.height);
         let stage = self.tone_stage(&doc.tone);
         let ch = usize::from(self.channels());
         let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
-        let mut histogram = Histogram::empty();
-        // One tile's toned values, used again for each tile.
+        let gains = doc.tone.gains_before_levels(self.channels());
+        let balanced_needed = with_levels_input && gains != [1.0; 3];
+        let mut picture = Histogram::empty();
+        let mut levels_input = Histogram::empty();
+        // One tile's toned and balanced values, used again for each tile.
         let mut toned = Vec::new();
+        let mut balanced = Vec::new();
         for ty in 0..height.div_ceil(TILE) {
             for tx in 0..width.div_ceil(TILE) {
                 let tile = self.working_tile(doc, TileId { level, tx, ty })?;
@@ -186,9 +222,27 @@ impl Renderer {
                     }
                     None => &tile,
                 };
-                histogram.count(pixels, out_ch);
+                picture.count(pixels, out_ch);
+                if with_levels_input {
+                    // The same product, in f32, as the stage's balance step.
+                    let before_levels: &[f32] = if balanced_needed {
+                        balanced.clear();
+                        balanced.extend(
+                            tile.iter()
+                                .zip(gains.iter().cycle())
+                                .map(|(&v, &gain)| v * gain),
+                        );
+                        &balanced
+                    } else {
+                        &tile
+                    };
+                    levels_input.count(before_levels, ch);
+                }
             }
         }
-        Ok(histogram)
+        Ok(Histograms {
+            picture,
+            levels_input,
+        })
     }
 }

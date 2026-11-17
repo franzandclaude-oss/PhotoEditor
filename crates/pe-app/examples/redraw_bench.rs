@@ -16,9 +16,10 @@
 //!    Frames are drawn 60 times a second, uploading at most 8 tiles each,
 //!    as the window does. Each change also builds a tone stage on its own
 //!    (A11), and each edit drawn is followed by the histogram (Task 10,
-//!    `Renderer::histogram` at the fit level): one pass over that level's
-//!    working tiles through the stage, on a thread of its own, the latest
-//!    waiting one replacing an older, as the worker schedules it. Prints
+//!    `Renderer::histograms` at the fit level, with the Levels graph of
+//!    what goes into Levels): one pass over that level's working tiles
+//!    through the stage, on a thread of its own, the latest waiting one
+//!    replacing an older, as the worker schedules it. Prints
 //!    the edits drawn a second (every visible tile drawn), how many were
 //!    drawn at the coarser level, and the median time from an edit's start
 //!    to its being drawn.
@@ -267,9 +268,10 @@ impl Viewing<'_> {
     }
 }
 
-/// Task 10's histogram (`Renderer::histogram` at the fit level), scheduled
-/// as the worker does it: one at a time, on its own thread, the latest
-/// waiting request replacing an older one.
+/// Task 10's histogram (`Renderer::histograms` at the fit level: the
+/// picture and what goes into Levels), scheduled as the worker does it:
+/// one at a time, on its own thread, the latest waiting request replacing
+/// an older one.
 struct Histograms {
     slot: Mutex<(Option<Arc<EditDoc>>, bool)>,
     wake: Condvar,
@@ -302,7 +304,7 @@ impl Histograms {
                 }
             };
             let begun = Instant::now();
-            let made = renderer.histogram(&doc, level);
+            let made = renderer.histograms(&doc, level);
             std::hint::black_box(made.ok());
             let mut made = lock(&self.made);
             made.0 += 1;

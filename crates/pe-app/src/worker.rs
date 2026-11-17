@@ -301,7 +301,11 @@ pub enum Done {
         version: usize,
         doc: Arc<EditDoc>,
         level: u8,
+        /// The final picture's.
         histogram: Box<Histogram>,
+        /// The picture going into Levels (`Histograms::levels_input`): the
+        /// Levels panel's graph.
+        levels_input: Box<Histogram>,
     },
     /// The sample asked for with the same fields, traced. Nothing is
     /// reported for one that couldn't be taken.
@@ -1306,10 +1310,10 @@ fn make_histograms(shared: &Arc<Shared>) {
 /// tiles fail; the last histogram made stays).
 fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
     shared.before_job(JobKind::Histogram, job.photo).ok()?;
-    let histogram = {
+    let made = {
         // Only while counting is the photo held.
         let renderer = job.renderer.upgrade()?;
-        renderer.histogram(&job.doc, job.level).ok()?
+        renderer.histograms(&job.doc, job.level).ok()?
     };
     Some(Done::Histogram {
         photo: job.photo,
@@ -1317,7 +1321,8 @@ fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
         version: job.version,
         doc: job.doc,
         level: job.level,
-        histogram: Box::new(histogram),
+        histogram: Box::new(made.picture),
+        levels_input: Box::new(made.levels_input),
     })
 }
 

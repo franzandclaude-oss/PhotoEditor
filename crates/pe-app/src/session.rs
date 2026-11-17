@@ -458,6 +458,27 @@ impl PhotoView<'_> {
             current,
         })
     }
+
+    /// The Levels panel's graph: the kept histogram of the picture going
+    /// into Levels (Ste, 17 November). As `shown_histogram`, but current
+    /// whenever the document on screen sends the same picture into Levels
+    /// (`EditDoc::same_levels_input`), so a Levels, Curves or saturation
+    /// edit, and a whole Levels drag, leave it at full strength: those
+    /// change nothing it counts. Never one of another photo or version.
+    pub fn shown_levels_histogram(&self) -> Option<ShownNow<'_>> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let now = self.state.doc();
+        let current = of.opening == self.generation
+            && (Arc::ptr_eq(&of.doc, now) || of.doc.same_levels_input(now));
+        Some(ShownNow {
+            histogram: &shown.levels_input,
+            current,
+        })
+    }
 }
 
 /// What a histogram is of (Task 10): the photo, its opening (the photo's
@@ -490,7 +511,11 @@ impl HistogramFor {
 #[derive(Debug)]
 pub struct ShownHistogram {
     pub of: HistogramFor,
+    /// The final picture's: the histogram at the top of the panel.
     pub histogram: Box<Histogram>,
+    /// The picture going into Levels: the Levels panel's graph (Ste, 17
+    /// November), which stays put under the handles as they move.
+    pub levels_input: Box<Histogram>,
 }
 
 /// Everything the window draws from.
@@ -2062,6 +2087,7 @@ impl Session {
                 doc,
                 level,
                 histogram,
+                levels_input,
             } => {
                 self.histogram_results += 1;
                 let of = HistogramFor {
@@ -2087,7 +2113,11 @@ impl Session {
                     && open.state.current_version() == version
                     && Arc::ptr_eq(open.state.doc(), &of.doc);
                 if current {
-                    open.histogram = Some(ShownHistogram { of, histogram });
+                    open.histogram = Some(ShownHistogram {
+                        of,
+                        histogram,
+                        levels_input,
+                    });
                 }
             }
             Done::LoadProgress { token, fraction } => {
