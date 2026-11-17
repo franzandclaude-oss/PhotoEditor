@@ -398,6 +398,21 @@ pub struct PhotoView<'a> {
     pub drag: Option<DragToken>,
 }
 
+impl PhotoView<'_> {
+    /// The histogram to draw (Task 11): the kept one, only while it is of
+    /// this photo, opening, version and document as they are now. After an
+    /// edit it is none until the edited document's own has been made.
+    pub fn current_histogram(&self) -> Option<&Histogram> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        let current = of.photo == self.state.photo
+            && of.opening == self.generation
+            && of.version == self.state.current_version()
+            && Arc::ptr_eq(&of.doc, self.state.doc());
+        current.then_some(&*shown.histogram)
+    }
+}
+
 /// What a histogram is of (Task 10): the photo, its opening (the photo's
 /// own generation, which a rebuild of the reduced levels moves on), the
 /// version, the document and the level counted (the fit view's, B7).

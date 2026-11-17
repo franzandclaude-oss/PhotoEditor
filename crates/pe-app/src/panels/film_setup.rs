@@ -1,4 +1,5 @@
-//! The film setup panel (plan, Task 14): what the scan is (scan type, film,
+//! The film setup panel (plan, Task 14; in the right-hand panel, closed to
+//! start with, since Task 11): what the scan is (scan type, film,
 //! souped) and the colour profile its numbers are read with.
 
 use pe_engine::{FilmKind, InputProfileChoice, ScanType};
@@ -71,8 +72,6 @@ pub fn film_setup_ui(ui: &mut eframe::egui::Ui, view: &FilmSetupView) -> Option<
     use eframe::egui::{self, ComboBox};
     let mut change = None;
     ui.add_enabled_ui(view.editable, |ui| {
-        ui.heading("Film setup");
-        ui.add_space(4.0);
         egui::Grid::new("film_setup")
             .num_columns(2)
             .spacing([8.0, 6.0])

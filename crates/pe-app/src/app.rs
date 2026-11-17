@@ -9,10 +9,16 @@ use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
     DisplayProfileRead, DisplayProfileState, MonitorId, RECHECK, current_monitor, profile_source,
 };
+use crate::drag::DragDriver;
 use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
+use crate::panels::histogram::{HistogramView, histogram_ui};
+use crate::panels::levels::{
+    LevelsChange, LevelsChannelPick, LevelsView, channel_mut, effective_pick, levels_ui,
+};
+use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
@@ -24,7 +30,9 @@ use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
-use pe_engine::{EditDoc, InputProfileChoice, ScanMemory, TileCache, cache_budget, scan_budget};
+use pe_engine::{
+    EditDoc, InputProfileChoice, Levels, ScanMemory, TileCache, cache_budget, scan_budget,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,6 +68,12 @@ pub struct PhotoEditorApp {
     was_saving: bool,
     /// The `--debug` readout, when asked for.
     debug: Option<Readout>,
+    /// The Levels panel: open at the start (design 11.1).
+    levels_panel: ToolPanel,
+    /// The Levels channel picked.
+    levels_pick: LevelsChannelPick,
+    /// The drag the panels are making (Task 11).
+    drag: DragDriver,
 }
 
 /// A question about versions, with what has been typed so far.
@@ -147,6 +161,12 @@ impl PhotoEditorApp {
             was_focused: true,
             was_saving: false,
             debug: None,
+            levels_panel: ToolPanel {
+                title: "Levels",
+                open: true,
+            },
+            levels_pick: LevelsChannelPick::Master,
+            drag: DragDriver::default(),
         }
     }
 
@@ -389,35 +409,119 @@ impl PhotoEditorApp {
         }
     }
 
-    /// The film setup panel, beside the photo, while a photo is open.
-    fn film_setup(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
-        let view = {
+    /// The tool panels down the right side, while a photo is open (design
+    /// 11.1): the histogram; Levels, open; Film setup, closed. (Colour
+    /// balance, Curves, Saturation and Black-and-white come in Tasks 13 to
+    /// 16.) Versions stay in the top bar.
+    fn tool_panels(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+        // A frame with no mouse button down ends any open drag, and one
+        // the session closed (an undo) is left alone until the button is up.
+        let button_down = ui.ctx().input(|i| i.pointer.any_down());
+        let open_drag = self.session.view().photo.as_ref().and_then(|p| p.drag);
+        if let Some(end) = self.drag.frame(button_down, open_drag) {
+            self.act(end, effects);
+        }
+
+        let mut levels_change = None;
+        let mut panel_change = None;
+        let mut film_change = None;
+        {
             let session = self.session.view();
             let Some(photo) = &session.photo else {
                 return;
             };
             let doc = photo.state.doc();
+            let gray = photo.scan.level0.channels == 1;
+            let editable = !photo.frozen;
+            let pick = effective_pick(self.levels_pick, gray);
             let auto = (doc.input_profile == InputProfileChoice::Auto)
                 .then(|| photo.renderer.effective_input_profile(doc).ok())
                 .flatten()
                 .map(|(profile, _)| profile.description().to_string());
-            FilmSetupView {
+            let film = FilmSetupView {
                 film: doc.film.clone(),
                 profile: doc.input_profile.clone(),
                 auto,
-                gray: photo.scan.level0.channels == 1,
-                editable: !photo.frozen,
+                gray,
+                editable,
+            };
+            let histogram = photo.current_histogram();
+            let levels_panel = &mut self.levels_panel;
+            egui::Panel::right("tool_panels")
+                .resizable(false)
+                .default_size(260.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_space(6.0);
+                        histogram_ui(
+                            ui,
+                            &HistogramView {
+                                histogram,
+                                gray,
+                                clipping: false,
+                            },
+                        );
+                        ui.add_space(6.0);
+                        ui.add_enabled_ui(editable, |ui| {
+                            let levels = LevelsView {
+                                levels: &doc.tone.levels,
+                                pick,
+                                histogram,
+                                gray,
+                            };
+                            let (changed, body) =
+                                tool_panel(ui, levels_panel, doc.tone.levels.on, |ui| {
+                                    levels_ui(ui, &levels)
+                                });
+                            panel_change = changed;
+                            levels_change = body.flatten();
+                        });
+                        ui.separator();
+                        egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
+                            .default_open(false)
+                            .show(ui, |ui| film_change = film_setup_ui(ui, &film));
+                    });
+                });
+        }
+
+        if let Some(change) = panel_change {
+            let edit: Box<dyn FnOnce(&mut EditDoc)> = match change {
+                PanelChange::On(on) => Box::new(move |doc| doc.tone.levels.on = on),
+                PanelChange::Reset => Box::new(|doc| {
+                    let on = doc.tone.levels.on;
+                    doc.tone.levels = Levels {
+                        on,
+                        ..Levels::default()
+                    };
+                }),
+            };
+            self.act(Action::Edit(edit), effects);
+        }
+        match levels_change {
+            None => {}
+            Some(LevelsChange::Pick(pick)) => self.levels_pick = pick,
+            Some(LevelsChange::Set {
+                channel,
+                value,
+                dragging,
+            }) => {
+                let edit = move |doc: &mut EditDoc| {
+                    *channel_mut(&mut doc.tone.levels, channel) = value;
+                };
+                match dragging {
+                    true => {
+                        let actions = self.drag.step(|| self.session.drag_token(), "levels", edit);
+                        for action in actions {
+                            self.act(action, effects);
+                        }
+                    }
+                    false => self.act(Action::Edit(Box::new(edit)), effects),
+                }
             }
-        };
-        let mut change = None;
-        egui::Panel::left("film_setup_panel")
-            .resizable(false)
-            .default_size(230.0)
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                change = film_setup_ui(ui, &view);
-            });
-        let action = match change {
+            // The eyedroppers and the clipping overlay: Task 12.
+            Some(LevelsChange::Eyedropper(_) | LevelsChange::ShowClipping(_)) => {}
+        }
+        let action = match film_change {
             None => return,
             Some(FilmSetupChange::ProfileFromFile) => {
                 let picked = rfd::FileDialog::new()
@@ -966,7 +1070,7 @@ impl eframe::App for PhotoEditorApp {
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
-        self.film_setup(ui, &mut effects);
+        self.tool_panels(ui, &mut effects);
         self.thumbnail_strip(ui, &ctx, &mut effects);
 
         let mut histogram_wanted = None;

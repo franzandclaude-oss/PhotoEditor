@@ -2,4 +2,7 @@
 
 pub mod banners;
 pub mod film_setup;
+pub mod histogram;
+pub mod levels;
+pub mod tool_panel;
 pub mod versions;

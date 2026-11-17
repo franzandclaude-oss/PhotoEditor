@@ -203,3 +203,49 @@ fn an_undo_back_to_a_document_asks_for_it_again() {
     w.settle("A's histogram", |w| shown_is(w, &a));
     assert_eq!(asked(&w), 2);
 }
+
+/// What the panel draws (Task 11): the kept histogram, only while it is
+/// of the document, version, opening and photo on screen.
+#[test]
+fn a_histogram_is_shown_only_while_it_is_current() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 600, 400);
+    w.open(&scan);
+    let shown_pixels = |w: &World| {
+        let view = w.session.view();
+        view.photo.unwrap().current_histogram().map(|h| h.pixels)
+    };
+    assert_eq!(shown_pixels(&w), None, "nothing is kept yet");
+
+    let (a, renderer) = open_photo(&w, 0);
+    ask(&mut w, &a, renderer.clone());
+    assert_eq!(shown_pixels(&w), Some(600 * 400));
+
+    // An edit makes it the histogram of another document: not shown, though
+    // it is still kept for when its replacement comes.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.tone.levels.master.gamma = 1.4
+    })));
+    assert!(shown_is(&w, &a), "still kept");
+    assert_eq!(shown_pixels(&w), None, "but it is not of this document");
+    let (b, _) = open_photo(&w, 0);
+    ask(&mut w, &b, renderer.clone());
+    assert_eq!(shown_pixels(&w), Some(600 * 400), "the new one is");
+
+    // Back to the first document by an undo: its histogram is gone, the
+    // second's is not of it.
+    w.act(Action::Undo);
+    assert_eq!(shown_pixels(&w), None);
+    w.act(Action::Redo);
+    assert_eq!(
+        shown_pixels(&w),
+        Some(600 * 400),
+        "and redone to the second"
+    );
+
+    // Another version of the photo: its own document, so not shown.
+    w.act(Action::AddVersion("Two".into()));
+    assert_eq!(shown_pixels(&w), None);
+    w.act(Action::SwitchVersion(0));
+    assert_eq!(shown_pixels(&w), Some(600 * 400), "and back to its own");
+}
