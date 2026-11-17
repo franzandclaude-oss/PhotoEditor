@@ -4,7 +4,7 @@ The plain-English companion to `2026-11-14-stage-2-handover.md`. Started 15 Nove
 
 ## PC test watcher
 
-The latest automatic check on the Windows PC: the version called `c84118b`, checked at 16:18 on 17 November 2026.
+The latest automatic check on the Windows PC: the version called `be43781`, checked at 17:00 on 17 November 2026.
 
 - Code layout check: passed.
 - Code quality check: passed.
@@ -13,7 +13,7 @@ The latest automatic check on the Windows PC: the version called `c84118b`, chec
 
 Billy's notes predicted 761 passing, none failing and 4 skipped on this PC. The result **matches**.
 
-This version includes the dragging, the panels and Levels, with the fixes from their review. Their forty-five new automatic tests all pass on this PC. Trying them by hand, and the speed measurements, still need a person and a quiet machine and are not part of this automatic check.
+Since the last check, only notes changed (Billy's speed measurements on a larger scan); the program itself did not. Everything still passes on this PC. Trying them by hand, and the speed measurements, still need a person and a quiet machine and are not part of this automatic check.
 
 ## What has been done: the first job of stage 2
 
