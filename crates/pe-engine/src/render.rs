@@ -491,15 +491,13 @@ impl Renderer {
             for ox in x0..=x1 {
                 let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
                 let (tx, ty) = (sx / TILE, sy / TILE);
-                if !held
-                    .as_ref()
-                    .is_some_and(|(hx, hy, _)| (*hx, *hy) == (tx, ty))
-                {
-                    let tile = self.working_tile_in(&profile, TileId { level, tx, ty })?;
-                    held = Some((tx, ty, tile));
-                }
-                let Some((_, _, tile)) = &held else {
-                    continue;
+                let tile = match &held {
+                    Some((hx, hy, tile)) if (*hx, *hy) == (tx, ty) => Arc::clone(tile),
+                    _ => {
+                        let tile = self.working_tile_in(&profile, TileId { level, tx, ty })?;
+                        held = Some((tx, ty, Arc::clone(&tile)));
+                        tile
+                    }
                 };
                 let tile_w = TILE.min(src_w - tx * TILE);
                 let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;

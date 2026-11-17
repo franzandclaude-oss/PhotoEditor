@@ -647,10 +647,23 @@ struct OpenPhoto {
 /// A live use of an image tool, and the order of its samples (S2-M3).
 struct LiveUse {
     live: LiveToolUse,
-    /// The number the next sample asked for gets.
+    /// The number the next sample asked for gets. Only the reply to the
+    /// newest sample asked for counts (decision 101).
     next_seq: u64,
-    /// The newest reply taken: an older one is dropped.
-    taken: Option<u64>,
+}
+
+/// A reply to a sample, taken in by the worker's results and judged only
+/// when the pump is over (decision 101): nothing a later result of the same
+/// pump does to the document, the photo or the tool use can then be missed.
+struct PendingSample {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+    tool_use: ToolUse,
+    seq: u64,
+    purpose: SamplePurpose,
+    trace: ToneTrace,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -796,7 +809,7 @@ pub struct Session {
     /// The numbers tool uses are given.
     next_tool_use: u64,
     /// Samples that are still wanted, for the window at the next pump.
-    sampled: Vec<Effect>,
+    sampled: Vec<PendingSample>,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
     exports: Exports,
@@ -1076,7 +1089,6 @@ impl Session {
                     photo.tool_uses.push(LiveUse {
                         live: LiveToolUse { id, purpose },
                         next_seq: 1,
-                        taken: None,
                     });
                 }
             }
@@ -1282,7 +1294,8 @@ impl Session {
             .collect();
         self.drop_questions_for_closed_photos();
         effects.append(&mut self.exports.checked);
-        effects.append(&mut self.sampled);
+        let wanted = self.wanted_samples();
+        effects.extend(wanted);
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
         }
@@ -1290,6 +1303,44 @@ impl Session {
             effects.push(Effect::Repaint);
         }
         effects
+    }
+
+    /// The replies to samples that are still wanted, as effects, once the
+    /// pump has taken in everything (B5, S2-M3, decisions 95 and 101). A
+    /// reply is wanted only if everything it was asked for is still so as
+    /// the window will find it: the photo, its opening, the version and the
+    /// document (by pointer) are the open photo's and it is not frozen; its
+    /// tool use is live, by its purpose's lifetime; it is the reply to the
+    /// newest sample asked for that use; and, for a curve point, its drag is
+    /// still open. A reply never opens a drag.
+    fn wanted_samples(&mut self) -> Vec<Effect> {
+        let pending = std::mem::take(&mut self.sampled);
+        let Some(open) = self.open.as_ref().filter(|open| !open.frozen) else {
+            return Vec::new();
+        };
+        pending
+            .into_iter()
+            .filter(|reply| {
+                let current = open.state.photo == reply.photo
+                    && open.generation == reply.opening
+                    && open.state.current_version() == reply.version
+                    && Arc::ptr_eq(open.state.doc(), &reply.doc);
+                let drag_open = match reply.purpose {
+                    SamplePurpose::CurvePoint { drag, .. } => open.drag == Some(drag),
+                    _ => true,
+                };
+                let newest = open.tool_uses.iter().any(|used| {
+                    used.live.id == reply.tool_use
+                        && used.live.purpose.kind() == reply.purpose.kind()
+                        && used.next_seq == reply.seq + 1
+                });
+                current && drag_open && newest
+            })
+            .map(|reply| Effect::Sampled {
+                purpose: reply.purpose,
+                trace: reply.trace,
+            })
+            .collect()
     }
 
     /// Everything the window draws from.
@@ -1993,34 +2044,16 @@ impl Session {
                 trace,
             } => {
                 self.sample_results += 1;
-                // Wanted only if everything it was asked for is still so
-                // (B5, S2-M3): the photo, its opening, the version and the
-                // document as they are now; its tool use still live, by its
-                // purpose's lifetime; no newer reply for the same use taken
-                // already; and, for a curve point, its drag still open. A
-                // reply never opens a drag.
-                let Some(open) = self.open.as_mut().filter(|open| !open.frozen) else {
-                    return;
-                };
-                let current = open.state.photo == photo
-                    && open.generation == opening
-                    && open.state.current_version() == version
-                    && Arc::ptr_eq(open.state.doc(), &doc);
-                let drag_open = match purpose {
-                    SamplePurpose::CurvePoint { drag, .. } => open.drag == Some(drag),
-                    _ => true,
-                };
-                let used = open.tool_uses.iter_mut().find(|used| {
-                    used.live.id == tool_use && used.live.purpose.kind() == purpose.kind()
+                self.sampled.push(PendingSample {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    tool_use,
+                    seq,
+                    purpose,
+                    trace,
                 });
-                if let Some(used) = used
-                    && current
-                    && drag_open
-                    && used.taken.is_none_or(|newest| seq > newest)
-                {
-                    used.taken = Some(seq);
-                    self.sampled.push(Effect::Sampled { purpose, trace });
-                }
             }
             Done::Histogram {
                 photo,

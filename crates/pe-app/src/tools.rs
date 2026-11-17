@@ -9,9 +9,10 @@ use crate::drag::{DragDriver, DragToken};
 use crate::panels::levels::{
     Eyedropper, GAMMA_MAX, GAMMA_MIN, GAP, LevelsChange, ToolKind, channel_mut,
 };
-use crate::session::Action;
+use crate::session::{Action, Effect, Session};
 use pe_engine::encode::{decode, encode_f64};
 use pe_engine::{EditDoc, Levels, LevelsChannel, Overlay, ToneTrace, colour::luminance_f32};
+use std::time::Instant;
 
 /// One use of an image tool (S2-M3). Its lifetime depends on what it is
 /// for (S2-M3-R1):
@@ -141,8 +142,9 @@ pub fn levels_eyedropper(
             }
             Ok(())
         }
-        // Not offered on a grey scan, where there is one channel.
-        Eyedropper::Grey if gray => Err(GREY_ON_GREY),
+        // Not offered on a grey scan, where there is one channel: nothing
+        // to neutralise.
+        Eyedropper::Grey if gray => Ok(()),
         Eyedropper::Grey => {
             let target = f64::from(luminance_of(sample));
             let mut gammas = [0.0f32; 3];
@@ -177,6 +179,11 @@ pub fn handle_sample(
     purpose: SamplePurpose,
     trace: ToneTrace,
 ) -> SampleOutcome {
+    // A sample that isn't a number says nothing to act on (an edit made
+    // from it would be made from a clamp of nothing).
+    if !trace.levels_in.iter().all(|v| v.is_finite()) {
+        return SampleOutcome::Nothing;
+    }
     match purpose {
         SamplePurpose::Eyedropper(ToolKind::Levels, which) => {
             // Said before the edit is made, from the document as it is.
@@ -287,6 +294,52 @@ pub fn eyedropper_in_use(uses: &[LiveToolUse]) -> Option<(ToolUse, ToolKind, Eye
     })
 }
 
+/// What the window's note under the eyedropper buttons does after the
+/// samples that came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteChange {
+    Keep,
+    Clear,
+    Say(&'static str),
+}
+
+/// What the window does with the `Effect::Sampled`s in `effects`, which it
+/// takes out of the list: each is turned into an edit worked out on the
+/// document as it is when made (or into what the eyedropper has to say),
+/// and acted on `session`. The window and the tests run this same code.
+pub fn take_samples(session: &mut Session, effects: &mut Vec<Effect>, now: Instant) -> NoteChange {
+    let mut sampled = Vec::new();
+    effects.retain(|effect| match effect {
+        Effect::Sampled { purpose, trace } => {
+            sampled.push((*purpose, *trace));
+            false
+        }
+        _ => true,
+    });
+    let mut note = NoteChange::Keep;
+    for (purpose, trace) in sampled {
+        let (doc, gray) = {
+            let view = session.view();
+            let Some(photo) = &view.photo else {
+                continue;
+            };
+            (
+                (**photo.state.doc()).clone(),
+                photo.scan.level0.channels == 1,
+            )
+        };
+        match handle_sample(&doc, gray, purpose, trace) {
+            SampleOutcome::Edit(edit) => {
+                note = NoteChange::Clear;
+                effects.extend(session.act(Action::Edit(edit), now));
+            }
+            SampleOutcome::Message(why) => note = NoteChange::Say(why),
+            SampleOutcome::Nothing => {}
+        }
+    }
+    note
+}
+
 /// What Esc does: puts down every image tool in use, and ends the drag that
 /// is open, if any (so an Alt-drag's overlay goes off with it; the edits
 /// the drag has made stay, as one undo step). Nothing when neither is.
@@ -300,9 +353,6 @@ pub fn escape_actions(open_drag: Option<DragToken>, tool_in_use: bool) -> Vec<Ac
     }
     actions
 }
-
-/// What it says when asked for a grey point on a grey scan.
-const GREY_ON_GREY: &str = "A grey scan has no colour to neutralise";
 
 /// A sample value on the scale 0..=1; one that isn't a number is 0.
 fn unit(v: f32) -> f32 {
@@ -448,6 +498,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_that_is_not_a_number_makes_no_edit() {
+        let doc = EditDoc::default();
+        for which in [Eyedropper::Black, Eyedropper::Grey, Eyedropper::White] {
+            let purpose = SamplePurpose::Eyedropper(ToolKind::Levels, which);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for at in 0..3 {
+                    let mut levels_in = [0.4; 3];
+                    levels_in[at] = bad;
+                    let out = handle_sample(&doc, false, purpose, trace(levels_in));
+                    assert!(
+                        matches!(out, SampleOutcome::Nothing),
+                        "{which:?} {bad} in channel {at}"
+                    );
+                }
+            }
+        }
+        // A real one still makes an edit.
+        let purpose = SamplePurpose::Eyedropper(ToolKind::Levels, Eyedropper::Black);
+        let out = handle_sample(&doc, false, purpose, trace([0.1, 0.2, 0.3]));
+        assert!(matches!(out, SampleOutcome::Edit(_)));
+    }
+
+    #[test]
     fn black_eyedropper_sets_input_blacks() {
         let mut levels = Levels::default();
         levels_eyedropper(
@@ -511,7 +584,10 @@ mod tests {
         }
         // The grey point isn't offered, and does nothing if asked.
         let before = levels.clone();
-        assert!(levels_eyedropper(&mut levels, true, Eyedropper::Grey, &trace([0.5; 3])).is_err());
+        assert_eq!(
+            levels_eyedropper(&mut levels, true, Eyedropper::Grey, &trace([0.5; 3])),
+            Ok(())
+        );
         assert_eq!(levels, before);
     }
 

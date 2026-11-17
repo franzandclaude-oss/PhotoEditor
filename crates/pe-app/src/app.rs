@@ -27,8 +27,8 @@ use crate::shortcuts::{Command, take_commands};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
 use crate::tools::{
-    ClippingControl, SampleOutcome, SamplePurpose, escape_actions, eyedropper_in_use,
-    handle_sample, image_tool, levels_change_actions,
+    self, ClippingControl, NoteChange, SamplePurpose, escape_actions, eyedropper_in_use,
+    image_tool, levels_change_actions,
 };
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
@@ -590,33 +590,10 @@ impl PhotoEditorApp {
     /// edit worked out on the document as it is now, or into what the
     /// eyedropper has to say (Task 12).
     fn take_samples(&mut self, effects: &mut Vec<Effect>) {
-        let mut sampled = Vec::new();
-        effects.retain(|effect| match effect {
-            Effect::Sampled { purpose, trace } => {
-                sampled.push((*purpose, *trace));
-                false
-            }
-            _ => true,
-        });
-        for (purpose, trace) in sampled {
-            let (doc, gray) = {
-                let view = self.session.view();
-                let Some(photo) = &view.photo else {
-                    continue;
-                };
-                (
-                    (**photo.state.doc()).clone(),
-                    photo.scan.level0.channels == 1,
-                )
-            };
-            match handle_sample(&doc, gray, purpose, trace) {
-                SampleOutcome::Edit(edit) => {
-                    self.eyedropper_note = None;
-                    self.act(Action::Edit(edit), effects);
-                }
-                SampleOutcome::Message(note) => self.eyedropper_note = Some(note),
-                SampleOutcome::Nothing => {}
-            }
+        match tools::take_samples(&mut self.session, effects, Instant::now()) {
+            NoteChange::Keep => {}
+            NoteChange::Clear => self.eyedropper_note = None,
+            NoteChange::Say(note) => self.eyedropper_note = Some(note),
         }
     }
 

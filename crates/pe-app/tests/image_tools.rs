@@ -15,6 +15,7 @@ use pe_app::photo_state::Resolution;
 use pe_app::session::{Action, Effect};
 use pe_app::tools::{
     CurveChannel, LiveToolUse, SampleOutcome, SamplePurpose, ToolUse, handle_sample,
+    take_samples as take_samples_now,
 };
 use pe_app::worker::{Job, JobKind, SAMPLE_RADIUS};
 use pe_engine::{EditDoc, Levels, ToneTrace};
@@ -78,17 +79,11 @@ fn sampled(w: &World) -> Vec<(SamplePurpose, ToneTrace)> {
 }
 
 /// What the window does with the samples that have come: an edit, against
-/// the document as it is now. The same code the window runs.
+/// the document as it is now. The window's own code (`tools::take_samples`).
 fn take_samples(w: &mut World) -> usize {
-    let taken = sampled(w);
-    w.effects.retain(|e| !matches!(e, Effect::Sampled { .. }));
-    for (purpose, trace) in &taken {
-        let doc = (**w.state().doc()).clone();
-        if let SampleOutcome::Edit(edit) = handle_sample(&doc, false, *purpose, *trace) {
-            w.act(Action::Edit(edit));
-        }
-    }
-    taken.len()
+    let taken = sampled(w).len();
+    take_samples_now(&mut w.session, &mut w.effects, w.now);
+    taken
 }
 
 fn levels(w: &World) -> Levels {
@@ -103,6 +98,16 @@ fn wait_replies(w: &mut World, n: u64) {
 /// The open photo's own fields, for asking the worker directly, as a late
 /// reply would come.
 fn sample_job(w: &World, tool_use: ToolUse, seq: u64, purpose: SamplePurpose) -> Job {
+    sample_job_at(w, tool_use, seq, purpose, [100, 100])
+}
+
+fn sample_job_at(
+    w: &World,
+    tool_use: ToolUse,
+    seq: u64,
+    purpose: SamplePurpose,
+    at: [u32; 2],
+) -> Job {
     let view = w.session.view();
     let photo = view.photo.unwrap();
     Job::Sample {
@@ -114,9 +119,24 @@ fn sample_job(w: &World, tool_use: ToolUse, seq: u64, purpose: SamplePurpose) ->
         seq,
         renderer: Arc::downgrade(photo.renderer),
         level: 0,
-        at: [100, 100],
+        at,
         purpose,
     }
+}
+
+/// The samples the session asks the worker for are not made (they fail at
+/// their start), so that what the test submits itself is all that comes
+/// back, in the order and at the time it chooses. `n` samples are asked.
+fn ask_unanswered(w: &mut World, tool_use: ToolUse, purpose: SamplePurpose, n: usize) {
+    for i in 0..n {
+        w.jobs.fail_nth(JobKind::Sample, i, "not made");
+    }
+    for _ in 0..n {
+        ask(w, tool_use, purpose);
+    }
+    w.settle("the asked samples to start", |w| {
+        w.jobs.count(JobKind::Sample) == n
+    });
 }
 
 // ----------------------------------------------------------------- replies
@@ -165,7 +185,13 @@ fn a_levels_eyedropper_click_completes_after_release() {
 }
 
 #[test]
-fn stale_sample_is_ignored_after_switch() {
+// What this shows: a sample out when another photo opens changes nothing.
+// (The plan's `stale_sample_is_ignored_after_switch`, a reply that arrives
+// for the wrong photo, is the photo and version rows of
+// `a_sample_for_another_photo_version_or_document_is_dropped`: here the
+// reply never arrives, since the old photo's renderer goes with it and the
+// tile cache then names the other scan.)
+fn a_sample_in_flight_during_a_photo_switch_changes_nothing() {
     let (mut w, _a) = open_photo();
     let b = w.scan("b.tif", 720, 500);
     let tool = begin(&mut w, BLACK);
@@ -190,12 +216,13 @@ fn stale_sample_is_ignored_after_switch() {
 fn a_sample_for_another_photo_version_or_document_is_dropped() {
     let (mut w, _a) = open_photo();
     let tool = begin(&mut w, BLACK);
-    let seq = std::cell::Cell::new(0u64);
+    // One sample is asked (and not made): its number, 1, is the newest, so
+    // the replies below are dropped for their own fault and no other.
+    ask_unanswered(&mut w, tool, BLACK, 1);
     let offer = |w: &mut World, make: &dyn Fn(Job) -> Job| -> bool {
-        seq.set(seq.get() + 1);
         let before = sampled(w).len();
         let results = w.session.sample_results();
-        let job = make(sample_job(w, tool, seq.get(), BLACK));
+        let job = make(sample_job(w, tool, 1, BLACK));
         w.session.worker().submit(job);
         wait_replies(w, results + 1);
         sampled(w).len() > before
@@ -233,11 +260,10 @@ fn a_sample_for_another_photo_version_or_document_is_dropped() {
         "another version's"
     );
     // A document edited away: the reply is for the one before.
-    let old = sample_job(&w, tool, 100, BLACK);
+    let old = sample_job(&w, tool, 1, BLACK);
     w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
         doc.tone.levels.red.gamma = 1.4
     })));
-    seq.set(100);
     let before = sampled(&w).len();
     let results = w.session.sample_results();
     w.session.worker().submit(old);
@@ -302,9 +328,10 @@ fn a_sample_after_another_tool_makes_no_edit() {
 fn replies_out_of_order_keep_the_newest() {
     let (mut w, _a) = open_photo();
     let tool = begin(&mut w, BLACK);
-    // The newer reply comes first, then the older one, as two samples on
-    // two threads may finish. The first is not turned into an edit, so the
-    // document stays the one both were asked for.
+    // Three presses; their replies come in the order the test chooses. Only
+    // the newest press's counts, whenever it comes and whatever came
+    // before (decision 101).
+    ask_unanswered(&mut w, tool, BLACK, 3);
     let mut results = 0;
     let mut deliver = |w: &mut World, seq: u64| -> usize {
         results += 1;
@@ -313,10 +340,106 @@ fn replies_out_of_order_keep_the_newest() {
         wait_replies(w, results);
         sampled(w).len()
     };
-    assert_eq!(deliver(&mut w, 5), 1, "the newest is taken");
-    assert_eq!(deliver(&mut w, 3), 1, "an older one is dropped");
-    assert_eq!(deliver(&mut w, 5), 1, "and so is the same one twice");
-    assert_eq!(deliver(&mut w, 6), 2, "a newer one still is taken");
+    assert_eq!(deliver(&mut w, 2), 0, "an older press's, first: dropped");
+    assert_eq!(deliver(&mut w, 1), 0, "the oldest's: dropped");
+    assert_eq!(deliver(&mut w, 3), 1, "the newest is taken");
+    assert_eq!(
+        deliver(&mut w, 2),
+        1,
+        "and an older one after it is dropped"
+    );
+}
+
+/// Two presses, both asked of the same document: the second's reply is the
+/// one that counts, whichever comes first, so the result doesn't depend on
+/// timing (decision 101). The first's edit would have changed the document
+/// and dropped the second's.
+#[test]
+fn only_the_newest_press_counts_whatever_the_order() {
+    let (mut w, _a) = open_photo();
+    let tool = begin(&mut w, BLACK);
+    let before = levels(&w);
+    w.jobs.hold(JobKind::Sample);
+    for x in [100, 300] {
+        w.act(Action::Sample {
+            tool_use: tool,
+            purpose: BLACK,
+            level: 0,
+            at: [x, 200],
+        });
+    }
+    w.settle("both samples to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 2
+    });
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 2);
+    let got = sampled(&w);
+    assert_eq!(got.len(), 1, "{:?}", w.effects);
+    // It is the second press's.
+    let expected = {
+        let view = w.session.view();
+        let photo = view.photo.unwrap();
+        photo
+            .renderer
+            .sample(photo.state.doc(), 0, 300, 200, 2)
+            .unwrap()
+    };
+    assert_eq!(got[0].1, expected);
+    take_samples(&mut w);
+    assert_ne!(levels(&w), before, "the edit was made");
+}
+
+/// A sample and a later result of the same pump (a profile file read) that
+/// changes the document: the sample was traced under the old profile, so
+/// its edit is not made on the new document (decision 95).
+#[test]
+fn a_sample_is_dropped_when_a_profile_arrives_after_it_in_the_same_pump() {
+    let (mut w, _a) = open_photo();
+    let profile = w.root.path().join("colour.icc");
+    std::fs::write(&profile, pe_color::IccProfile::adobe_rgb().bytes()).unwrap();
+    let tool = begin(&mut w, BLACK);
+    let before = levels(&w);
+    w.jobs.hold(JobKind::Sample);
+    w.jobs.hold(JobKind::ReadProfile);
+    ask(&mut w, tool, BLACK);
+    w.act(Action::ChooseProfileFile(profile));
+    w.settle("both jobs to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1 && w.jobs.waiting(JobKind::ReadProfile) == 1
+    });
+    // The sample finishes first, the profile second, and neither is taken
+    // in until one pump takes both.
+    let waiting = |w: &World, n: usize| w.session.worker().results_waiting() == n;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    w.jobs.release(JobKind::Sample);
+    while !waiting(&w, 1) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sample never came"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    w.jobs.release(JobKind::ReadProfile);
+    while !waiting(&w, 2) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the profile never came"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    w.pump();
+    assert!(
+        matches!(
+            w.state().doc().input_profile,
+            pe_engine::InputProfileChoice::Custom { .. }
+        ),
+        "the profile was applied in that pump"
+    );
+    assert!(sampled(&w).is_empty(), "{:?}", w.effects);
+    assert_eq!(
+        levels(&w),
+        before,
+        "no point measured under the old profile"
+    );
 }
 
 // ------------------------------------------------------ lifetimes by purpose
