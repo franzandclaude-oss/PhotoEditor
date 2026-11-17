@@ -237,6 +237,13 @@ You asked for the graph in the Levels panel to work like Photoshop's, and Billy 
   - **Small things seen on the way:** you can pan the photo right off the screen; the top bar puts *Export…* on a second line when the window is narrower or a long message shows; clicking just outside the picture with an eyedropper does nothing. Billy has noted these for the Mac.
   - **How quick the drag feels** can't be judged by a script; the speed figures above are the measure.
 
+**Done on the PC (17 November, later): the milestone check, the PC's part.**
+- **All the automatic tests:** 812 pass, none fail, 4 are skipped, as before.
+- **Levels against Photoshop: they match.** The plan asked you to compare by eye; Billy compared by number instead. He put the same Levels settings (on the overall picture, on red and on blue) on `Lots.tif` in the editor and in Photoshop, on exactly the same starting picture, and compared every pixel. They differ by about a hundredth of one brightness step (out of 255) on average, and never by a whole step. Applied in the other order (the overall setting first, then the colours) they'd be up to 28 steps apart, so this also shows the editor applies them in the same order as Photoshop: each colour first, then the overall setting.
+- **Not done yet:** reading how fast the picture redraws in the window itself while dragging. The window has to be in front of everything for that, and you were using the screen. The background speed test at this point gave 13.6 to 34.8 updates a second (as in "Made on the PC").
+- **Seen on the way:** Photoshop warns that this PC is low on room (about 40 GB free; it likes 100 GB). The editor's build folder takes 31 GB of that and can be cleared if room is needed; it is rebuilt when next needed.
+- **Still to do on the Mac:** the same milestone check there.
+
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
 - **Pictures:** the 21 samples are untouched, and every check picture, the two new tone ones included, matches the Mac exactly.

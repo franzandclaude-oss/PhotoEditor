@@ -231,3 +231,27 @@ The handover's On the PC step 14.4, on the laptop, release build, Billy driving 
 - **Eyedroppers on `Lots.tif`:** *Black* on the darkest spot gave black points red 19, green 17, blue 8; *White* on the brightest, red 246, blue 198. *Grey* on a cloud mid-tone took that spot from 199, 199, 146 to 197, 196, 197 on screen. On the grey strip, *Black* gave a master black of 43.
 - **The clipping overlay** (pure red and pure blue counted over the picture at fit, every other pixel): Alt-dragging white to 180, 28,609 red; then black to 67, 38,926 red and 1,247 blue; *Clip* gives exactly the same counts. With the overlay off, the same edit shows 308 pure-red pixels of the photo's own (the rose).
 - **Export with the overlay on** (8-bit TIFF, 2285 × 1517): no marks. 6,619 pure-red pixels, all inside the rose, 3 pure-blue; the corner that is solid red on screen averages 215, 245, 189.
+
+## Windows: Levels against Photoshop (call C6) (17 November, at `fd357bc`)
+
+### In plain English
+
+The same Levels settings were put on the same photo by the editor and by Photoshop. The two pictures differ by about a hundredth of one step of brightness (out of 255) on average, and never by a whole step. So the editor's Levels does what Photoshop's does, including the order it applies the colour channels and the overall setting in.
+
+### What was run
+
+- A profile made for the check: ProPhoto RGB's primaries and white with the sRGB curve (made from the project's `prophoto.icc`, the three curves changed to ICC parametric type 3). A file in it holds exactly the perceptual values the editor's Levels works on, so Photoshop's Levels sees the same numbers.
+- `Lots.tif` (2285 x 1517, 8-bit colour) exported by the engine (a scratch example built on `open_bench`, not committed) at original size, 16-bit, uncompressed, in that profile: once with no tone, once with Levels master 20 / 220 / gamma 0.80 / output 10 to 245, red 30 / 230 / gamma 1.40, blue gamma 0.70 (green untouched).
+- Photoshop 2027, by script, opened the untouched export (profile kept, 16-bit) and applied the same numbers four ways: one Levels step with the master listed first, one with it listed last, two steps (colours then master), two steps (master then colours). Saved as 16-bit TIFF.
+- Compared pixel by pixel, all three channels, in 8-bit steps.
+
+### Results (difference from the editor's export, in 0-255 steps)
+
+| Photoshop | Mean | 99% within | Worst |
+|---|---|---|---|
+| One Levels step (as its dialog), master listed first | 0.014 | 0.047 | 0.80 |
+| One Levels step, master listed last | 0.014 | 0.047 | 0.80 |
+| Colours, then master (two steps) | 0.015 | 0.051 | 0.81 |
+| Master, then colours (two steps) | 5.555 | 13.32 | 27.84 |
+
+The editor's export against the Levels formula applied to its own untouched export, colours first: mean 0.002, worst 0.01 (the 16-bit rounding). With the master first: mean 5.55, worst 27.8. Photoshop's single step, which is what its dialog does, matches colours first whichever way its list is ordered. Its small remaining difference is its own 15-bit working precision, largest where the gamma 1.40 curve is steepest.
