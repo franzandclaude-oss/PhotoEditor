@@ -137,3 +137,32 @@ The same bench at 1920 × 1080, release, nothing else running. Each run once wit
 - **Against the target (15 a second on the laptop):** met for `BAD.tif` with the full tone (19.0) and for the strip (30 to 59); **missed** for `Lots.tif` (13.4 to 13.8 full, 9.8 Levels only) and for `BAD.tif` with Levels alone (14.2 to 14.4). Recorded, not relaxed. Against step 8 on the PC (4.8 / 5.0 full, 8.0 / 8.2 Levels only, 12 the strip), the full redraw with no tone fell from 96 to 160 ms to 11 to 20 ms; the tone stage now takes 78 to 93% of a colour redraw.
 - **In the app:** "fast display: on"; `BAD.tif` open to sharp 1.06 s, tiles drawn 4, failed 0.
 - **The one failing test** (`fast_display_gives_the_same_bits_on_every_system`, 693 passed, 1 failed, 4 ignored): the test's own input values came out differently on Windows, not the fast path (stage 2 handover, decision 63). Fixed in the test at `bb167a3`, `FAST_DISPLAY_BITS` unchanged; to be confirmed on the PC (handover, On the PC step 10: 694 passed, 0 failed, 4 ignored expected).
+
+## Task 9 Step 4.6: softer only when needed (Mac)
+
+### In plain English
+
+On 17 November Ste chose "softer only when needed". While you drag, the picture stays sharp as long as each redraw keeps up (lands within two frames of the screen, 30 a second). Only when two redraws in a row can't does it switch to half detail, and it goes sharp again the moment you pause. On the Mac the long strip now stays sharp all the way, at the screen's own limit of 60 a second. The colour scans go to half detail after the first two redraws of a drag: with Levels alone they then reach 51 to 58 a second, past the target of 30; with several tools on, 18 and 25, still short of it. The target is not changed.
+
+### What was run
+
+As before (`redraw_bench`, 1920 × 1080 at fit, sRGB screen, histogram stand-in on), the seven runs of the handover's On the PC step 11 (`BAD.tif` with Levels alone twice), one at a time with nothing else heavy running, on the Mac (10 cores, 9 drawing tiles), 17 November, at `16b00a8`. The rule: `SLOW_REDRAW` 42 ms and two slow sharp redraws in a row (handover, decision 65).
+
+### Edits drawn a second
+
+| Scan | Tone | Edits drawn a second | Of them at the coarser level | Median edit to drawn: sharp (edits) / coarser |
+|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | full | **17.8** | 87 of 89 | 200 ms (2) / 50 ms |
+| | Levels only | **51.4** | 255 of 257 | 87 ms (2) / 16.7 ms |
+| `120-colour/BAD.tif` | full | **25.2** | 124 of 126 | 150 ms (2) / 34 ms |
+| | Levels only | **57.8**; **56.0** in a second run | 287 of 289; 278 of 280 | 70 ms (2); 69 ms (2) / 16.7 ms |
+| the strip (`souped-bw/22 - … Nico_2.tif`) | full | **59.6** | **none** (0 of 298) | 16.7 ms (298) / – |
+| | Levels only | **59.8** | **none** (0 of 299) | 16.7 ms (299) / – |
+
+- **As expected:** the strip never went coarser, in either tone; the colour scans went coarser after the drag's first two redraws in every run, `BAD.tif` with Levels alone in both. No edit drawn with a part missing.
+- **The two sharp edits** in each colour run are the drag's first two, the two slow ones in a row that turn it softer. Their median is of those two only, so it can't be compared with the sharp medians of the earlier runs, which were taken over whole drags.
+- **Against step 4's figures** (the 150 ms rule, at `29c8172`: `Lots.tif` 19.0 / 14.0, `BAD.tif` 7.8 to 11.6 / 17.4, the strip 59.6 / 49.6 to 59.8, full tone / Levels alone): Levels alone now goes softer and is three to four times as fast; `BAD.tif` with the full tone goes softer in every run (25.2), no longer one way or the other from run to run; `Lots.tif` with the full tone is about where it was (17.8 against 19.0). Levels alone is also above the 45 to 48 that coarser-first in every drag gave on 16 November; that was measured on top of `58e6213`, before step 4's review, so the two are not strictly comparable.
+- **Single redraws** (not changed by the rule): full redraw toned / with no tone, `Lots.tif` 196 / 23 ms (full) and 78 / 20 ms (Levels only), `BAD.tif` 136 / 17 ms and 57 to 60 / 20 to 21 ms, the strip 27 / 18 ms and 25 / 18 ms.
+- **Against the target (30 a second on the Mac):** met with Levels alone (51.4, 57.8, 56.0) and on the strip (59.6, 59.8); missed with the full tone (17.8 and 25.2, drawn softer). Recorded, not relaxed (handover, decision 64).
+
+Commit: `16b00a8` (the rule and its tests).

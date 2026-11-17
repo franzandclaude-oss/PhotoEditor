@@ -15,7 +15,7 @@ Billy's notes predicted 694 passing, none failing and 4 skipped on this PC. The 
 
 The failing test checks that the new fast way of drawing the picture on screen gives exactly the same numbers on the Mac and on Windows. On this PC it gave a different number. The more important check, that the pictures themselves still come out exactly as before, **passed**. Billy's notes already say what this combination most likely means: the difference is in the made-up colour settings the test builds for itself, not in how your photos are drawn. Billy should look at it before going on.
 
-**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped.
+**Billy looked into it on 17 November: it was the test, not the editor** (see "The failing test" below). The PC should now see 694 pass, none fail and 4 skipped; with your choice of 17 November built in as well (five new automatic tests, step 11 below), 699 pass, none fail and 4 skipped.
 
 ## What has been done: the first job of stage 2
 
@@ -133,6 +133,22 @@ You chose to speed things up before any slider is built. Billy tried the three a
 
 **Over to you.** As agreed, Billy has stopped here: you decide what happens next before any slider is built. Billy also made the three small fixes the last review asked for (one about counting half-detail redraws correctly when you zoom during a drag, two in the tests). All 698 automatic tests now pass on the Mac.
 
+## Your choice: sharp while it keeps up
+
+On 17 November you chose "softer only when needed", and to go on to the histogram, the Levels panel and the eyedroppers with the speed targets written down as they are, not lowered. Billy has built it on the Mac.
+
+While you drag a slider, the picture now stays sharp as long as it keeps up. Only on scans too big to keep up does it go a little softer while you drag, and only after two slow redraws in a row, so one odd slow moment (the computer busy with something else for an instant) doesn't soften the rest of your drag. The moment you pause, it is sharp again, and the next drag starts sharp.
+
+**Updates a second on the Mac now** (target 30):
+
+| Scan | Several tools | Levels alone |
+|---|---|---|
+| 35mm colour (`Lots.tif`) | 18, a little softer while dragging | **51**, a little softer while dragging |
+| 120 colour (`BAD.tif`) | 25, a little softer while dragging | **56 to 58**, a little softer while dragging |
+| the long black-and-white strip | **60**, sharp all the way | **60**, sharp all the way |
+
+So with Levels alone, and on the strip, the Mac now beats its target comfortably. With several tools on, the colour scans are still short of 30; as you agreed, that is written down, not hidden. Nothing about how your finished pictures look has changed, and all 703 automatic tests pass on the Mac.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -154,6 +170,8 @@ You chose to speed things up before any slider is built. Billy tried the three a
 9. **The faster drag on the laptop.** Billy brings the PC up to date and runs all the automatic tests (he expects 694 to pass and 4 to be skipped; worked out, not yet seen). The screen fingerprints must match the Mac's exactly; if they don't, he stops and reports. He runs the same test drive as in step 8, once as before and once with the PC's own screen profile, and opens `BAD.tif` with `--debug` to see whether the new line says "fast display: on". The new numbers come to you.
 
 10. **The failing test, again.** Billy brings the PC up to date, runs that one test, then all the automatic tests. He expects all 694 to pass now, with 4 skipped. If that test still fails, he stops and reports.
+
+11. **Your choice on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 699 to pass and 4 to be skipped; worked out, not yet seen). Then he runs the same test drive seven times: the three scans, each with several tools and with Levels alone, and `BAD.tif` with Levels alone a second time. The long strip should stay sharp all the way; if it ever goes softer, he stops and tells you. With Levels alone, the two colour scans should go a little softer while dragging and reach 15 updates a second or more. The numbers come to you.
 
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
@@ -179,6 +197,6 @@ You chose to speed things up before any slider is built. Billy tried the three a
 
 ## Still to come in stage 2
 
-- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on, and you decide what comes next before any slider is built.
+- Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.
