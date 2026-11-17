@@ -223,6 +223,12 @@ The three eyedropper buttons under the Levels graph now work, and so do the *Cli
 
 14. **Eyedroppers and clipped places on the laptop.** Once you've said this may be sent up, Billy brings the PC up to date and runs all the automatic tests (he expects 808 to pass and 4 to be skipped; worked out from the Mac's 812, not yet seen). Then the new tests on their own, and the check that the check pictures and the 21 samples haven't changed (they shouldn't: the marks are off unless asked for and never in exports). Then he tries it by hand on `Lots.tif` and a grey scan: the three eyedroppers (*Black*, *Grey*, *White*) on a colour scan and the two on a grey one; *Esc*; *Undo*; the Alt-drag showing red and blue marks and going when Alt or the mouse is let go; the *Clip* button; and an export with the marks showing, which must have none in the file. He writes down what he sees.
 
+**Done on the PC (17 November, steps 10 to 14 together, with the test watcher switched off):**
+- **The test that failed only on the PC now passes.** The Mac's fix works on Windows too.
+- **All the automatic tests:** 808 pass, none fail, 4 are skipped, exactly as expected. The new tests on their own all pass too, and the check pictures and the 21 samples haven't changed.
+- **Speed on the laptop (target 15 updates a second):** with Levels alone, `Lots.tif` makes 28 a second and `BAD.tif` 32; the long strip stays sharp all the way, at 42 a second with several tools on and 57 with Levels alone. With several tools on, `BAD.tif` makes 18 a second (past the target) and `Lots.tif` 13.4 (still short, the same as before). A histogram takes between 0.1 and 2.2 seconds and never holds up the picture.
+- **Still to do: the hand checks** (the drag, Levels, the eyedroppers and the clipped places, tried in the window). The PC's screen was locked, so Billy couldn't click in the app. Next time, with the screen unlocked.
+
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.
 - **Pictures:** the 21 samples are untouched, and every check picture, the two new tone ones included, matches the Mac exactly.

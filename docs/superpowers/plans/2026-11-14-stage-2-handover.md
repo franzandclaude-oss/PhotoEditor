@@ -134,6 +134,14 @@ Expected at this head (On the PC, step 13.1: Task 11 and its review): 761 passed
       - Zoom in with an eyedropper in use: the click samples the pixel under the pointer.
    Record the results here, in the results file and in the plain version.
 
+**Done on the PC, 17 November, at `589ec99`** (steps 10 to 14 together, at the head; the PC test watcher switched off first; release where the step says so):
+- *Step 10:* `cargo test -p pe-color --test fast_display`, dev and release: **8 passed**, `fast_display_gives_the_same_bits_on_every_system` among them, `FAST_DISPLAY_BITS` unchanged. Decision 63's fix works on Windows.
+- *The gates (steps 11.1 to 14.1):* fmt, clippy and licences pass. `cargo test --workspace --no-fail-fast`: **808 passed, 0 failed, 4 ignored**, as step 14.1 expected.
+- *The new tests alone (steps 11.1, 12.2, 13.2, 14.2), all pass:* `--lib view::pacing` 26; `--test pacing` 4 (3.5 s); `pe-engine --test render` 41; `--test histogram` 4; `--lib histogram` 7; `--lib the_document_whose_tiles_arrived` 1; `--test persistence drag` 14; `--test remembered_film` 4; `--lib drag::` 7; `--lib panels::` 33; `--test image_tools` 16; `--test clipping` 6; `--test pacing overlay` 1; `--lib tools::` 13; `--lib view::` 53. (The counts the steps give for `--lib histogram` (2) and `--lib panels::` (32) were for their own tasks; later tasks added to them.)
+- *Pictures unchanged (steps 12.3, 13.3, 14.3):* `git diff --exit-code crates/pe-engine/tests/golden/` no change; in release golden **9 of 9**, samples **21 of 21** (1 test).
+- *The bench (steps 11.2 and 12.4), in the results file ("Windows: softer only when needed, and the histogram"):* edits drawn a second, full tone / Levels alone: `Lots.tif` **13.4** / **28.4**; `BAD.tif` **18.4** / **32.6** and **31.6**; the strip **42.0** / **56.8**. As step 11.3 expected: the colour scans with Levels alone nearly all coarser and above 15; the strip with Levels alone 0 coarser, and with the full tone also 0 coarser (it did not go softer). **Target 15 missed only by `Lots.tif` with the full tone (13.4).** Histogram 2.2 s (`Lots.tif`) and 1.4 s (`BAD.tif`) with the full tone.
+- *By hand (steps 13.4 and 14.4):* **not yet done**: the PC's screen was locked, so the window could not be driven. To be done in the next session with the screen unlocked.
+
 
 ## Where things stand
 

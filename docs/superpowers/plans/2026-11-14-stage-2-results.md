@@ -200,3 +200,26 @@ Ste found some scans could be smoother during a drag in the new Levels panel, na
 - With Levels alone, the only tool in the panel so far, the Mac is above the target of 30. With the full tone it is short, as `Lots.tif` is (17.8 at `16b00a8`): the tone stage is 88% of a full redraw.
 - The bench has no GPU and no real window, so it cannot show everything felt on screen.
 - **Decision (Ste, 17 November): go on to Task 12; the speed is recorded, not relaxed.** Faster tone sums (for example on the GPU) are to be put to Ste again once the colour and curves panels let him drag with several tools in the real window.
+
+## Windows: softer only when needed, and the histogram (17 November, at `589ec99`)
+
+### In plain English
+
+On the laptop, with Levels alone, both colour scans now go to half detail during a drag and reach 28 to 33 updates a second, about twice the laptop's target of 15. The long strip stays sharp all the way, with Levels alone and with several tools on (42 and 57 a second). With several tools on, `BAD.tif` makes 18 a second, past the target, and `Lots.tif` 13.4, still short of it. A histogram takes 0.6 to 2.2 seconds on the laptop and never holds the picture up.
+
+### What was run
+
+The seven runs of the handover's On the PC step 11 (`BAD.tif` with Levels alone twice), which also give step 12's histogram lines: `redraw_bench`, release, 1920 × 1080 at fit, sRGB screen ("fast display on" in every run), the real histogram on. One at a time, nothing else running (the PC test watcher switched off first), on the PC (AMD Ryzen 5 5500U, 12 threads, 11 drawing tiles; 8 GB), 17 November, at the head `589ec99` (Task 12 and its reviews; the code of steps 11 and 12 is in it unchanged).
+
+| Scan | Tone | Edits drawn a second (target 15) | Of them coarser | Median edit to drawn: sharp (edits) / coarser | Histogram: made, each | Full redraw toned / no tone | Stage alone, one core |
+|---|---|---|---|---|---|---|---|
+| `35mm-colour/Lots.tif` | full | **13.4** | 65 of 67 | 234 ms (2) / 67 ms | 3, **2225 ms** | 223 / 16.5 ms | 1939 ms (559 ns/px) |
+| | Levels only | **28.4** | 140 of 142 | 100 ms (2) / 33 ms | 6, 907 ms | 87 / 16.3 ms | 691 ms (199 ns/px) |
+| `120-colour/BAD.tif` | full | **18.4** | 90 of 92 | 167 ms (2) / 50 ms | 4, **1421 ms** | 144 / 11.1 ms | 1218 ms (533 ns/px) |
+| | Levels only | **32.6**; **31.6** in a second run | 161 of 163; 156 of 158 | 67 ms (2); 67 ms (2) / 33 ms | 9, 573 ms; 9, 566 ms | 58 / 11 ms | 457 ms (200 ns/px) |
+| the strip (`souped-bw/22 - … Nico_2.tif`) | full | **42.0** | **none** (0 of 210) | 17.0 ms (210) / – | 43, 117 ms | 16.0 / 6.4 ms | 98 ms (87 ns/px) |
+| | Levels only | **56.8** | **none** (0 of 284) | 16.7 ms (284) / – | 47, 107 ms | 14.4 / 6.3 ms | 79 ms (70 ns/px) |
+
+- **As the handover expected (step 11.3):** `Lots.tif` and `BAD.tif` with Levels alone nearly all coarser, in both `BAD.tif` runs, and at or above 15 (28.4, 32.6, 31.6). The strip with Levels alone: 0 coarser. The strip with the full tone, which the handover said might go softer on the laptop: it did not (0 of 210; its sharp redraw, 17 ms, is well under the 42 ms threshold). No edit drawn with a part missing in any run.
+- **Against the target (15 a second on the laptop):** met everywhere except `Lots.tif` with the full tone, **13.4, missed**, the same figure as at `5647302` (Task 9 step 4, the 150 ms rule). It goes coarser after its first two edits, as on the Mac, but a coarser full-tone redraw of `Lots.tif` still takes about 67 ms on the laptop. Recorded, not relaxed.
+- **The histogram (step 12.4):** 2.2 s (`Lots.tif`) and 1.4 s (`BAD.tif`) with the full tone; 0.9 and 0.6 s with Levels alone; about 0.1 s on the strip. The laptop's stand-in was 1.2 to 2.7 s, so it is in that range. The drag is where step 4 left it or faster.
