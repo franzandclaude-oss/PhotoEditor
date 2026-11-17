@@ -189,10 +189,6 @@ impl Rig {
     fn black(&self) -> f32 {
         self.w.state().doc().tone.levels.master.in_black
     }
-
-    fn white(&self) -> f32 {
-        self.w.state().doc().tone.levels.master.in_white
-    }
 }
 
 /// Where a handle is dragged to, in steps along the strip, with a little
