@@ -389,4 +389,4 @@ So an older build refuses a format 3 file as too new and opens the photo read-on
 - Explain in plain language, short replies, one step at a time. The owner is not an engineer.
 - Every technical or review document gets a plain-English companion (`…-PLAIN.md`).
 - In documents the engineer is called **Billy**. The first plan review is "in-house"; the outside reviews are "independent".
-- Pushing needs Ste's go-ahead; merging into `main` needs his say-so after he accepts the stage.
+- Pushing needs Ste's go-ahead: **given standing on 17 November** for each finished, checked step on `stage-2-tone-colour` (gates passed, reviews done). Merging into `main` needs his say-so after he accepts the stage.
