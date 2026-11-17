@@ -4,16 +4,16 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `5171392`, 17 November 2026, 15:19 (+0000).
+Latest unattended run on the Windows PC: commit `c84118b`, 17 November 2026, 16:18 (+0000).
 
 - `cargo fmt --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace` (run with `--no-fail-fast`): passed, **716 passed, 0 failed, 4 ignored** (720 tests).
+- `cargo test --workspace` (run with `--no-fail-fast`): passed, **761 passed, 0 failed, 4 ignored** (765 tests).
 - `cargo deny check licenses`: passed (`licenses ok`).
 
-Expected at this head (On the PC, step 12.1: Task 10 and its review, from `1098c41` on): 716 passed, 0 failed, 4 ignored (720 tests). **Matches.**
+Expected at this head (On the PC, step 13.1: Task 11 and its review): 761 passed, 0 failed, 4 ignored (765 tests). **Matches.**
 
-- Task 10's fifteen new tests are in the count and pass in dev (`pe-app`'s lib: 203 passed). Task 11's hand check, the bench and the rest of step 12 were not run by the watcher.
+- Task 11's forty-five new tests are in the count and pass in dev (`pe-app`'s lib: 232 passed). Steps 13.2 to 13.4 (the new tests alone, the golden diff, the hand check) and the bench were not run by the watcher.
 
 ## On the PC, in this order
 
