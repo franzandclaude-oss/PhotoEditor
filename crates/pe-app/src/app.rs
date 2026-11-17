@@ -416,9 +416,11 @@ impl PhotoEditorApp {
     fn tool_panels(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
         // A frame with no mouse button down ends any open drag, and one
         // the session closed (an undo) is left alone until the button is up.
-        let button_down = ui.ctx().input(|i| i.pointer.any_down());
+        let (button_down, pressed) = ui
+            .ctx()
+            .input(|i| (i.pointer.any_down(), i.pointer.any_pressed()));
         let open_drag = self.session.view().photo.as_ref().and_then(|p| p.drag);
-        if let Some(end) = self.drag.frame(button_down, open_drag) {
+        if let Some(end) = self.drag.frame(button_down, pressed, open_drag) {
             self.act(end, effects);
         }
 

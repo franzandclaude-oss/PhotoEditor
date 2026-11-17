@@ -13,8 +13,6 @@ use crate::panels::tool_panel::IMAGE_TOOLS_BUILT;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use pe_engine::{Histogram, Levels, LevelsChannel};
 
-/// One step of the 0–255 scale.
-pub const STEP: f32 = 1.0 / 255.0;
 /// Input black stays this far below input white (`Tone::validate`).
 pub const GAP: f32 = 2.0 / 255.0;
 /// Gamma's limits, as the engine states them.
@@ -78,10 +76,15 @@ pub fn with_input(ch: &LevelsChannel, handle: InputHandle, pos: f32) -> LevelsCh
                 true => -u.log2(),
                 false => GAMMA_MAX,
             };
-            out.gamma = ((gamma * 100.0).round() / 100.0).clamp(GAMMA_MIN, GAMMA_MAX);
+            out.gamma = clean_gamma(gamma);
         }
     }
     out
+}
+
+/// A gamma as shown and kept: to two places, within the limits.
+pub fn clean_gamma(gamma: f32) -> f32 {
+    ((gamma * 100.0).round() / 100.0).clamp(GAMMA_MIN, GAMMA_MAX)
 }
 
 /// A value 0..=1 to the nearest step of 1/255.
@@ -138,8 +141,9 @@ pub enum Eyedropper {
     White,
 }
 
-/// Which tool an image tool belongs to (Task 12; the curve editor is Task
-/// 13).
+/// Which tool an image tool belongs to. Not used yet: it is in the plan's
+/// interfaces for Task 12 (`ImageTool::Eyedropper { panel, which }`, and
+/// the sample's purpose), which needs it; the curve editor is Task 13.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
     Levels,
@@ -215,43 +219,100 @@ fn pick_fill(pick: LevelsChannelPick) -> Color32 {
 const STRIP: f32 = 16.0;
 const GRIP: f32 = 7.0;
 
-/// One handle: a triangle pointing up at `x`, over a strip, that can be
-/// dragged. Returns the pointer's place as a value 0..=1 while it is
-/// dragged.
-fn handle(
+/// Where a press on a strip of handles has got to.
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    press_x: f32,
+    /// The handle taken (an index into the strip's handles), once the
+    /// pointer has moved far enough to say which way it is going.
+    taken: Option<usize>,
+    /// The press was out of reach of every handle.
+    empty: bool,
+    /// From the pointer to the handle's centre at that moment: the handle
+    /// keeps its place under the pointer instead of jumping to it.
+    offset: f32,
+}
+
+/// A strip of handles (triangles pointing up), `items` being each one's
+/// meaning, place (0..=1), fill and outline, in the order they are drawn.
+/// One drag is taken by one handle: the nearest the press, told apart from
+/// ones as near by `can_move` (see [`pick_handle`]); it is chosen once the
+/// pointer has moved, so a press that doesn't move changes nothing, and
+/// the handle then moves by as much as the pointer does. Returns the handle
+/// being dragged and its new place.
+fn handles<H: Copy>(
     ui: &mut Ui,
     strip: Rect,
     id: egui::Id,
-    pos: f32,
-    fill: Color32,
-    outline: Color32,
-) -> Option<f32> {
-    let x = x_of(pos, strip.left(), strip.width());
-    let grip = Rect::from_min_max(
-        Pos2::new(x - GRIP, strip.top()),
-        Pos2::new(x + GRIP, strip.bottom()),
-    );
-    let response = ui.interact(grip, id, Sense::drag());
-    let outline = match response.hovered() || response.dragged() {
-        true => Color32::from_rgb(120, 170, 255),
-        false => outline,
-    };
-    let triangle = vec![
-        Pos2::new(x, strip.top() + 1.0),
-        Pos2::new(x - 5.0, strip.bottom() - 1.0),
-        Pos2::new(x + 5.0, strip.bottom() - 1.0),
-    ];
-    ui.painter().add(Shape::convex_polygon(
-        triangle,
-        fill,
-        Stroke::new(1.0, outline),
-    ));
-    match response.dragged() {
-        true => response
-            .interact_pointer_pos()
-            .map(|at| pos_of(at.x, strip.left(), strip.width())),
-        false => None,
+    items: &[(H, f32, Color32, Color32)],
+    can_move: impl Fn(H, bool) -> bool,
+) -> Option<(H, f32)> {
+    // Reaches a little beyond the strip, so a handle at either end can be
+    // taken.
+    let response = ui.interact(strip.expand2(Vec2::new(GRIP, 0.0)), id, Sense::drag());
+    let xs: Vec<(usize, f32)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (_, pos, _, _))| (i, x_of(*pos, strip.left(), strip.width())))
+        .collect();
+    let key = id.with("grab");
+    let mut result = None;
+    let mut lit = None;
+    if response.drag_started()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let grab = Grab {
+            press_x: at.x,
+            taken: None,
+            empty: false,
+            offset: 0.0,
+        };
+        ui.data_mut(|data| data.insert_temp(key, grab));
     }
+    if response.dragged()
+        && let Some(at) = response.interact_pointer_pos()
+        && let Some(mut grab) = ui.data(|data| data.get_temp::<Grab>(key))
+    {
+        if grab.taken.is_none() && !grab.empty && (at.x - grab.press_x).abs() >= 1.0 {
+            let right = at.x > grab.press_x;
+            grab.taken = pick_handle(grab.press_x, &xs, right, |i, right| {
+                can_move(items[i].0, right)
+            });
+            grab.empty = grab.taken.is_none();
+            if let Some(i) = grab.taken {
+                grab.offset = xs[i].1 - grab.press_x;
+            }
+        }
+        if let Some(i) = grab.taken {
+            let pos = pos_of(at.x + grab.offset, strip.left(), strip.width());
+            result = Some((items[i].0, pos));
+            lit = Some(i);
+        }
+        ui.data_mut(|data| data.insert_temp(key, grab));
+    } else if let Some(at) = response.hover_pos() {
+        lit = pick_handle(at.x, &xs, true, |_, _| true);
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|data| data.remove::<Grab>(key));
+    }
+    for (i, (_, _, fill, outline)) in items.iter().enumerate() {
+        let x = xs[i].1;
+        let outline = match lit == Some(i) {
+            true => Color32::from_rgb(120, 170, 255),
+            false => *outline,
+        };
+        let triangle = vec![
+            Pos2::new(x, strip.top() + 1.0),
+            Pos2::new(x - 5.0, strip.bottom() - 1.0),
+            Pos2::new(x + 5.0, strip.bottom() - 1.0),
+        ];
+        ui.painter().add(Shape::convex_polygon(
+            triangle,
+            *fill,
+            Stroke::new(1.0, outline),
+        ));
+    }
+    result
 }
 
 /// A black-to-white bar, `rect` wide, for the output scale.
@@ -277,6 +338,80 @@ fn gradient(ui: &Ui, rect: Rect) {
 /// A whole number of the 0–255 scale, for a field.
 fn steps(value: f32) -> i32 {
     (value * 255.0).round() as i32
+}
+
+/// Whether an input handle can move any further to the right or left.
+pub fn can_move(ch: &LevelsChannel, handle: InputHandle, right: bool) -> bool {
+    let (black, white) = (steps(ch.in_black), steps(ch.in_white));
+    match (handle, right) {
+        // Two steps stay between black and white.
+        (InputHandle::Black, true) | (InputHandle::White, false) => white - black > 2,
+        (InputHandle::Black, false) => black > 0,
+        (InputHandle::White, true) => white < 255,
+        // A smaller gamma puts the grey handle further right.
+        (InputHandle::Grey, true) => ch.gamma > GAMMA_MIN,
+        (InputHandle::Grey, false) => ch.gamma < GAMMA_MAX,
+    }
+}
+
+/// Which of `handles` (each with its x) a press at `press_x` takes, when
+/// the pointer then moves `right` or left: the one whose centre is nearest
+/// the press, if it is within reach (`GRIP`); handles about as near as each
+/// other (within half a point) are told apart by which can move that way,
+/// and then by order.
+pub fn pick_handle<H: Copy>(
+    press_x: f32,
+    handles: &[(H, f32)],
+    right: bool,
+    can_move: impl Fn(H, bool) -> bool,
+) -> Option<H> {
+    let near: Vec<(H, f32)> = handles
+        .iter()
+        .map(|&(handle, x)| (handle, (x - press_x).abs()))
+        .filter(|(_, distance)| *distance <= GRIP)
+        .collect();
+    let nearest = near.iter().map(|(_, d)| *d).fold(f32::INFINITY, f32::min);
+    let tied: Vec<H> = near
+        .iter()
+        .filter(|(_, distance)| distance - nearest < 0.5)
+        .map(|(handle, _)| *handle)
+        .collect();
+    tied.iter()
+        .copied()
+        .find(|handle| can_move(*handle, right))
+        .or_else(|| tied.first().copied())
+}
+
+/// A whole-number field. It changes its value when Enter is pressed or the
+/// field is left, not on every key typed (that would be an undo step for
+/// each). Returns the new value and whether it came from dragging the
+/// number.
+fn int_field(
+    ui: &mut Ui,
+    current: i32,
+    range: std::ops::RangeInclusive<i32>,
+) -> Option<(i32, bool)> {
+    let mut value = current;
+    let response = ui.add(
+        egui::DragValue::new(&mut value)
+            .range(range)
+            .speed(0.5)
+            .update_while_editing(false),
+    );
+    response.changed().then_some((value, response.dragged()))
+}
+
+/// The gamma field, as [`int_field`].
+fn gamma_field(ui: &mut Ui, current: f32) -> Option<(f32, bool)> {
+    let mut value = current;
+    let response = ui.add(
+        egui::DragValue::new(&mut value)
+            .range(GAMMA_MIN..=GAMMA_MAX)
+            .speed(0.01)
+            .fixed_decimals(2)
+            .update_while_editing(false),
+    );
+    response.changed().then_some((value, response.dragged()))
 }
 
 /// Draws the panel's body. Returns what was changed, if anything.
@@ -324,66 +459,53 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
     let (strip, _) = ui.allocate_exact_size(Vec2::new(width, STRIP), Sense::hover());
     let base = ui.scope_id().with("levels_handles").with(pick as u8);
     let [black, grey, white] = input_positions(&ch);
-    // Grey first, so black and white are on top when they meet it.
-    for (which, id, pos, fill, outline) in [
-        (
-            InputHandle::Grey,
-            base.with("grey"),
-            grey,
-            Color32::from_gray(128),
-            Color32::from_gray(200),
-        ),
+    // Black, grey, white: the order a tie is settled in (and the order
+    // they are drawn, so white is on top at the right).
+    let items = [
         (
             InputHandle::Black,
-            base.with("black"),
             black,
             Color32::BLACK,
             Color32::from_gray(200),
         ),
         (
+            InputHandle::Grey,
+            grey,
+            Color32::from_gray(128),
+            Color32::from_gray(200),
+        ),
+        (
             InputHandle::White,
-            base.with("white"),
             white,
             Color32::WHITE,
             Color32::from_gray(90),
         ),
-    ] {
-        if let Some(at) = handle(ui, strip, id, pos, fill, outline) {
-            change = Some(set(with_input(&ch, which, at), true));
-        }
+    ];
+    let movable = |handle, right| can_move(&ch, handle, right);
+    if let Some((which, at)) = handles(ui, strip, base.with("input"), &items, movable) {
+        change = Some(set(with_input(&ch, which, at), true));
     }
 
     // The input numbers.
     ui.horizontal(|ui| {
         ui.label("Input");
-        let mut black = steps(ch.in_black);
-        let response = ui.add(egui::DragValue::new(&mut black).range(0..=253).speed(0.5));
-        if response.changed() {
+        if let Some((black, dragged)) = int_field(ui, steps(ch.in_black), 0..=253) {
             let value = with_input(&ch, InputHandle::Black, black as f32 / 255.0);
-            change = Some(set(value, response.dragged()));
+            change = Some(set(value, dragged));
         }
-        let mut gamma = ch.gamma;
-        let response = ui.add(
-            egui::DragValue::new(&mut gamma)
-                .range(GAMMA_MIN..=GAMMA_MAX)
-                .speed(0.01)
-                .fixed_decimals(2),
-        );
-        if response.changed() {
-            let gamma = ((gamma * 100.0).round() / 100.0).clamp(GAMMA_MIN, GAMMA_MAX);
+        if let Some((gamma, dragged)) = gamma_field(ui, ch.gamma) {
+            let gamma = clean_gamma(gamma);
             change = Some(set(
                 LevelsChannel {
                     gamma,
                     ..ch.clone()
                 },
-                response.dragged(),
+                dragged,
             ));
         }
-        let mut white = steps(ch.in_white);
-        let response = ui.add(egui::DragValue::new(&mut white).range(2..=255).speed(0.5));
-        if response.changed() {
+        if let Some((white, dragged)) = int_field(ui, steps(ch.in_white), 2..=255) {
             let value = with_input(&ch, InputHandle::White, white as f32 / 255.0);
-            change = Some(set(value, response.dragged()));
+            change = Some(set(value, dragged));
         }
     });
 
@@ -392,47 +514,32 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
     let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
     gradient(ui, bar);
     let (out_strip, _) = ui.allocate_exact_size(Vec2::new(width, STRIP), Sense::hover());
-    for (which, id, pos, fill, outline) in [
+    let items = [
         (
             OutputHandle::Black,
-            base.with("out_black"),
             ch.out_black,
             Color32::BLACK,
             Color32::from_gray(200),
         ),
         (
             OutputHandle::White,
-            base.with("out_white"),
             ch.out_white,
             Color32::WHITE,
             Color32::from_gray(90),
         ),
-    ] {
-        if let Some(at) = handle(ui, out_strip, id, pos, fill, outline) {
-            change = Some(set(with_output(&ch, which, at), true));
-        }
+    ];
+    if let Some((which, at)) = handles(ui, out_strip, base.with("output"), &items, |_, _| true) {
+        change = Some(set(with_output(&ch, which, at), true));
     }
     ui.horizontal(|ui| {
         ui.label("Output");
-        let mut out_black = steps(ch.out_black);
-        let response = ui.add(
-            egui::DragValue::new(&mut out_black)
-                .range(0..=255)
-                .speed(0.5),
-        );
-        if response.changed() {
+        if let Some((out_black, dragged)) = int_field(ui, steps(ch.out_black), 0..=255) {
             let value = with_output(&ch, OutputHandle::Black, out_black as f32 / 255.0);
-            change = Some(set(value, response.dragged()));
+            change = Some(set(value, dragged));
         }
-        let mut out_white = steps(ch.out_white);
-        let response = ui.add(
-            egui::DragValue::new(&mut out_white)
-                .range(0..=255)
-                .speed(0.5),
-        );
-        if response.changed() {
+        if let Some((out_white, dragged)) = int_field(ui, steps(ch.out_white), 0..=255) {
             let value = with_output(&ch, OutputHandle::White, out_white as f32 / 255.0);
-            change = Some(set(value, response.dragged()));
+            change = Some(set(value, dragged));
         }
     });
 
@@ -702,5 +809,256 @@ mod tests {
             output.drop_without_applying_deltas();
             assert_eq!(result, Some(None), "gray {gray}");
         }
+    }
+
+    // ---- the pointer, headless: frames of events through a real egui context
+
+    use eframe::egui::{Event, Key, Modifiers, PointerButton};
+
+    /// One egui context run frame by frame with scripted events.
+    struct Frames {
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Frames {
+        fn new() -> Self {
+            Frames {
+                ctx: egui::Context::default(),
+                time: 0.0,
+            }
+        }
+
+        fn run<R>(&mut self, events: Vec<Event>, mut show: impl FnMut(&mut Ui) -> R) -> R {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                events,
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                ..Default::default()
+            };
+            let mut out = None;
+            let full = self.ctx.run_ui(input, |ui| out = Some(show(ui)));
+            full.drop_without_applying_deltas();
+            out.unwrap()
+        }
+    }
+
+    fn moved(at: Pos2) -> Event {
+        Event::PointerMoved(at)
+    }
+
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn pressing_a_handle_off_centre_without_moving_changes_nothing() {
+        let mut frames = Frames::new();
+        let id = egui::Id::NULL.with("handle");
+        let show = |frames: &mut Frames, events: Vec<Event>| -> (Rect, Option<f32>) {
+            frames.run(events, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, STRIP), Sense::hover());
+                let items = [(0, 0.5, Color32::BLACK, Color32::WHITE)];
+                (
+                    rect,
+                    handles(ui, rect, id, &items, |_, _| true).map(|(_, pos)| pos),
+                )
+            })
+        };
+        let (strip, _) = show(&mut frames, vec![]);
+        // The handle is half way along; the press is 3 points to its right.
+        let press = Pos2::new(strip.left() + 130.0 + 3.0, strip.center().y);
+        let seen = [
+            show(&mut frames, vec![moved(press)]).1,
+            show(&mut frames, vec![button(press, true)]).1,
+            show(&mut frames, vec![]).1,
+            show(&mut frames, vec![button(press, false)]).1,
+            show(&mut frames, vec![]).1,
+        ];
+        assert!(seen.iter().all(Option::is_none), "{seen:?}");
+    }
+
+    #[test]
+    fn a_dragged_handle_moves_by_as_much_as_the_pointer_does() {
+        let mut frames = Frames::new();
+        let id = egui::Id::NULL.with("handle");
+        let show = |frames: &mut Frames, events: Vec<Event>| -> (Rect, Option<(usize, f32)>) {
+            frames.run(events, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, STRIP), Sense::hover());
+                let items = [
+                    (0, 0.25, Color32::BLACK, Color32::WHITE),
+                    (1, 0.5, Color32::WHITE, Color32::BLACK),
+                ];
+                (rect, handles(ui, rect, id, &items, |_, _| true))
+            })
+        };
+        let (strip, _) = show(&mut frames, vec![]);
+        // Pressed 3 points right of the second handle, then moved 10 right.
+        let press = Pos2::new(strip.left() + 130.0 + 3.0, strip.center().y);
+        let there = press + Vec2::new(10.0, 0.0);
+        show(&mut frames, vec![moved(press)]);
+        show(&mut frames, vec![button(press, true)]);
+        let (_, first) = show(&mut frames, vec![moved(there)]);
+        let (which, pos) = first.expect("the pointer moved");
+        assert_eq!(which, 1, "the handle nearest the press");
+        assert!(
+            (pos - 140.0 / 260.0).abs() < 1e-5,
+            "{pos}: by 10, not to the pointer"
+        );
+        // Back where it started: back where the handle started.
+        let (_, back) = show(&mut frames, vec![moved(press)]);
+        assert!((back.unwrap().1 - 0.5).abs() < 1e-5);
+        show(&mut frames, vec![button(press, false)]);
+        let (_, after) = show(&mut frames, vec![]);
+        assert_eq!(after, None, "nothing once it is let go");
+    }
+
+    #[test]
+    fn a_number_typed_changes_the_value_once_when_entered() {
+        let mut frames = Frames::new();
+        let show = |frames: &mut Frames, events: Vec<Event>| -> (Rect, Option<i32>) {
+            frames.run(events, |ui| {
+                let start = ui.cursor().min;
+                let changed = int_field(ui, 100, 0..=253).map(|(value, _)| value);
+                (Rect::from_min_size(start, Vec2::new(40.0, 20.0)), changed)
+            })
+        };
+        let (rect, _) = show(&mut frames, vec![]);
+        let centre = rect.center();
+        let mut changes = Vec::new();
+        let next = |frames: &mut Frames, changes: &mut Vec<i32>, events: Vec<Event>| {
+            if let Some(value) = show(frames, events).1 {
+                changes.push(value);
+            }
+        };
+        next(&mut frames, &mut changes, vec![moved(centre)]);
+        next(&mut frames, &mut changes, vec![button(centre, true)]);
+        next(&mut frames, &mut changes, vec![button(centre, false)]);
+        // Typed one key a frame, as a person does.
+        for key in ["1", "2", "7"] {
+            next(&mut frames, &mut changes, vec![Event::Text(key.into())]);
+        }
+        let typing = changes.clone();
+        next(
+            &mut frames,
+            &mut changes,
+            vec![Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        next(&mut frames, &mut changes, vec![]);
+        assert!(
+            typing.is_empty(),
+            "nothing changes while typing: {typing:?}"
+        );
+        assert_eq!(changes, [127], "one change, when Enter is pressed");
+    }
+
+    #[test]
+    fn the_nearest_handle_is_taken() {
+        let handles = [("black", 100.0), ("grey", 106.0), ("white", 140.0)];
+        let any = |_, _| true;
+        assert_eq!(pick_handle(101.0, &handles, true, any), Some("black"));
+        assert_eq!(pick_handle(105.0, &handles, true, any), Some("grey"));
+        assert_eq!(pick_handle(137.0, &handles, false, any), Some("white"));
+        // Out of reach of all of them: none.
+        assert_eq!(pick_handle(60.0, &handles, true, any), None);
+        assert_eq!(pick_handle(200.0, &handles, true, any), None);
+    }
+
+    #[test]
+    fn handles_as_near_as_each_other_are_told_apart_by_where_they_can_go() {
+        // Black and white two steps apart, over a bar 260 points wide: their
+        // centres are 2 points apart, with grey between. A press on each
+        // takes that one.
+        let c = ch(100, 102, 1.0, 0, 255);
+        let width = 260.0;
+        let [b, g, w] = input_positions(&c);
+        let at = |pos: f32| x_of(pos, 0.0, width);
+        let handles = [
+            (InputHandle::Black, at(b)),
+            (InputHandle::Grey, at(g)),
+            (InputHandle::White, at(w)),
+        ];
+        let movable = |h, right| can_move(&c, h, right);
+        assert_eq!(
+            pick_handle(at(b), &handles, true, movable),
+            Some(InputHandle::Black)
+        );
+        assert_eq!(
+            pick_handle(at(g), &handles, true, movable),
+            Some(InputHandle::Grey)
+        );
+        assert_eq!(
+            pick_handle(at(w), &handles, false, movable),
+            Some(InputHandle::White)
+        );
+
+        // The grey handle under black at gamma 9.99: the same press.
+        let c = ch(100, 200, 9.99, 0, 255);
+        let [b, g, w] = input_positions(&c);
+        let handles = [
+            (InputHandle::Black, at(b)),
+            (InputHandle::Grey, at(g)),
+            (InputHandle::White, at(w)),
+        ];
+        let movable = |h, right| can_move(&c, h, right);
+        // Grey is already as far left as it goes: leftwards is black's.
+        assert_eq!(
+            pick_handle(at(b), &handles, false, movable),
+            Some(InputHandle::Black)
+        );
+        // Rightwards both can go: the first in order, black.
+        assert_eq!(
+            pick_handle(at(b), &handles, true, movable),
+            Some(InputHandle::Black)
+        );
+        // Two handles at the same place, only the second able to go right.
+        let same = [("a", 50.0), ("b", 50.2)];
+        assert_eq!(pick_handle(50.0, &same, true, |h, _| h == "b"), Some("b"));
+        assert_eq!(pick_handle(50.0, &same, false, |h, _| h == "a"), Some("a"));
+        // Not as near as each other: the nearer, whatever can move.
+        let apart = [("a", 50.0), ("b", 51.0)];
+        assert_eq!(pick_handle(50.0, &apart, true, |h, _| h == "b"), Some("a"));
+    }
+
+    #[test]
+    fn can_move_knows_the_ends() {
+        let c = ch(100, 102, 1.0, 0, 255);
+        assert!(
+            !can_move(&c, InputHandle::Black, true),
+            "white is in the way"
+        );
+        assert!(can_move(&c, InputHandle::Black, false));
+        assert!(!can_move(&c, InputHandle::White, false));
+        assert!(can_move(&c, InputHandle::White, true));
+        let c = ch(0, 255, GAMMA_MIN, 0, 255);
+        assert!(!can_move(&c, InputHandle::Black, false), "at the left end");
+        assert!(!can_move(&c, InputHandle::White, true), "at the right end");
+        assert!(
+            !can_move(&c, InputHandle::Grey, true),
+            "gamma at its smallest is as far right as grey goes"
+        );
+        assert!(can_move(&c, InputHandle::Grey, false));
+        let c = ch(0, 255, GAMMA_MAX, 0, 255);
+        assert!(!can_move(&c, InputHandle::Grey, false));
+        assert!(can_move(&c, InputHandle::Grey, true));
+    }
+
+    #[test]
+    fn the_gamma_helper_rounds_and_clamps() {
+        assert_eq!(clean_gamma(1.004), 1.0);
+        assert_eq!(clean_gamma(0.0), GAMMA_MIN);
+        assert_eq!(clean_gamma(50.0), GAMMA_MAX);
     }
 }

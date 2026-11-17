@@ -2303,30 +2303,81 @@ fn a_token_that_is_not_current_cannot_start_a_drag() {
     assert_eq!(gamma(&w), 1.0);
 }
 
+/// Every action that must end an open drag does, and cancels its token.
+/// Each is on a photo of its own, and fails if its action is taken out of
+/// the list in `act_inner`.
 #[test]
-fn undo_redo_close_and_a_plain_edit_end_the_drag() {
-    let (mut w, _a) = edited_photo();
-    for (name, ends) in [
-        ("Undo", Action::Undo),
-        ("Redo", Action::Redo),
-        ("RequestClose", Action::RequestClose),
-        (
-            "Edit",
+fn what_ends_a_drag_ends_it() {
+    type Make = fn() -> Action;
+    let table: [(&str, Make); 12] = [
+        ("Undo", || Action::Undo),
+        ("Redo", || Action::Redo),
+        ("RequestClose", || Action::RequestClose),
+        ("CloseAnyway", || Action::CloseAnyway),
+        ("Edit", || {
             Action::Edit(Box::new(|doc: &mut EditDoc| {
                 doc.tone.levels.red.gamma = 1.1
-            })),
-        ),
-    ] {
+            }))
+        }),
+        ("AddVersion", || Action::AddVersion("Two".into())),
+        ("DeleteVersion", || Action::DeleteVersion(0)),
+        ("SwitchVersion", || Action::SwitchVersion(0)),
+        ("Resolve", || Action::Resolve(Resolution::KeepEdits)),
+        ("DiscardUnsaved", || Action::DiscardUnsaved),
+        ("Reload", || Action::Reload),
+        ("Open", || Action::Open(PathBuf::from("other.tif"))),
+    ];
+    for (name, make) in table {
+        let (mut w, _a) = edited_photo();
         let t = token(&mut w);
         w.act(Action::StartDrag(t));
         assert_eq!(open_drag(&w), Some(t), "{name}: started");
-        w.act(ends);
+        w.act(make());
         assert_eq!(open_drag(&w), None, "{name} ends the drag");
-        let before = gamma(&w);
-        drag_step(&mut w, t, before + 0.3);
-        assert_eq!(gamma(&w), before, "{name}: and cancels its token");
-        w.act(Action::CancelClose);
+        // And its token is cancelled, whatever the photo is now.
+        let before = w.session.view().photo.map(|p| p.state.doc().clone());
+        drag_step(&mut w, t, 1.9);
+        let after = w.session.view().photo.map(|p| p.state.doc().clone());
+        assert_eq!(before, after, "{name}: a late step changed something");
     }
+}
+
+#[test]
+fn a_profile_file_arriving_ends_the_drag() {
+    let (mut w, _a) = edited_photo();
+    let profile = w.root.path().join("colour.icc");
+    fs::write(&profile, IccProfile::srgb().bytes()).unwrap();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::ChooseProfileFile(profile));
+    assert_eq!(open_drag(&w), Some(t), "choosing it is not yet an edit");
+    w.settle("the profile", |w| {
+        matches!(doc(w).input_profile, InputProfileChoice::Custom { .. })
+    });
+    assert_eq!(open_drag(&w), None, "its arrival ended the drag");
+    let before = doc(&w);
+    drag_step(&mut w, t, 1.9);
+    assert_eq!(doc(&w), before);
+}
+
+#[test]
+fn an_end_drag_closes_the_drag() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::EndDrag(t));
+    assert_eq!(open_drag(&w), None);
+    drag_step(&mut w, t, 1.8);
+    assert_eq!(gamma(&w), 1.4, "its token is spent");
+    // The next drag is a step of its own.
+    let next = token(&mut w);
+    w.act(Action::StartDrag(next));
+    drag_step(&mut w, next, 1.6);
+    w.act(Action::EndDrag(next));
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.4);
 }
 
 #[test]
@@ -2367,4 +2418,21 @@ fn a_drag_saves_after_it_ends_and_not_while_the_edits_keep_coming() {
     w.act(Action::EndDrag(t));
     w.save();
     assert_eq!(stored(&a).current_doc().tone.levels.master.gamma, 1.7);
+}
+
+#[test]
+fn no_drag_token_while_another_photo_is_being_opened() {
+    let (mut w, a, b) = world_ab();
+    w.open(&a);
+    assert!(w.session.drag_token().is_some());
+    w.jobs.hold(JobKind::Load);
+    w.act(Action::Open(b.clone()));
+    assert!(
+        frozen(&w),
+        "the open photo is view-only while the next loads"
+    );
+    assert_eq!(w.session.drag_token(), None);
+    w.jobs.release(JobKind::Load);
+    w.settle("the second photo", |w| w.is_open(&b));
+    assert!(w.session.drag_token().is_some());
 }

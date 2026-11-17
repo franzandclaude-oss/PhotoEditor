@@ -853,7 +853,7 @@ impl Session {
     /// A token for a new drag of the open photo and version, or none when
     /// no photo is open (or it is view-only).
     pub fn drag_token(&mut self) -> Option<DragToken> {
-        let photo = self.open.as_ref()?;
+        let photo = self.open.as_ref().filter(|photo| !photo.frozen)?;
         let id = self.next_drag;
         self.next_drag += 1;
         Some(DragToken {

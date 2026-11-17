@@ -153,7 +153,7 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
         Vec2::new(31.0, 18.0),
     );
     // Disabled until Task 12 makes it work; placed without moving the
-    // cursor (`place`, not `put`, which would pull the layout up).
+    // cursor (a child ui, not `put`, which would pull the layout up).
     let mut corner_ui = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));
@@ -172,10 +172,53 @@ pub fn histogram_ui(ui: &mut egui::Ui, view: &HistogramView) -> Option<Histogram
 mod tests {
     use super::*;
 
+    /// The strongest alpha among the bars drawn for a histogram, current
+    /// or stale: one frame, headless.
+    fn bar_alpha(current: bool, gray: bool) -> u8 {
+        fn meshes(shape: &Shape, alpha: &mut u8) {
+            match shape {
+                Shape::Mesh(mesh) => {
+                    for vertex in &mesh.vertices {
+                        *alpha = (*alpha).max(vertex.color.a());
+                    }
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| meshes(shape, alpha)),
+                _ => {}
+            }
+        }
+        let mut histogram = Histogram::empty();
+        histogram.red[100] = 10;
+        histogram.green[100] = 10;
+        histogram.blue[100] = 10;
+        histogram.luma[100] = 10;
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            histogram_ui(
+                ui,
+                &HistogramView {
+                    histogram: Some(&histogram),
+                    current,
+                    gray,
+                    clipping: false,
+                },
+            );
+        });
+        let mut alpha = 0;
+        for clipped in &output.shapes {
+            meshes(&clipped.shape, &mut alpha);
+        }
+        output.drop_without_applying_deltas();
+        alpha
+    }
+
     #[test]
-    fn a_stale_histogram_is_dimmed_and_a_current_one_is_not() {
-        assert_eq!(strength(true), 1.0);
-        assert!(strength(false) > 0.0 && strength(false) < 1.0);
+    fn a_stale_histogram_is_drawn_fainter_than_a_current_one() {
+        for gray in [false, true] {
+            let (now, stale) = (bar_alpha(true, gray), bar_alpha(false, gray));
+            assert!(now > 0, "the bars are drawn (gray {gray})");
+            assert!(stale > 0, "a stale one still is (gray {gray})");
+            assert!(stale < now, "gray {gray}: stale {stale}, current {now}");
+        }
     }
 
     fn bins(values: &[(usize, u32)]) -> [u32; 256] {
