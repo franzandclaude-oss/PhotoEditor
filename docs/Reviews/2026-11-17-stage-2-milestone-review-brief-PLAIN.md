@@ -18,7 +18,7 @@
 - With every tool on, `Lots.tif` updates 13 to 14 times a second on the laptop, short of the target of 15. You chose to carry on.
 - The small things seen by hand: the "would overwrite" line that lingers, a new scan not showing in the strip, panning off the screen, and the top bar wrapping.
 - A few small tidy-ups our own reviews left for later.
-- That Billy did the PC's hand checks by driving the app himself, and that the Mac's half of the milestone check is still to do.
+- That you did the milestone checks by hand on the PC yourself (all passed), after Billy's own; the Mac's half is still to do.
 
 **What we want back:** a score, a list of problems (if any) with tests that show each one, and a clear answer: go on to the curve editor, go on with conditions, or not yet.
 
