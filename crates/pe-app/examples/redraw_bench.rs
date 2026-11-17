@@ -15,10 +15,10 @@
 //!    5 seconds, through `PhotoState::edit` (the path a panel's drag takes).
 //!    Frames are drawn 60 times a second, uploading at most 8 tiles each,
 //!    as the window does. Each change also builds a tone stage on its own
-//!    (A11), and each edit drawn is followed by a stand-in for the
-//!    histogram (Task 10): one pass over the same level's working tiles
-//!    through the stage, on a thread of its own, the latest waiting one
-//!    replacing an older. Prints the edits drawn a second (every visible
+//!    (A11), and each edit drawn is followed by the histogram (Task 10,
+//!    `Renderer::histogram` at the fit level): one pass over that level's
+//!    working tiles through the stage, on a thread of its own, the latest
+//!    waiting one replacing an older, as the worker schedules it. Prints the edits drawn a second (every visible
 //!    tile drawn), how many were drawn at the coarser level, and the
 //!    median time from an edit's start to its being drawn.
 //! 2. **Single redraws.** Fifteen tone changes, each drawn whole before
@@ -33,7 +33,7 @@
 //! (the samples test's colour tone; `tests/common` can't be reached from
 //! an example, so its numbers are copied here). `--levels-only` uses
 //! master Levels alone, which is what Task 11's first panel drags.
-//! `--no-histogram` leaves the histogram stand-in out, to see what it
+//! `--no-histogram` leaves the histogram out, to see what it
 //! costs the drag.
 
 use pe_app::dirs::AppDirs;
@@ -46,7 +46,7 @@ use pe_app::worker::{Done, Job, LoadedPhoto, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
     EditDoc, Renderer, ScanMemory, ScreenPath, TileCache, TileId, Tone, ToneStage, cache_budget,
-    encode, level_for, scan_budget,
+    level_for, scan_budget,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -265,8 +265,9 @@ impl Viewing<'_> {
     }
 }
 
-/// The stand-in for Task 10's histogram: one at a time, on its own thread,
-/// the latest waiting request replacing an older one.
+/// Task 10's histogram (`Renderer::histogram` at the fit level), scheduled
+/// as the worker does it: one at a time, on its own thread, the latest
+/// waiting request replacing an older one.
 struct Histograms {
     slot: Mutex<(Option<Arc<EditDoc>>, bool)>,
     wake: Condvar,
@@ -284,7 +285,7 @@ impl Histograms {
         self.wake.notify_all();
     }
 
-    fn run(&self, renderer: &Renderer, ids: &[TileId]) {
+    fn run(&self, renderer: &Renderer, level: u8) {
         loop {
             let doc = {
                 let mut slot = lock(&self.slot);
@@ -299,8 +300,8 @@ impl Histograms {
                 }
             };
             let begun = Instant::now();
-            let bins = histogram(renderer, &doc, ids);
-            std::hint::black_box(bins);
+            let made = renderer.histogram(&doc, level);
+            std::hint::black_box(made.ok());
             let mut made = lock(&self.made);
             made.0 += 1;
             made.1 += begun.elapsed();
@@ -310,37 +311,6 @@ impl Histograms {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Counts every pixel of the tiles `ids` after tone, per channel, in 256
-/// perceptual bins.
-fn histogram(renderer: &Renderer, doc: &EditDoc, ids: &[TileId]) -> Vec<[u32; 256]> {
-    let stage = renderer.tone_stage(&doc.tone);
-    let ch = usize::from(renderer.channels());
-    let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
-    let mut bins = vec![[0u32; 256]; out_ch];
-    for id in ids {
-        let Ok(tile) = renderer.working_tile(doc, *id) else {
-            continue;
-        };
-        let toned;
-        let pixels: &[f32] = match &stage {
-            Some(stage) => {
-                let mut out = vec![0.0f32; tile.len() / ch * out_ch];
-                stage.apply(&tile, &mut out);
-                toned = out;
-                &toned
-            }
-            None => &tile,
-        };
-        for px in pixels.chunks_exact(out_ch) {
-            for (c, v) in px.iter().enumerate() {
-                let bin = (encode::encode(*v).clamp(0.0, 1.0) * 255.0).round() as usize;
-                bins[c][bin] += 1;
-            }
-        }
-    }
-    bins
 }
 
 fn median(mut values: Vec<Duration>) -> Duration {
@@ -519,8 +489,8 @@ fn run(
     let renderer = Arc::clone(&photo.renderer);
     thread::scope(|scope| -> Result<(), String> {
         let for_histograms = Arc::clone(&histograms);
-        let ids = fit.ids.clone();
-        scope.spawn(move || for_histograms.run(&renderer, &ids));
+        let level = fit.level;
+        scope.spawn(move || for_histograms.run(&renderer, level));
         let begun = Instant::now();
         let mut next = begun;
         let mut step = 0usize;
@@ -581,7 +551,7 @@ fn run(
         coarse_took.len()
     );
     println!(
-        "              histogram stand-in{}: {made} made, {:.1} ms each",
+        "              histogram{}: {made} made, {:.1} ms each",
         if with_histogram { "" } else { " (left out)" },
         if made == 0 {
             0.0

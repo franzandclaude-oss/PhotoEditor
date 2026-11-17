@@ -34,10 +34,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice,
-    Linearizer, LoadHooks, Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory,
-    ScreenPath, SourceFile, SourceStamp, TileCache, TileId, build_reduced, can_keep_old,
-    destination_now, export, hash_source, load_scan_hooked, reduced_bytes_needed,
+    Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, Histogram,
+    InputProfileChoice, Linearizer, LoadHooks, Notice, Progress, Renderer, Reservation, Scan,
+    ScanHeader, ScanMemory, ScreenPath, SourceFile, SourceStamp, TileCache, TileId, build_reduced,
+    can_keep_old, destination_now, export, hash_source, load_scan_hooked, reduced_bytes_needed,
     resolve_effective_input_profile, scan_bytes_needed,
 };
 use pe_io::ExportMeta;
@@ -154,6 +154,19 @@ pub enum Job {
         monitor: MonitorId,
         source: ProfileSource,
     },
+    /// Count the histogram of `doc` at `level` (the fit view's, B7), on
+    /// the pool of other jobs, never the tile pool (decision 61). At most
+    /// one is made at a time; a newer request replaces one that is waiting.
+    /// `photo` and `version` are handed back with the result, so that one
+    /// no longer current can be dropped. Holds the renderer weakly, as a
+    /// tile request does.
+    Histogram {
+        photo: PhotoId,
+        version: usize,
+        doc: Arc<EditDoc>,
+        renderer: Weak<Renderer>,
+        level: u8,
+    },
 }
 
 /// Why an export wasn't written. Typed, so that the session can ask again
@@ -251,6 +264,15 @@ pub enum Done {
         monitor: MonitorId,
         read: DisplayProfileRead,
     },
+    /// The histogram asked for with `photo`, `version` and `doc`. Boxed: it
+    /// is far larger than the other reports. Nothing is reported for one
+    /// that couldn't be made.
+    Histogram {
+        photo: PhotoId,
+        version: usize,
+        doc: Arc<EditDoc>,
+        histogram: Box<Histogram>,
+    },
 }
 
 /// The kinds of job, for test hooks.
@@ -263,6 +285,7 @@ pub enum JobKind {
     ReadProfile,
     Export,
     CheckDestination,
+    Histogram,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -464,6 +487,24 @@ impl Tiles {
     }
 }
 
+/// A histogram asked for and not yet started.
+struct HistogramJob {
+    photo: PhotoId,
+    version: usize,
+    doc: Arc<EditDoc>,
+    renderer: Weak<Renderer>,
+    level: u8,
+}
+
+/// Histograms: at most one made at a time; a newer request replaces the
+/// one waiting.
+#[derive(Default)]
+struct Histograms {
+    waiting: Option<HistogramJob>,
+    /// One is being made: it takes the waiting one when it finishes.
+    running: bool,
+}
+
 /// At most this many thumbnails are made at once (plan, Task 15).
 const MAX_THUMB_JOBS: usize = 2;
 
@@ -513,6 +554,7 @@ struct Shared {
     load_wanted: Condvar,
     tiles: Mutex<Tiles>,
     thumbs: Mutex<Thumbs>,
+    histograms: Mutex<Histograms>,
     tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
@@ -604,6 +646,7 @@ impl Worker {
             load_wanted: Condvar::new(),
             tiles: Mutex::new(Tiles::default()),
             thumbs: Mutex::new(Thumbs::default()),
+            histograms: Mutex::new(Histograms::default()),
             tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
@@ -784,6 +827,30 @@ impl Worker {
                         written.insert(folder, seq);
                     }
                 });
+            }
+            Job::Histogram {
+                photo,
+                version,
+                doc,
+                renderer,
+                level,
+            } => {
+                let job = HistogramJob {
+                    photo,
+                    version,
+                    doc,
+                    renderer,
+                    level,
+                };
+                let start = {
+                    let mut histograms = lock(&self.shared.histograms);
+                    histograms.waiting = Some(job);
+                    !std::mem::replace(&mut histograms.running, true)
+                };
+                if start {
+                    let shared = Arc::clone(&self.shared);
+                    self.shared.jobs.spawn(move || make_histograms(&shared));
+                }
             }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
@@ -1140,6 +1207,44 @@ fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
 }
 
 /// The scan's whole-file hash. `None` if the check was stopped.
+/// Makes the waiting histogram, then the one that replaced it meanwhile,
+/// if any, until none waits. Runs on the pool of other jobs, one at a time.
+fn make_histograms(shared: &Arc<Shared>) {
+    loop {
+        let job = {
+            let mut histograms = lock(&shared.histograms);
+            match histograms.waiting.take() {
+                Some(job) => job,
+                None => {
+                    histograms.running = false;
+                    return;
+                }
+            }
+        };
+        if let Some(done) = make_histogram(shared, job) {
+            shared.send(done);
+        }
+    }
+}
+
+/// One histogram, or nothing if it can't be made: its photo has been let
+/// go, or a working tile failed (those are reported in the top bar as the
+/// tiles fail; the last histogram made stays).
+fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
+    shared.before_job(JobKind::Histogram, job.photo).ok()?;
+    let histogram = {
+        // Only while counting is the photo held.
+        let renderer = job.renderer.upgrade()?;
+        renderer.histogram(&job.doc, job.level).ok()?
+    };
+    Some(Done::Histogram {
+        photo: job.photo,
+        version: job.version,
+        doc: job.doc,
+        histogram: Box::new(histogram),
+    })
+}
+
 fn verify_scan(
     shared: &Shared,
     photo: PhotoId,
@@ -2246,6 +2351,135 @@ mod tests {
         }
     }
 
+    /// The histogram of `photo`'s document at `level`, labelled `version`.
+    fn histogram_job(photo: &LoadedPhoto, version: usize, level: u8) -> Job {
+        Job::Histogram {
+            photo: photo.photo,
+            version,
+            doc: Arc::clone(photo.state.doc()),
+            renderer: Arc::downgrade(&photo.renderer),
+            level,
+        }
+    }
+
+    /// The versions of the histograms reported so far, in order.
+    fn histograms_seen(h: &Harness) -> Vec<usize> {
+        h.seen
+            .iter()
+            .filter_map(|done| match done {
+                Done::Histogram { version, .. } => Some(*version),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// At most one histogram is made at a time, and a newer request
+    /// replaces one that is waiting: of three asked for while the first is
+    /// being made, the second is never made.
+    #[test]
+    fn only_the_latest_histogram_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::Histogram {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker.submit(histogram_job(&photo, 1, 1));
+        h.wait("the first histogram to start", |_| gate.arrived() == 1);
+        h.worker.submit(histogram_job(&photo, 2, 1));
+        h.worker.submit(histogram_job(&photo, 3, 1));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(gate.arrived(), 1, "two were made at once");
+        gate.open();
+        h.wait("the last histogram", |h| histograms_seen(h).contains(&3));
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+        assert_eq!(histograms_seen(&h), [1, 3]);
+        assert_eq!(gate.arrived(), 2);
+        // Every pixel of level 1 (550 × 350), with the request's document.
+        match h.take("a histogram", |d| matches!(d, Done::Histogram { .. })) {
+            Done::Histogram {
+                photo: from,
+                doc,
+                histogram,
+                ..
+            } => {
+                assert_eq!(from, 1);
+                assert!(Arc::ptr_eq(&doc, photo.state.doc()));
+                assert_eq!(histogram.pixels, 550 * 350);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// A histogram that can't be made reports nothing (the last one made
+    /// stays), and doesn't stop the next.
+    #[test]
+    fn a_histogram_that_cant_be_made_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let failing = Arc::new(AtomicBool::new(true));
+        let started = Arc::new(AtomicUsize::new(0));
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let (failing, started) = (Arc::clone(&failing), Arc::clone(&started));
+                Arc::new(move |kind, _| {
+                    if kind != JobKind::Histogram {
+                        return Ok(());
+                    }
+                    started.fetch_add(1, Ordering::SeqCst);
+                    match failing.load(Ordering::SeqCst) {
+                        true => Err("no histogram".into()),
+                        false => Ok(()),
+                    }
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+        // Each is let finish before the next is asked for, so none is
+        // replaced while waiting.
+        let ask = |h: &mut Harness, job: Job, n: usize| {
+            h.worker.submit(job);
+            h.wait("the histogram to start", |_| {
+                started.load(Ordering::SeqCst) == n
+            });
+            thread::sleep(Duration::from_millis(20));
+        };
+        // A working tile, say, failed.
+        ask(&mut h, histogram_job(&photo, 1, 0), 1);
+        failing.store(false, Ordering::SeqCst);
+        // A level the scan doesn't have.
+        ask(&mut h, histogram_job(&photo, 2, 9), 2);
+        // A photo that has been let go.
+        let gone = Job::Histogram {
+            photo: 1,
+            version: 3,
+            doc: Arc::clone(photo.state.doc()),
+            renderer: Weak::new(),
+            level: 0,
+        };
+        ask(&mut h, gone, 3);
+        ask(&mut h, histogram_job(&photo, 4, 0), 4);
+        h.wait("the histogram that can be made", |h| {
+            histograms_seen(h).contains(&4)
+        });
+        assert_eq!(histograms_seen(&h), [4]);
+    }
+
     fn rebuild_job(photo: &LoadedPhoto, id: u64, profile: &IccProfile) -> Job {
         Job::Rebuild {
             photo: photo.photo,
@@ -2496,8 +2730,14 @@ mod tests {
             path: profile,
         });
         assert!(h.profile_read().is_ok());
+        h.worker.submit(histogram_job(&photo, 0, 0));
+        h.take("the histogram", |d| matches!(d, Done::Histogram { .. }));
         let ran_on = lock(&ran_on).clone();
-        for kind in [JobKind::VerifyScan, JobKind::ReadProfile] {
+        for kind in [
+            JobKind::VerifyScan,
+            JobKind::ReadProfile,
+            JobKind::Histogram,
+        ] {
             assert!(ran_on.iter().any(|(k, _)| *k == kind), "{kind:?} never ran");
         }
         for (kind, name) in &ran_on {

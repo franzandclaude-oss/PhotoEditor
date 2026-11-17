@@ -6,13 +6,13 @@
 use crate::session::PhotoView;
 use crate::shortcuts::Command;
 use crate::view::gpu_tiles::TextureAlloc;
-use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, TileView};
+use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
-use crate::worker::{TileFailure, Worker};
+use crate::worker::{Job, PhotoId, TileFailure, Worker};
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
 use pe_color::IccProfile;
 use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 /// The largest zoom: 16 screen pixels per photo pixel.
@@ -114,6 +114,100 @@ pub fn visible_tiles(
     ids
 }
 
+// --------------------------------------------------------- the histogram
+
+/// The photo on screen, as the histogram is asked for it.
+struct OnScreen<'a> {
+    photo: PhotoId,
+    /// The photo's own generation (its renderer): a rebuild of the reduced
+    /// levels asks again.
+    opening: u64,
+    version: usize,
+    doc: &'a Arc<EditDoc>,
+    renderer: Weak<Renderer>,
+    fit_level: u8,
+}
+
+/// What a histogram was last asked for.
+struct Asked {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    /// Held, so that its address cannot be reused by another document
+    /// while it is compared.
+    doc: Arc<EditDoc>,
+    level: u8,
+}
+
+/// When to ask for the histogram (Task 10): once a generation is resolved
+/// with every visible tile drawn, so it never slows the redraw (A11). It
+/// is keyed by the photo, its version, the document and the fit level,
+/// not by the viewer's generation (B7): zooming and panning start new
+/// generations of the same document, and none of them asks again.
+///
+/// Not asked for: a generation resolved with a tile that failed (the
+/// failure is in the top bar already; the next generation of the same
+/// document to resolve cleanly asks), or one whose document is no longer
+/// the photo's (its histogram would be dropped when it came).
+#[derive(Default)]
+struct HistogramAsk {
+    /// The generation started last, and its document: the only one that
+    /// can be resolved next, perhaps frames later.
+    latest: Option<(u64, Arc<EditDoc>)>,
+    asked: Option<Asked>,
+}
+
+impl HistogramAsk {
+    /// After a frame: the histogram to ask the worker for, if any.
+    fn after_frame(&mut self, outcome: &FrameOutcome, now: OnScreen<'_>) -> Option<Job> {
+        let resolved = outcome.resolved;
+        // The resolved generation was the one being drawn: started in an
+        // earlier frame, or in this one before any started after it.
+        let started = self
+            .latest
+            .iter()
+            .map(|(generation, doc)| (*generation, doc))
+            .chain(outcome.started.iter().map(|s| (s.generation, &s.doc)));
+        let mut resolved_doc = None;
+        for (generation, doc) in started {
+            if resolved.is_some_and(|r| r.generation == generation) {
+                resolved_doc = Some(Arc::clone(doc));
+            }
+        }
+        if let Some(last) = outcome.started.last() {
+            self.latest = Some((last.generation, Arc::clone(&last.doc)));
+        }
+        let doc = resolved_doc?;
+        if resolved.is_some_and(|r| r.failed) || !Arc::ptr_eq(&doc, now.doc) {
+            return None;
+        }
+        let same = self.asked.as_ref().is_some_and(|a| {
+            a.photo == now.photo
+                && a.opening == now.opening
+                && a.version == now.version
+                && Arc::ptr_eq(&a.doc, &doc)
+                && a.level == now.fit_level
+        });
+        if same {
+            return None;
+        }
+        self.asked = Some(Asked {
+            photo: now.photo,
+            opening: now.opening,
+            version: now.version,
+            doc: Arc::clone(&doc),
+            level: now.fit_level,
+        });
+        Some(Job::Histogram {
+            photo: now.photo,
+            version: now.version,
+            doc,
+            renderer: now.renderer,
+            level: now.fit_level,
+        })
+    }
+}
+
 // ------------------------------------------------------------ the viewer
 
 /// Uploads tiles as egui textures. Bytes go through unchanged: alpha is
@@ -197,6 +291,9 @@ pub struct Viewer {
     /// The colour profile of the screen the window is on; sRGB until it
     /// has been read.
     display: IccProfile,
+    /// The level a fit view of the window uses, as of the last frame.
+    fit_level: u8,
+    histograms: HistogramAsk,
 }
 
 impl Viewer {
@@ -208,6 +305,8 @@ impl Viewer {
             layout: None,
             last_view: None,
             display: IccProfile::srgb(),
+            fit_level: 0,
+            histograms: HistogramAsk::default(),
         }
     }
 
@@ -242,6 +341,13 @@ impl Viewer {
         self.tiles.failures_shown()
     }
 
+    /// The level a fit view of the photo in the current window uses (B7),
+    /// as of the last frame drawn: the level the histogram is counted at
+    /// (call C10), whatever the zoom. 0 before a photo has been shown.
+    pub fn fit_level(&self) -> u8 {
+        self.fit_level
+    }
+
     /// The screen's colour profile. A different one starts a new
     /// generation: the tiles are drawn again for it, and the old ones stay
     /// on screen until replaced.
@@ -255,6 +361,8 @@ impl Viewer {
         self.placement = Placement::default();
         self.layout = None;
         self.last_view = None;
+        self.fit_level = 0;
+        self.histograms = HistogramAsk::default();
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
@@ -361,6 +469,7 @@ impl Viewer {
         // either starts a new generation, as an edit does.
         let linear = t.zoom < 1.0;
         let levels = photo.scan.level_count();
+        self.fit_level = level_for(fit.zoom, levels);
         let visible = |level: u8| visible_tiles(renderer, doc, &t, viewport, level);
         let view_moved = self.last_view != Some((t, viewport));
         self.last_view = Some((t, viewport));
@@ -386,6 +495,19 @@ impl Viewer {
             worker,
             &mut self.textures,
         );
+        // Once the visible tiles of a document have arrived, its histogram
+        // is asked for, on the worker's pool of other jobs.
+        let on_screen = OnScreen {
+            photo: photo.state.photo,
+            opening: photo.generation,
+            version: photo.state.current_version(),
+            doc,
+            renderer: Arc::downgrade(renderer),
+            fit_level: self.fit_level,
+        };
+        if let Some(job) = self.histograms.after_frame(&outcome, on_screen) {
+            worker.submit(job);
+        }
         if let Some(after) = outcome.repaint_after {
             ui.ctx().request_repaint_after(after);
         }
@@ -540,6 +662,133 @@ mod tests {
             [id(1, 2, 1), id(2, 1, 0), id(3, 0, 0)]
         );
         assert!(coarser(id(3, 0, 0), 4).is_empty());
+    }
+
+    /// A frame that started `started` (generation, document) and resolved
+    /// `resolved` (generation, failed).
+    fn frame(started: &[(u64, &Arc<EditDoc>)], resolved: Option<(u64, bool)>) -> FrameOutcome {
+        use crate::view::pacing::{Resolved, Started};
+        FrameOutcome {
+            started: started
+                .iter()
+                .map(|(generation, doc)| Started {
+                    generation: *generation,
+                    doc: Arc::clone(doc),
+                    level: 0,
+                    edit: false,
+                })
+                .collect(),
+            resolved: resolved.map(|(generation, failed)| Resolved {
+                generation,
+                failed,
+                took: std::time::Duration::ZERO,
+            }),
+            ..FrameOutcome::default()
+        }
+    }
+
+    fn on_screen(doc: &Arc<EditDoc>, fit_level: u8) -> OnScreen<'_> {
+        OnScreen {
+            photo: 7,
+            opening: 1,
+            version: 0,
+            doc,
+            renderer: Weak::new(),
+            fit_level,
+        }
+    }
+
+    /// The level and document a histogram was asked for, if one was.
+    fn asked(job: Option<Job>) -> Option<(u8, Arc<EditDoc>)> {
+        job.map(|job| match job {
+            Job::Histogram {
+                photo,
+                version,
+                doc,
+                level,
+                ..
+            } => {
+                assert_eq!((photo, version), (7, 0));
+                (level, doc)
+            }
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// The histogram is keyed by the document and the fit level, not by the
+    /// viewer's generation (B7): zooming starts new generations of the same
+    /// document, and none of them asks again.
+    #[test]
+    fn zooming_does_not_redo_the_histogram() {
+        let mut ask = HistogramAsk::default();
+        let a = Arc::new(EditDoc::default());
+        // Asked for once the visible tiles of its document have arrived,
+        // at the fit level, whatever level the view is at.
+        assert_eq!(
+            ask.after_frame(&frame(&[(1, &a)], None), on_screen(&a, 2))
+                .map(|_| ()),
+            None
+        );
+        let (level, doc) =
+            asked(ask.after_frame(&frame(&[], Some((1, false))), on_screen(&a, 2))).unwrap();
+        assert_eq!(level, 2);
+        assert!(Arc::ptr_eq(&doc, &a));
+        // Zoomed in, then out: new generations of the same document.
+        assert!(
+            ask.after_frame(&frame(&[(2, &a)], None), on_screen(&a, 2))
+                .is_none()
+        );
+        assert!(
+            ask.after_frame(&frame(&[], Some((2, false))), on_screen(&a, 2))
+                .is_none()
+        );
+        assert!(
+            ask.after_frame(&frame(&[(3, &a)], Some((3, false))), on_screen(&a, 2))
+                .is_none()
+        );
+
+        // The window made smaller: the fit level changed, so it is asked
+        // again.
+        let (level, _) =
+            asked(ask.after_frame(&frame(&[(4, &a)], Some((4, false))), on_screen(&a, 3))).unwrap();
+        assert_eq!(level, 3);
+
+        // An edit: a new document.
+        let b = Arc::new(EditDoc::default());
+        // Resolved with a tile that failed: not asked for, and not
+        // remembered as asked, so that the next resolution of it asks.
+        assert!(
+            ask.after_frame(&frame(&[(5, &b)], Some((5, true))), on_screen(&b, 3))
+                .is_none()
+        );
+        let (_, doc) =
+            asked(ask.after_frame(&frame(&[(6, &b)], Some((6, false))), on_screen(&b, 3))).unwrap();
+        assert!(Arc::ptr_eq(&doc, &b));
+
+        // A generation resolved after the document moved on: its histogram
+        // would be dropped on arrival, so it isn't asked for. Then, in one
+        // frame, the waiting document is started and resolved.
+        let c = Arc::new(EditDoc::default());
+        let d = Arc::new(EditDoc::default());
+        assert!(
+            ask.after_frame(&frame(&[(7, &c)], None), on_screen(&c, 3))
+                .is_none()
+        );
+        assert!(
+            ask.after_frame(&frame(&[(8, &d)], Some((7, false))), on_screen(&d, 3))
+                .is_none()
+        );
+        let (_, doc) =
+            asked(ask.after_frame(&frame(&[], Some((8, false))), on_screen(&d, 3))).unwrap();
+        assert!(Arc::ptr_eq(&doc, &d));
+
+        // Another opening of the photo (a rebuild of its reduced levels):
+        // asked again.
+        let rebuilt = OnScreen {
+            opening: 2,
+            ..on_screen(&d, 3)
+        };
+        assert!(asked(ask.after_frame(&frame(&[(9, &d)], Some((9, false))), rebuilt)).is_some());
     }
 
     #[test]

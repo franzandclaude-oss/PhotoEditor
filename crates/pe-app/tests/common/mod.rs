@@ -110,7 +110,7 @@ impl DiskControl {
 /// Holds back or fails the worker's jobs, by kind, and counts them.
 #[derive(Default)]
 pub struct JobControl {
-    gates: [Gate; 6],
+    gates: [Gate; 7],
     held: Mutex<Vec<JobKind>>,
     failing: Mutex<Vec<(JobKind, String)>>,
     /// The `n`th job of a kind (counting from 0) fails, whatever else.
@@ -128,6 +128,7 @@ fn slot(kind: JobKind) -> usize {
         JobKind::ReadProfile => 3,
         JobKind::Export => 4,
         JobKind::CheckDestination => 5,
+        JobKind::Histogram => 6,
     }
 }
 

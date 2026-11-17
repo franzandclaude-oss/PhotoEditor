@@ -185,7 +185,7 @@ impl Renderer {
         self.scan.level0.channels
     }
 
-    fn level(&self, level: u8) -> Result<&Raster, EngineError> {
+    pub(crate) fn level(&self, level: u8) -> Result<&Raster, EngineError> {
         if level < self.scan.level_count() {
             Ok(self.scan.level(level))
         } else {

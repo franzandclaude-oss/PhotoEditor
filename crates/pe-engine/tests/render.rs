@@ -1088,3 +1088,398 @@ fn a_tile_says_which_way_it_went_to_the_screen() {
     assert_eq!(path, ScreenPath::SwitchedOff);
     assert_eq!(r.stats().tone_stages_built, 1);
 }
+
+// ------------------------------------------------------------ histogram
+
+/// A scan loaded from a file holding exactly `samples` (row by row, 8 or
+/// 16 bits), tagged with `icc`.
+fn scan_holding(
+    width: u32,
+    height: u32,
+    channels: pe_io::Channels,
+    samples: Samples,
+    icc: &IccProfile,
+) -> Scan {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("known.tif");
+    let depth = match &samples {
+        Samples::U8(_) => SampleDepth::U8,
+        Samples::U16(_) => SampleDepth::U16,
+    };
+    let opts = pe_io::TiffWriteOpts {
+        width,
+        height,
+        channels,
+        depth,
+        lzw: false,
+        icc: Some(icc.bytes().to_vec()),
+        ppi: None,
+        meta: None,
+    };
+    let mut writer =
+        pe_io::TiffWriter::create(std::fs::File::create(&path).unwrap(), opts).unwrap();
+    writer.write_rows(&samples).unwrap();
+    writer.finish().unwrap();
+    let mem = ScanMemory::new(512 * MIB);
+    load(&path, &mem, &Linearizer::identity()).unwrap()
+}
+
+/// An 8-bit sRGB scan of `width` × `height` whose pixel (x, y) is
+/// `colour(x, y)`.
+fn srgb_holding(width: u32, height: u32, colour: impl Fn(u32, u32) -> [u8; 3]) -> Scan {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&colour(x, y));
+        }
+    }
+    scan_holding(
+        width,
+        height,
+        pe_io::Channels::Rgb,
+        Samples::U8(pixels),
+        &IccProfile::srgb(),
+    )
+}
+
+/// Every bin set adds up to the pixels counted.
+fn assert_bins_add_up(h: &pe_engine::Histogram) {
+    for (name, bins) in [
+        ("red", &h.red),
+        ("green", &h.green),
+        ("blue", &h.blue),
+        ("luma", &h.luma),
+    ] {
+        let sum: u64 = bins.iter().map(|&n| u64::from(n)).sum();
+        assert_eq!(sum, h.pixels, "{name}");
+    }
+}
+
+/// The reference: level 0 whole, through the input profile and the tone
+/// stage in one piece, binned the plain way (`encode`, then round), luma
+/// from the linear values, clipping by the margin written out here.
+fn reference_histogram(scan: &Scan, input: &IccProfile, tone: &Tone) -> pe_engine::Histogram {
+    let level = &scan.level0;
+    let n = usize::from(level.channels);
+    let ch = if n == 1 { Ch::Gray } else { Ch::Rgb };
+    let to_working = ToWorking::new(input, ch).unwrap();
+    let count = level.width as usize * level.height as usize;
+    let mut working = vec![0.0f32; count * n];
+    match &level.samples {
+        Samples::U8(s) => to_working.apply_u8(s, &mut working),
+        Samples::U16(s) => to_working.apply_u16(s, &mut working),
+    }
+    let (out, out_n) = match pe_engine::ToneStage::new(tone, level.channels) {
+        Some(stage) => {
+            let out_n = usize::from(stage.out_channels());
+            let mut out = vec![0.0f32; count * out_n];
+            stage.apply(&working, &mut out);
+            (out, out_n)
+        }
+        None => (working, n),
+    };
+    let bin = |v: f32| (pe_engine::encode::encode(v).clamp(0.0, 1.0) * 255.0).round() as usize;
+    let m = 0.5 / 65535.0;
+    let mut h = pe_engine::Histogram::empty();
+    for px in out.chunks_exact(out_n) {
+        let (r, g, b, y) = match px {
+            [v] => (*v, *v, *v, *v),
+            [r, g, b] => (*r, *g, *b, pe_engine::colour::luminance_f32([*r, *g, *b])),
+            _ => unreachable!(),
+        };
+        h.red[bin(r)] += 1;
+        h.green[bin(g)] += 1;
+        h.blue[bin(b)] += 1;
+        h.luma[bin(y)] += 1;
+        h.pixels += 1;
+        if px.iter().any(|&v| v <= m) {
+            h.clipped_shadows += 1;
+        }
+        if px.iter().any(|&v| v >= 1.0 - m) {
+            h.clipped_highlights += 1;
+        }
+    }
+    h
+}
+
+#[test]
+fn histogram_counts_every_pixel_once() {
+    // Several tiles each way, not square, so a turn changes the grid.
+    let r = Renderer::new(srgb_scan(1100, 700), big_cache());
+    let doc = with_tone(colour_tone(), 0);
+    for level in [0, 1, 2] {
+        let (w, h) = r.output_size(&doc, level);
+        let made = r.histogram(&doc, level).unwrap();
+        assert_eq!(made.pixels, u64::from(w) * u64::from(h), "level {level}");
+        assert_bins_add_up(&made);
+        // Turned, the same pixels are counted, once each.
+        for turns in [1, 2, 3] {
+            let turned = with_tone(colour_tone(), turns);
+            assert_eq!(r.histogram(&turned, level).unwrap(), made, "{turns} turns");
+        }
+    }
+    // A level the scan doesn't have.
+    assert!(matches!(r.histogram(&doc, 9), Err(EngineError::OutOfRange)));
+}
+
+#[test]
+fn histogram_of_known_values() {
+    // Three colours in bands, over four tiles.
+    let colours = [[200u8, 40, 90], [30, 160, 220], [128, 128, 128]];
+    let (w, h) = (600u32, 520u32);
+    let scan = srgb_holding(w, h, |x, _| colours[(x / 200) as usize]);
+    let r = Renderer::new(scan.clone(), big_cache());
+    let made = r.histogram(&EditDoc::default(), 0).unwrap();
+
+    // Where `encode` puts each colour's working values.
+    let to_working = ToWorking::new(&IccProfile::srgb(), Ch::Rgb).unwrap();
+    let bin = |v: f32| (pe_engine::encode::encode(v).clamp(0.0, 1.0) * 255.0).round() as usize;
+    let mut expected = pe_engine::Histogram::empty();
+    for colour in colours {
+        let mut linear = [0.0f32; 3];
+        to_working.apply_u8(&colour, &mut linear);
+        let n = 200 * h;
+        expected.red[bin(linear[0])] += n;
+        expected.green[bin(linear[1])] += n;
+        expected.blue[bin(linear[2])] += n;
+        expected.luma[bin(pe_engine::colour::luminance_f32(linear))] += n;
+    }
+    expected.pixels = u64::from(w * h);
+    assert_eq!(made, expected);
+    // And the whole image in one piece agrees, with a tone.
+    let doc = with_tone(colour_tone(), 0);
+    assert_eq!(
+        r.histogram(&doc, 0).unwrap(),
+        reference_histogram(&scan, &IccProfile::srgb(), &doc.tone)
+    );
+}
+
+#[test]
+fn histogram_follows_tone() {
+    let scan = srgb_scan(600, 400);
+    let r = Renderer::new(scan.clone(), big_cache());
+    let mut tone = Tone::default();
+    tone.levels.master.in_white = 0.5;
+    let doc = with_tone(tone, 0);
+    let made = r.histogram(&doc, 0).unwrap();
+    assert_eq!(
+        made,
+        reference_histogram(&scan, &IccProfile::srgb(), &doc.tone)
+    );
+
+    // Before the tone: each channel's perceptual value. Those clearly at
+    // or above 0.5 land in bin 255 after it, and their pixels are
+    // clipped; those clearly below don't make a pixel clipped.
+    let level = &scan.level0;
+    let to_working = ToWorking::new(&IccProfile::srgb(), Ch::Rgb).unwrap();
+    let Samples::U8(s) = &level.samples else {
+        unreachable!()
+    };
+    let mut working = vec![0.0f32; s.len()];
+    to_working.apply_u8(s, &mut working);
+    let mut at_or_above = [0u32; 3];
+    let (mut surely, mut maybe) = (0u64, 0u64);
+    for px in working.as_chunks::<3>().0 {
+        let p = px.map(pe_engine::encode::encode);
+        for (count, v) in at_or_above.iter_mut().zip(p) {
+            if v >= 0.5 {
+                *count += 1;
+            }
+        }
+        if p.iter().any(|&v| v >= 0.5 + 1e-4) {
+            surely += 1;
+        }
+        if p.iter().any(|&v| v >= 0.5 - 1e-4) {
+            maybe += 1;
+        }
+    }
+    assert!(surely > 1000, "the test needs bright pixels: {surely}");
+    assert!(made.red[255] >= at_or_above[0]);
+    assert!(made.green[255] >= at_or_above[1]);
+    assert!(made.blue[255] >= at_or_above[2]);
+    assert!(
+        (surely..=maybe).contains(&made.clipped_highlights),
+        "{} clipped, {surely}..={maybe} expected",
+        made.clipped_highlights
+    );
+    // Without the tone, far fewer.
+    let plain = r.histogram(&EditDoc::default(), 0).unwrap();
+    assert!(plain.clipped_highlights < made.clipped_highlights / 4);
+}
+
+#[test]
+fn white_and_black_count_as_clipped_steadily() {
+    // Thirds: white, black and a middle grey, in 8 and in 16 bits, sRGB.
+    let (w, h) = (600u32, 300u32);
+    let third = |x: u32| (x / 200) as usize;
+    let u8_scan = srgb_holding(w, h, |x, _| [[255u8; 3], [0; 3], [128; 3]][third(x)]);
+    let mut wide = Vec::new();
+    for _ in 0..h {
+        for x in 0..w {
+            wide.extend_from_slice(&[[65535u16; 3], [0; 3], [32896; 3]][third(x)]);
+        }
+    }
+    let u16_scan = scan_holding(
+        w,
+        h,
+        pe_io::Channels::Rgb,
+        Samples::U16(wide),
+        &IccProfile::srgb(),
+    );
+    for scan in [u8_scan, u16_scan] {
+        for _ in 0..3 {
+            // A new renderer and cache each time: nothing is remembered.
+            let r = Renderer::new(scan.clone(), big_cache());
+            for (level, side) in [(0u8, 1u32), (1, 2)] {
+                let made = r.histogram(&EditDoc::default(), level).unwrap();
+                let third = u64::from(w / 3 / side) * u64::from(h / side);
+                assert_eq!(made.clipped_highlights, third, "level {level}");
+                assert_eq!(made.clipped_shadows, third, "level {level}");
+                for bins in [&made.red, &made.green, &made.blue, &made.luma] {
+                    assert_eq!(u64::from(bins[255]), third, "level {level}");
+                    assert_eq!(u64::from(bins[0]), third, "level {level}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn histogram_of_a_tiny_scan() {
+    let one = Renderer::new(srgb_holding(1, 1, |_, _| [10, 200, 30]), big_cache());
+    let made = one.histogram(&EditDoc::default(), 0).unwrap();
+    assert_eq!(made.pixels, 1);
+    assert_bins_add_up(&made);
+    let line = Renderer::new(srgb_scan(1, 600), big_cache());
+    assert_eq!(line.channels(), 3);
+    for turns in [0, 1] {
+        let doc = with_tone(colour_tone(), turns);
+        for level in [0, 1] {
+            let (w, h) = line.output_size(&doc, level);
+            let made = line.histogram(&doc, level).unwrap();
+            assert_eq!(made.pixels, u64::from(w) * u64::from(h));
+            assert_bins_add_up(&made);
+        }
+    }
+}
+
+/// The quicker binning gives exactly what `encode` and rounding give, for
+/// every value: a dense sweep of 0..=1, a few steps either side of every
+/// edge between bins, and values outside 0..=1.
+#[test]
+fn quick_binning_agrees_with_encode_and_round() {
+    let plain = |v: f32| (pe_engine::encode::encode(v).clamp(0.0, 1.0) * 255.0).round() as usize;
+    assert_eq!(pe_engine::plain_bin(0.2), plain(0.2));
+    let one = 1.0f32.to_bits();
+    let mut edges = 0;
+    let mut last = 0;
+    for bits in (0..=one).step_by(997).chain([one]) {
+        let v = f32::from_bits(bits);
+        let b = pe_engine::bin_of(v);
+        assert_eq!(b, plain(v), "{v:e}");
+        assert_eq!(pe_engine::plain_bin(v), b, "{v:e}");
+        if b != last {
+            // Every step around the edge just crossed.
+            let (mut lo, mut hi) = (bits - 997, bits);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                match plain(f32::from_bits(mid)) == last {
+                    true => lo = mid,
+                    false => hi = mid,
+                }
+            }
+            for near in hi.saturating_sub(8)..=hi + 8 {
+                let v = f32::from_bits(near);
+                assert_eq!(pe_engine::bin_of(v), plain(v), "{v:e}");
+            }
+            edges += 1;
+            last = b;
+        }
+    }
+    assert_eq!(last, 255);
+    assert!(edges >= 200, "{edges} edges seen");
+    for v in [
+        -1.0,
+        -0.0,
+        -1e-30,
+        1.0 + f32::EPSILON,
+        2.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
+        assert_eq!(pe_engine::bin_of(v), plain(v), "{v:e}");
+    }
+}
+
+/// The rule the histogram and the clipping overlay share (A12).
+#[test]
+fn the_clipping_rule_has_half_a_16_bit_step_of_margin() {
+    use pe_engine::{CLIP_MARGIN, Clipped, clipped};
+    assert_eq!(CLIP_MARGIN, 0.5 / 65535.0);
+    let none = Clipped::default();
+    let shadows = Clipped {
+        shadows: true,
+        highlights: false,
+    };
+    let highlights = Clipped {
+        shadows: false,
+        highlights: true,
+    };
+    assert_eq!(clipped(&[0.5, 0.5, 0.5]), none);
+    assert_eq!(clipped(&[0.0, 0.5, 0.5]), shadows);
+    assert_eq!(clipped(&[0.5, CLIP_MARGIN, 0.5]), shadows);
+    assert_eq!(clipped(&[0.5, -0.2, 0.5]), shadows);
+    assert_eq!(clipped(&[0.5, 0.5, 2.0 * CLIP_MARGIN]), none);
+    assert_eq!(clipped(&[0.5, 0.5, 1.0]), highlights);
+    assert_eq!(clipped(&[0.5, 0.5, 1.0 - CLIP_MARGIN]), highlights);
+    assert_eq!(clipped(&[0.5, 0.5, 1.0 - 2.0 * CLIP_MARGIN]), none);
+    assert_eq!(clipped(&[1.3]), highlights);
+    // One pixel can be both.
+    assert_eq!(
+        clipped(&[0.0, 1.0, 0.5]),
+        Clipped {
+            shadows: true,
+            highlights: true
+        }
+    );
+}
+
+/// A colour that would clip only when written to sRGB is not counted
+/// (call C9): clipping is judged on the working colours.
+#[test]
+fn a_colour_outside_srgb_is_not_counted_as_clipped() {
+    // A deep ProPhoto red, far outside sRGB.
+    let prophoto = IccProfile::prophoto();
+    let pixels: Vec<u8> = [230u8, 20, 20].repeat(64 * 64);
+    let scan = scan_holding(64, 64, pe_io::Channels::Rgb, Samples::U8(pixels), &prophoto);
+    let r = Renderer::new(scan, big_cache());
+    let made = r.histogram(&EditDoc::default(), 0).unwrap();
+    assert_eq!(made.pixels, 64 * 64);
+    assert_eq!((made.clipped_shadows, made.clipped_highlights), (0, 0));
+}
+
+/// A grey scan has one set of bins, given four times, unless it is toned,
+/// when the channels differ (A14). So does a colour scan made black and
+/// white.
+#[test]
+fn a_grey_scan_has_four_equal_sets_of_bins_unless_toned() {
+    let grey = Renderer::new(scan_of(600, 300, Depth::U16, Chan::Gray, None), big_cache());
+    let plain = grey.histogram(&EditDoc::default(), 0).unwrap();
+    assert_eq!(plain.red, plain.luma);
+    assert_eq!(plain.green, plain.luma);
+    assert_eq!(plain.blue, plain.luma);
+    assert!(plain.luma.iter().filter(|&&n| n > 0).count() > 100);
+
+    let toned = grey.histogram(&with_tone(toned_tone(), 0), 0).unwrap();
+    assert_bins_add_up(&toned);
+    assert_ne!(toned.red, toned.blue);
+    assert_ne!(toned.red, toned.luma);
+
+    let colour = Renderer::new(srgb_scan(600, 300), big_cache());
+    let bw = colour.histogram(&with_tone(bw_tone(), 0), 0).unwrap();
+    assert_eq!(bw.red, bw.luma);
+    assert_eq!(bw.blue, bw.luma);
+    let in_colour = colour.histogram(&EditDoc::default(), 0).unwrap();
+    assert_ne!(in_colour.red, in_colour.blue);
+}

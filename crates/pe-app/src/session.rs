@@ -35,8 +35,8 @@ use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQu
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, InputProfileChoice,
-    Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, check_export,
+    Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, Histogram,
+    InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, check_export,
     resolve_effective_input_profile, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
@@ -379,6 +379,16 @@ pub struct PhotoView<'a> {
     pub autosave_armed: bool,
     /// What the app remembers about the scan's folder.
     pub remembered: &'a FolderMemory,
+    pub histogram: Option<&'a ShownHistogram>,
+}
+
+/// The newest histogram of the open photo (Task 10), kept for the Levels
+/// panel (Task 11).
+#[derive(Debug)]
+pub struct ShownHistogram {
+    pub version: usize,
+    pub doc: Arc<EditDoc>,
+    pub histogram: Box<Histogram>,
 }
 
 /// Everything the window draws from.
@@ -516,6 +526,10 @@ struct OpenPhoto {
     /// *Close without saving*: its unsaved changes have been given up.
     abandoned: bool,
     generation: u64,
+    /// The newest histogram that was current when it came (Task 10). It
+    /// stays until a newer current one replaces it: one that can't be
+    /// made leaves it as it is.
+    histogram: Option<ShownHistogram>,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -640,6 +654,8 @@ pub struct Session {
     next_profile_request: u64,
     /// How many profile reads have come back, used or not.
     profile_results: u64,
+    /// How many histograms have come back, used or not.
+    histogram_results: u64,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
     exports: Exports,
@@ -686,6 +702,7 @@ impl Session {
             next_generation: 1,
             next_profile_request: 1,
             profile_results: 0,
+            histogram_results: 0,
             next_folder_write: 0,
             exports: Exports::default(),
             display_reads: Vec::new(),
@@ -699,6 +716,12 @@ impl Session {
     #[doc(hidden)]
     pub fn profile_results(&self) -> u64 {
         self.profile_results
+    }
+
+    /// Tests: how many histograms have come back.
+    #[doc(hidden)]
+    pub fn histogram_results(&self) -> u64 {
+        self.histogram_results
     }
 
     /// Something the user did.
@@ -989,6 +1012,7 @@ impl Session {
                 notice: photo.notice,
                 autosave_armed: photo.debounce.pending(),
                 remembered: &photo.remembered,
+                histogram: photo.histogram.as_ref(),
             }),
             loading: self
                 .loading
@@ -1613,6 +1637,29 @@ impl Session {
             Done::DisplayProfile { monitor, read } => {
                 self.display_reads.push((monitor, read));
             }
+            Done::Histogram {
+                photo,
+                version,
+                doc,
+                histogram,
+            } => {
+                self.histogram_results += 1;
+                // A late reply never lands on the wrong photo, version or
+                // document: the photo is the same opening, the version is
+                // current, and the document is the very one on screen.
+                let Some(open) = self.open.as_mut().filter(|open| {
+                    open.state.photo == photo
+                        && open.state.current_version() == version
+                        && Arc::ptr_eq(open.state.doc(), &doc)
+                }) else {
+                    return;
+                };
+                open.histogram = Some(ShownHistogram {
+                    version,
+                    doc,
+                    histogram,
+                });
+            }
             Done::LoadProgress { token, fraction } => {
                 if let Some(loading) = &mut self.loading
                     && loading.token == token
@@ -1803,6 +1850,7 @@ impl Session {
             profile_request: None,
             abandoned: false,
             generation,
+            histogram: None,
             scan,
             renderer,
             state,

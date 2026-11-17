@@ -19,6 +19,7 @@ mod error;
 mod export;
 mod fingerprint;
 mod geometry;
+mod histogram;
 mod history;
 mod input_profile;
 mod install;
@@ -44,6 +45,7 @@ pub use export::{
 };
 pub use fingerprint::Fingerprint;
 pub use geometry::Geometry;
+pub use histogram::{CLIP_MARGIN, Clipped, Histogram, bin_of, clipped, plain_bin};
 pub use history::History;
 pub use input_profile::{Notice, resolve_effective_input_profile, resolve_input_profile};
 pub use linearize::Linearizer;
