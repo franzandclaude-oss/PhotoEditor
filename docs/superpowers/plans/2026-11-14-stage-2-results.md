@@ -185,3 +185,18 @@ The histogram is now worked out in the background each time the picture has fini
 - **The drag:** 17.2 and 25.8 against 17.8 and 25.2 at `16b00a8` (Task 9 step 4.6), one run each, with a histogram running beside it in both. The bench asks for one after every edit drawn, more often than the app does (the app asks only when the document drawn is still the photo's), so these are on the cautious side. No edit drawn with a part missing.
 - **A histogram** costs the tone stage over the fit level on one core and a little more: 1507 against 1215 ms, and 1026 against 809 ms; the counting, luma and clipping are the rest. On the laptop the stand-in took 1.2 to 2.7 s; the real one is to be timed there (handover, On the PC step 12).
 - **Single redraws:** full redraw toned / with no tone, `Lots.tif` 193 / 21 ms, `BAD.tif` 144 / 19 ms; stage build median 2.7 and 1.8 µs.
+
+## Task 11: a larger scan on the Mac (17 November)
+
+Ste found some scans could be smoother during a drag in the new Levels panel, naming `souped-colour/S3 - 2 - Kodak 200 - Minolta - Whitefield - Bardedas_25.tif` (8-bit colour, 4547 × 3015, 44 MB). Measured once with `redraw_bench`, release build at the head of Task 11 (`c84118b`), nothing else running, sRGB screen, the histogram on, fit view level 1 of 5 (2274 × 1508, 15 tiles, 3.43 Mpx):
+
+| Viewer | Tone | Edits drawn a second (target 30) | Of them coarser | Median edit to drawn: sharp (edits) / coarser | Histogram: made, each | Stage alone, one core |
+|---|---|---|---|---|---|---|
+| 1920 × 1080 | full | **18.2** | 89 of 91 | 185 ms (2) / 50 ms | 4, 1511 ms | 1212 ms (353 ns/px) |
+| 1920 × 1080 | Levels alone | **36.8** | 182 of 184 | 69 ms (2) / 31 ms | 11, 484 ms | 366 ms (107 ns/px) |
+| 2560 × 1350 (the Mac's own window) | full | **17.0** | 83 of 85 | 218 ms (2) / 51 ms | 3, 1625 ms | 1217 ms (355 ns/px) |
+| 2560 × 1350 | Levels alone | **42.2** | 209 of 211 | 85 ms (2) / 18 ms | 11, 487 ms | 363 ms (106 ns/px) |
+
+- With Levels alone, the only tool in the panel so far, the Mac is above the target of 30. With the full tone it is short, as `Lots.tif` is (17.8 at `16b00a8`): the tone stage is 88% of a full redraw.
+- The bench has no GPU and no real window, so it cannot show everything felt on screen.
+- **Decision (Ste, 17 November): go on to Task 12; the speed is recorded, not relaxed.** Faster tone sums (for example on the GPU) are to be put to Ste again once the colour and curves panels let him drag with several tools in the real window.
