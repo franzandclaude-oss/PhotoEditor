@@ -27,8 +27,8 @@ use crate::shortcuts::{Command, take_commands};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
 use crate::tools::{
-    ClippingControl, SampleOutcome, SamplePurpose, eyedropper_in_use, handle_sample, image_tool,
-    levels_change_actions,
+    ClippingControl, SampleOutcome, SamplePurpose, escape_actions, eyedropper_in_use,
+    handle_sample, image_tool, levels_change_actions,
 };
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
@@ -620,21 +620,30 @@ impl PhotoEditorApp {
         }
     }
 
-    /// Esc puts down the image tool in use. Not while a name is being
-    /// typed or a dialog is open: the key belongs to them.
+    /// Esc puts down the image tool in use and ends the drag that is open,
+    /// so an Alt-drag's overlay goes off with it (what the drag has done so
+    /// far stays, as one undo step). Not while a text field or a dialog
+    /// wants the key: `egui_wants_keyboard_input` (egui 0.37's name for `wants_keyboard_input`) is egui's own word for that
+    /// (decision 99).
     fn escape(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
         let free = self.version_dialog.is_none()
             && self.export_window.is_none()
-            && ctx.memory(|memory| memory.focused().is_none());
-        let pressed = free && ctx.input(|input| input.key_pressed(Key::Escape));
-        let in_use = self
-            .session
-            .view()
-            .photo
-            .is_some_and(|photo| !photo.tool_uses.is_empty());
-        if pressed && in_use {
+            && !ctx.egui_wants_keyboard_input();
+        if !(free && ctx.input(|input| input.key_pressed(Key::Escape))) {
+            return;
+        }
+        let (drag, tool) = {
+            let view = self.session.view();
+            match &view.photo {
+                Some(photo) => (photo.drag, !photo.tool_uses.is_empty()),
+                None => return,
+            }
+        };
+        if tool {
             self.eyedropper_note = None;
-            self.act(Action::EndImageTools, effects);
+        }
+        for action in escape_actions(drag, tool) {
+            self.act(action, effects);
         }
     }
 

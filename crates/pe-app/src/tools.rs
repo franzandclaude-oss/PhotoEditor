@@ -287,6 +287,20 @@ pub fn eyedropper_in_use(uses: &[LiveToolUse]) -> Option<(ToolUse, ToolKind, Eye
     })
 }
 
+/// What Esc does: puts down every image tool in use, and ends the drag that
+/// is open, if any (so an Alt-drag's overlay goes off with it; the edits
+/// the drag has made stay, as one undo step). Nothing when neither is.
+pub fn escape_actions(open_drag: Option<DragToken>, tool_in_use: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if tool_in_use {
+        actions.push(Action::EndImageTools);
+    }
+    if let Some(token) = open_drag {
+        actions.push(Action::EndDrag(token));
+    }
+    actions
+}
+
 /// What it says when asked for a grey point on a grey scan.
 const GREY_ON_GREY: &str = "A grey scan has no colour to neutralise";
 
@@ -375,6 +389,29 @@ mod tests {
             ..Tone::default()
         };
         tone.validate().is_ok()
+    }
+
+    #[test]
+    fn esc_puts_down_the_tools_and_ends_the_open_drag() {
+        let token = DragToken {
+            photo: 1,
+            version: 0,
+            id: 4,
+        };
+        assert!(escape_actions(None, false).is_empty());
+        let names = |actions: Vec<Action>| -> Vec<String> {
+            actions.iter().map(|a| format!("{a:?}")).collect()
+        };
+        assert_eq!(names(escape_actions(None, true)), ["EndImageTools"]);
+        assert_eq!(names(escape_actions(Some(token), false)), ["EndDrag"]);
+        assert_eq!(
+            names(escape_actions(Some(token), true)),
+            ["EndImageTools", "EndDrag"]
+        );
+        match escape_actions(Some(token), false).pop() {
+            Some(Action::EndDrag(t)) => assert_eq!(t, token),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

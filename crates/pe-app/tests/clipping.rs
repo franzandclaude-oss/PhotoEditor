@@ -16,7 +16,7 @@ use eframe::egui::{self, Event, Modifiers, Pos2, Rect, Vec2};
 use pe_app::drag::DragDriver;
 use pe_app::panels::levels::{LevelsChannelPick, LevelsView, levels_ui};
 use pe_app::session::Action;
-use pe_app::tools::{ClippingControl, levels_change_actions};
+use pe_app::tools::{ClippingControl, escape_actions, levels_change_actions};
 use pe_testkit::Chan;
 use std::path::PathBuf;
 
@@ -33,6 +33,9 @@ struct Rig {
     button_down: bool,
     /// Alt as egui last was told.
     alt_down: bool,
+    /// Which strip `at` points on: the output handles' instead of the
+    /// input handles'.
+    output: bool,
 }
 
 impl Rig {
@@ -51,7 +54,10 @@ impl Rig {
             gray,
             button_down: false,
             alt_down: false,
+            output: false,
         };
+        // Twice: where the strips are is read back from the frame before.
+        rig.frame(vec![], false);
         rig.frame(vec![], false);
         (rig, a)
     }
@@ -92,14 +98,8 @@ impl Rig {
         let gray = self.gray;
         let mut change = None;
         let mut strip = self.strip;
+        let output = self.output;
         let full = self.ctx.run_ui(input, |ui| {
-            let start = ui.cursor().min;
-            let width = ui.available_width();
-            let spacing = ui.spacing().item_spacing.y;
-            // The histogram's box is 64 points, then the strip of handles,
-            // which is 16 high.
-            let top = start.y + 64.0 + spacing;
-            strip = Rect::from_min_size(Pos2::new(start.x, top), Vec2::new(width, 16.0));
             let view = LevelsView {
                 levels: &doc.tone.levels,
                 pick: LevelsChannelPick::Master,
@@ -109,6 +109,14 @@ impl Rig {
                 eyedropper: None,
                 note: None,
             };
+            // Where the strip of handles was last frame, from egui: the
+            // panel's own id for it (its grab reaches 7 points past either
+            // end).
+            let base = ui.scope_id().with("levels_handles").with(0u8);
+            let id = base.with(if output { "output" } else { "input" });
+            if let Some(found) = ui.ctx().read_response(id) {
+                strip = found.rect.shrink2(Vec2::new(7.0, 0.0));
+            }
             change = levels_ui(ui, &view);
         });
         full.drop_without_applying_deltas();
@@ -162,6 +170,18 @@ impl Rig {
         self.frame(vec![], alt);
     }
 
+    /// Esc, as the window handles it (before the panel is drawn).
+    fn esc(&mut self) {
+        let (drag, tool) = {
+            let view = self.w.session.view();
+            let photo = view.photo.unwrap();
+            (photo.drag, !photo.tool_uses.is_empty())
+        };
+        for action in escape_actions(drag, tool) {
+            self.w.act(action);
+        }
+    }
+
     fn clipping(&self) -> bool {
         self.clip.overlay().clipping
     }
@@ -192,36 +212,85 @@ fn drag_along(rig: &mut Rig, from: f32, to: f32, alt: bool) -> Vec<bool> {
 
 #[test]
 fn alt_drag_of_an_input_handle_shows_clipping_until_the_drag_ends() {
-    for (name, from, to, alt) in [
-        ("black", 0.0, 0.3, true),
-        ("white", 1.0, 0.7, true),
+    /// What the handle dragged is, and how to tell that the drag took it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Handle {
+        Black,
+        White,
+        Grey,
+        OutputBlack,
+        OutputWhite,
+    }
+    use Handle::*;
+    for (name, handle, from, to, alt) in [
+        ("black", Black, 0.0, 0.3, true),
+        ("white", White, 1.0, 0.7, true),
         // The grey handle sits half way at gamma 1; Alt doesn't matter.
-        ("grey", 0.5, 0.6, true),
+        ("grey", Grey, 0.5, 0.6, true),
+        // Nor do the output handles.
+        ("output black", OutputBlack, 0.0, 0.3, true),
+        ("output white", OutputWhite, 1.0, 0.7, true),
         // Without Alt, no handle shows it.
-        ("black without Alt", 0.0, 0.3, false),
-        ("white without Alt", 1.0, 0.7, false),
+        ("black without Alt", Black, 0.0, 0.3, false),
+        ("white without Alt", White, 1.0, 0.7, false),
+        ("output black without Alt", OutputBlack, 0.0, 0.3, false),
     ] {
         let (mut rig, _a) = Rig::new(true);
+        let output = matches!(handle, OutputBlack | OutputWhite);
+        rig.output = output;
+        rig.frame(vec![], false);
         assert!(!rig.clipping(), "{name}: off at the start");
         let moved = drag_along(&mut rig, from, to, alt);
-        let shown = alt && name != "grey";
+        let shown = alt && matches!(handle, Black | White);
         assert!(
             moved.iter().all(|on| *on == shown),
             "{name}: while dragging {moved:?}"
         );
-        // The picture really was being edited by the drag.
-        assert!(
-            rig.black() != 0.0 || rig.white() != 1.0 || name == "grey",
-            "{name}: the handle moved"
-        );
+        // The drag really took the handle and edited the picture (so a
+        // press that grabbed nothing can't pass for "never shows it").
+        let master = rig.w.state().doc().tone.levels.master.clone();
+        let took = match handle {
+            Black => master.in_black != 0.0,
+            White => master.in_white != 1.0,
+            Grey => master.gamma != 1.0,
+            OutputBlack => master.out_black != 0.0,
+            OutputWhite => master.out_white != 1.0,
+        };
+        assert!(took, "{name}: the handle did not move: {master:?}");
         // Off after the drag's end, and for the frame after.
         let at = rig.at(to);
         rig.release(at, alt);
         assert!(!rig.clipping(), "{name}: still on after the release");
-        // And the next drag decides for itself.
-        let again = drag_along(&mut rig, to, from, !alt);
-        let _ = again;
     }
+}
+
+#[test]
+fn esc_during_an_alt_drag_turns_clipping_off_and_keeps_the_edits() {
+    let (mut rig, _a) = Rig::new(true);
+    let start = rig.at(0.0);
+    rig.press(start, true);
+    rig.move_to(rig.at(0.2), true);
+    rig.move_to(rig.at(0.3), true);
+    assert!(rig.clipping(), "on while dragging");
+    let black = rig.black();
+    assert!(black > 0.0);
+    // Esc, with the button and Alt still down: off at once, and it stays
+    // off while the drag is held.
+    rig.esc();
+    rig.move_to(rig.at(0.4), true);
+    assert!(!rig.clipping(), "Esc leaves the overlay on");
+    rig.move_to(rig.at(0.5), true);
+    assert!(!rig.clipping());
+    assert_eq!(rig.black(), black, "the held handle does nothing more");
+    let at = rig.at(0.5);
+    rig.release(at, true);
+    assert!(!rig.clipping());
+    // What the drag had done is kept, as one undo step.
+    rig.w.act(Action::Undo);
+    assert_eq!(rig.black(), 0.0, "the drag so far is one step");
+    // A new drag is a new gesture.
+    let moved = drag_along(&mut rig, 0.0, 0.3, true);
+    assert!(moved.iter().all(|on| *on), "{moved:?}");
 }
 
 #[test]
