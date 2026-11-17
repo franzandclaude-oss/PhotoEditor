@@ -4,16 +4,7 @@ The plain-English companion to `2026-11-14-stage-2-handover.md`. Started 15 Nove
 
 ## PC test watcher
 
-The latest automatic check on the Windows PC: the version called `be43781`, checked at 17:00 on 17 November 2026.
-
-- Code layout check: passed.
-- Code quality check: passed.
-- Tests: passed. 761 passed, none failed, 4 skipped on purpose.
-- Licence check: passed.
-
-Billy's notes predicted 761 passing, none failing and 4 skipped on this PC. The result **matches**.
-
-Since the last check, only notes changed (Billy's speed measurements on a larger scan); the program itself did not. Everything still passes on this PC. Trying them by hand, and the speed measurements, still need a person and a quiet machine and are not part of this automatic check.
+**Removed on 17 November, as you asked.** The PC no longer tests the Mac's work by itself every 15 minutes. From now on Billy runs the PC's checks while you're there, as in "What to do on the PC" below. Its old logs are kept on the PC in case they're wanted.
 
 ## What has been done: the first job of stage 2
 
@@ -227,7 +218,13 @@ The three eyedropper buttons under the Levels graph now work, and so do the *Cli
 - **The test that failed only on the PC now passes.** The Mac's fix works on Windows too.
 - **All the automatic tests:** 808 pass, none fail, 4 are skipped, exactly as expected. The new tests on their own all pass too, and the check pictures and the 21 samples haven't changed.
 - **Speed on the laptop (target 15 updates a second):** with Levels alone, `Lots.tif` makes 28 a second and `BAD.tif` 32; the long strip stays sharp all the way, at 42 a second with several tools on and 57 with Levels alone. With several tools on, `BAD.tif` makes 18 a second (past the target) and `Lots.tif` 13.4 (still short, the same as before). A histogram takes between 0.1 and 2.2 seconds and never holds up the picture.
-- **Still to do: the hand checks** (the drag, Levels, the eyedroppers and the clipped places, tried in the window). The PC's screen was locked, so Billy couldn't click in the app. Next time, with the screen unlocked.
+- **Tried by hand in the window (the same evening): everything worked.** Billy drove the app himself on copies of `Lots.tif` and the long strip, and checked each thing from screenshots:
+  - **Levels:** the picture changes while you drag a handle, not just after. The histogram goes pale while you drag and comes back at full strength as soon as you let go. Black and white can't cross (they stop 2 steps apart). One *Undo* takes back a whole drag; Ctrl+Z while still holding a handle takes it back and the handle then stays put. The tick switches Levels off and on; *Reset* puts it all back. Clicking a handle without moving it does nothing, and a typed number counts once, when you press Enter. Zooming, panning and resizing the window leave the histogram alone.
+  - **The eyedroppers:** *Black* and *White* set the black and white points from the spot you click, and one *Undo* takes it back. *Grey* on a cloud made that spot neutral and took the colour cast away; on a pure black edge it changed nothing and said "Pick a mid-tone for the grey point". Esc, pressing the button again, *Undo*, switching Levels off and opening another photo all put the eyedropper down. On the black-and-white strip only *Black* and *White* are offered.
+  - **The clipped places:** holding Alt while dragging the black or white handle shows red (blown highlights) and blue (blocked shadows); they go when you let go of Alt or of the mouse; the middle handle never shows them. *Clip* shows the same marks and stays on when you change photo (it starts off again when the app is reopened). An export made with the marks showing has none in the file.
+  - **For you to look at:** once the black or white handle has moved, the graph above the handles no longer lines up with them, because it shows the picture after Levels (in Photoshop it shows the picture before). Say whether you'd like that changed.
+  - **Small things seen on the way:** you can pan the photo right off the screen; the top bar puts *Export…* on a second line when the window is narrower or a long message shows; clicking just outside the picture with an eyedropper does nothing. Billy has noted these for the Mac.
+  - **How quick the drag feels** can't be judged by a script; the speed figures above are the measure.
 
 **Done on the PC (15 November):**
 - **The automatic tests:** with the PC's fingerprints in, all 665 pass and 4 are skipped, as expected. One test (about a square that keeps failing while you drag) sometimes fails when all the tests run at once on the busy laptop, and always passes on its own. It looks like the test's timing, not the app; it's for Billy on the Mac to make sturdier.

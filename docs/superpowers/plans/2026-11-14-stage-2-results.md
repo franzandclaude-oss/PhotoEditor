@@ -223,3 +223,11 @@ The seven runs of the handover's On the PC step 11 (`BAD.tif` with Levels alone 
 - **As the handover expected (step 11.3):** `Lots.tif` and `BAD.tif` with Levels alone nearly all coarser, in both `BAD.tif` runs, and at or above 15 (28.4, 32.6, 31.6). The strip with Levels alone: 0 coarser. The strip with the full tone, which the handover said might go softer on the laptop: it did not (0 of 210; its sharp redraw, 17 ms, is well under the 42 ms threshold). No edit drawn with a part missing in any run.
 - **Against the target (15 a second on the laptop):** met everywhere except `Lots.tif` with the full tone, **13.4, missed**, the same figure as at `5647302` (Task 9 step 4, the 150 ms rule). It goes coarser after its first two edits, as on the Mac, but a coarser full-tone redraw of `Lots.tif` still takes about 67 ms on the laptop. Recorded, not relaxed.
 - **The histogram (step 12.4):** 2.2 s (`Lots.tif`) and 1.4 s (`BAD.tif`) with the full tone; 0.9 and 0.6 s with Levels alone; about 0.1 s on the strip. The laptop's stand-in was 1.2 to 2.7 s, so it is in that range. The drag is where step 4 left it or faster.
+
+## Windows: Task 12 by hand (17 November, at `589ec99`)
+
+The handover's On the PC step 14.4, on the laptop, release build, Billy driving the window (details and figures in the handover, step 14's "Done on the PC"). All points pass. Measured along the way:
+
+- **Eyedroppers on `Lots.tif`:** *Black* on the darkest spot gave black points red 19, green 17, blue 8; *White* on the brightest, red 246, blue 198. *Grey* on a cloud mid-tone took that spot from 199, 199, 146 to 197, 196, 197 on screen. On the grey strip, *Black* gave a master black of 43.
+- **The clipping overlay** (pure red and pure blue counted over the picture at fit, every other pixel): Alt-dragging white to 180, 28,609 red; then black to 67, 38,926 red and 1,247 blue; *Clip* gives exactly the same counts. With the overlay off, the same edit shows 308 pure-red pixels of the photo's own (the rose).
+- **Export with the overlay on** (8-bit TIFF, 2285 × 1517): no marks. 6,619 pure-red pixels, all inside the rose, 3 pure-blue; the corner that is solid red on screen averages 215, 245, 189.

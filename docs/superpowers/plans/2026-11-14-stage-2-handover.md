@@ -4,16 +4,7 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
 
 ## PC test watcher
 
-Latest unattended run on the Windows PC: commit `be43781`, 17 November 2026, 17:00 (+0000).
-
-- `cargo fmt --check`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace` (run with `--no-fail-fast`): passed, **761 passed, 0 failed, 4 ignored** (765 tests).
-- `cargo deny check licenses`: passed (`licenses ok`).
-
-Expected at this head (On the PC, step 13.1: Task 11 and its review): 761 passed, 0 failed, 4 ignored (765 tests). **Matches.**
-
-- The only change since the last run (`b856884`) is documents (`ca4f214`, Task 11 speed on Whitefield); no code changed. `pe-app`'s lib: 232 passed. Steps 13.2 to 13.4 (the new tests alone, the golden diff, the hand check) and the bench were not run by the watcher.
+**Removed on 17 November at Ste's request** (the scheduled tasks, the `/watcher` command and its note on the PC; its old logs stay in `C:\Users\steve\.pc-watch`). Nothing tests the Mac's pushes on the PC unattended any more: PC checks are done in a live session, as in "On the PC" below. Its last results recorded here were at `be43781` (761 passed, 0 failed, 4 ignored); the live session's at `589ec99` are under step 14.
 
 ## On the PC, in this order
 
@@ -140,7 +131,28 @@ Expected at this head (On the PC, step 13.1: Task 11 and its review): 761 passed
 - *The new tests alone (steps 11.1, 12.2, 13.2, 14.2), all pass:* `--lib view::pacing` 26; `--test pacing` 4 (3.5 s); `pe-engine --test render` 41; `--test histogram` 4; `--lib histogram` 7; `--lib the_document_whose_tiles_arrived` 1; `--test persistence drag` 14; `--test remembered_film` 4; `--lib drag::` 7; `--lib panels::` 33; `--test image_tools` 16; `--test clipping` 6; `--test pacing overlay` 1; `--lib tools::` 13; `--lib view::` 53. (The counts the steps give for `--lib histogram` (2) and `--lib panels::` (32) were for their own tasks; later tasks added to them.)
 - *Pictures unchanged (steps 12.3, 13.3, 14.3):* `git diff --exit-code crates/pe-engine/tests/golden/` no change; in release golden **9 of 9**, samples **21 of 21** (1 test).
 - *The bench (steps 11.2 and 12.4), in the results file ("Windows: softer only when needed, and the histogram"):* edits drawn a second, full tone / Levels alone: `Lots.tif` **13.4** / **28.4**; `BAD.tif` **18.4** / **32.6** and **31.6**; the strip **42.0** / **56.8**. As step 11.3 expected: the colour scans with Levels alone nearly all coarser and above 15; the strip with Levels alone 0 coarser, and with the full tone also 0 coarser (it did not go softer). **Target 15 missed only by `Lots.tif` with the full tone (13.4).** Histogram 2.2 s (`Lots.tif`) and 1.4 s (`BAD.tif`) with the full tone.
-- *By hand (steps 13.4 and 14.4):* **not yet done**: the PC's screen was locked, so the window could not be driven. To be done in the next session with the screen unlocked.
+- *By hand (steps 13.4 and 14.4), the same evening, at `589ec99`* (release build; Billy driving the window with synthetic mouse and keys, full-screen screenshots read and compared by pixel; copies of `Lots.tif` and of the strip `22 - … Nico_2.tif` as `grey.tif` in a scratch folder; window maximised, 1920 × 1080 at 100% scale). **Everything passed.** Task 11's list, by its numbers:
+  - (1) Down the right: the histogram, *Levels* open with Master / Red / Green / Blue, *Film setup* closed; *Versions* in the top bar.
+  - (2) The histogram is there once the picture is sharp. Zoom in twice, Space-drag pan, zoom out, *Fit*: both histograms pixel for pixel unchanged throughout. The window restored and resized twice: drawn at full strength 150 ms after each resize.
+  - (3) Grey handle dragged: the picture brightens **while** dragging (screen mean 111 → 150 → 166 mid-drag), the number follows (2.70). Black dragged right to 179, white left into it: white stops at **181**, 2 short; the grey stays between.
+  - (4) A drag that never pauses, four screenshots during it: both histograms drawn pale; 150 ms after letting go, full strength. (With a pause of 200 ms or more mid-drag, a new histogram can arrive and show at full strength while still held: decision 79, it is current.) *Clip* is now live (Task 12), not greyed.
+  - (5) One *Undo* after the white drag: white back to 255, black still 179; a second: black 0; *Redo*: 179.
+  - (6) White held and moved to 215, Ctrl+Z without letting go: back to 255; moving on to the left changed nothing (picture and numbers identical) until let go.
+  - (7) The tick off: the picture is the untouched scan (screen mean exactly the opening's), numbers kept, the body greyed; on again: back. *Reset*: 0 / 1.00 / 255, the tick still on.
+  - (8) The grey scan: no channel picker, a grey histogram, *Black* and *White* only.
+  - (9) A click on the grey handle without moving: no undo step (the next *Undo* undid the *Reset* before it). 40 typed into black: nothing until Enter; then one change, and one *Undo* took it back to 0.
+  - (10) With black and white at 179 and 181 the Levels graph is a single spike and no longer lines up under the handles, as the open item says (C10). For Ste.
+  - *The drag's feel:* not something a script can judge. Seen: the picture followed the handle mid-drag every time; the bench's figures (above) are the measure.
+
+  Task 12's list (step 14.4), on `Lots.tif` at fit unless said:
+  - *Black* stays pressed; clicking the darkest spot set the black points to **red 19, green 17, blue 8** (master unchanged). One *Undo*: all three back to 0 and the button out. *White* on the brightest spot: **red 246, blue 198**; one *Undo* back, button out.
+  - *Grey* on a cloud mid-tone (screen 199, 199, 146): that spot became **197, 196, 197**, and the cast went. *Grey* at 100% on the bottom edge's clipped band (4 pixels tall, blue with *Clip* on): nothing changed and "Pick a mid-tone for the grey point" appeared under the buttons. That same click is the zoom check: at 100% it sampled the 4-pixel band under the pointer. (A click **outside** the picture, just below it at fit, did nothing and said nothing; decision 97's "a point off the picture is taken as the nearest on it" is not reached from the window. For the Mac to say if that is meant.)
+  - The eyedropper put down by *Esc*, by pressing its button again, by *Undo*, by switching Levels off, and by switching photo (seen with the grey scan). Not tried: switching version (one version only).
+  - On the grey scan only *Black* and *White*; *Black* on a dark spot set the master black to 43, one *Undo* back.
+  - **Alt-drag** (red and blue pixels counted on the picture, every other pixel): *Clip* off 0 / 0; Alt-dragging white to 180, **28,609 red**; Alt let go mid-drag, 5 red (the photo's own, unchanged by the mouse release after); Alt-dragging black to 67, **38,926 red, 1,247 blue**; the mouse let go with Alt still held, 308 red, 0 blue (the photo's own, now that black is 67 and white 173). **The grey handle gives no marks:** Alt-dragged (app reopened, *Clip* off) from 1.00 to 2.26, the pure red went from 308 to 33, then 19 (the brightened rose's own), against tens of thousands with marks; the same after letting go; *Undo* back to 1.00. (A first try pressed 11 points from the handle, out of its 7-point reach, and moved nothing; not counted.)
+  - **Clip:** on, the same 38,926 / 1,247 as the Alt-drag; switched to the grey scan, still on (a thin red line on the strip's top-right edge); back to `Lots.tif`, still on with the same marks. After closing and reopening the app it starts off (a window setting, not kept between runs; the plan asks only that it stay on across photos).
+  - **Export with the marks showing** (8-bit TIFF, the toned `Lots.tif`, black 67, white 173): the file has **no marks**. Its top-left corner, solid red on screen, is 215, 245, 189 on average; it has 6,619 pure-red pixels, **every one inside the rose** (x 1646 to 1761, y 824 to 954), which the edit pushes to pure red (about what the screen showed with the marks off), and 3 pure-blue.
+  - *Seen on the way, not part of the steps:* Space-drag panning is not limited: the photo can be moved right off the viewer (all dark grey). The top bar wraps *Export…* onto a second line when the window is narrower (1620 wide) or a long top-bar message shows (the grey scan's "No colour profile in this file…"). Tiny red marks show on white dust specks with *Clip* on (expected).
 
 
 ## Where things stand
