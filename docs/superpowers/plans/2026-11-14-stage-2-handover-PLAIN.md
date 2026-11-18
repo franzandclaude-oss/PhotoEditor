@@ -195,6 +195,32 @@ You asked for the graph in the Levels panel to work like Photoshop's, and Billy 
 - **Checked:** all 812 automatic tests pass on the PC (4 of them new), pictures and exports are unchanged, and dragging is just as fast. The graphs take a little longer to make in the background (5 to 13%), which never holds the picture up. Seen working in the app on the laptop.
 - **The Mac needs to bring itself up to date** before carrying on, as this changed some of the same files.
 
+## The thirteenth job: the curve editor
+
+Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the side panel there is now a *Curves* panel: a square with a line across it, which is the curve. Behind the line is a faint picture of the brightness of the photo going into Curves (the same idea as the Levels graph, so it stays still while you move the curve). The choices Billy made:
+
+- **Click empty space and a point appears on the line.** Drag it to bend the curve. Click a point to pick it. Drag a point right off the square and it's deleted (the two end points are never deleted, only moved).
+- **At most 16 points.** A click that would make a 17th does nothing.
+- **A point can't pass its neighbours.** It stops one step short (a step is 1 out of 255), so the curve can never be spoiled.
+- **Keys:** arrows nudge the picked point by 1 step (Shift: 10 steps); *Delete* or *Backspace* removes it; **+** and **−** pick the next or the previous point. Two number boxes (*Input*, *Output*) show the picked point and can be typed into.
+- **The arrow keys never change photo while the curve has the keyboard.** The curve keeps the keyboard while a point is picked, and gives it back when none is.
+- **One drag is one Undo.** Undo also drops the point you had picked.
+- **Colour scans** have *Master*, *Red*, *Green*, *Blue*. **Black-and-white scans** have *Master* only.
+- **Left out on purpose:** the eyedropper buttons come with the next job, and the presets menu later. *Reset channel* puts one curve straight; the *Reset* at the top of the panel puts all four straight.
+- The graph behind the curve is the picture going *into* Curves, the same way Photoshop does it. For *Master* it is the overall brightness of that picture.
+
+**Tests:** all 24 new ones pass on the Mac (850 pass, none fail, 8 skipped). On the laptop he expects 843 to pass and 4 to be skipped (worked out, not yet seen). The check pictures haven't changed.
+
+**Task 13: your hand check on the Mac.** Open a colour scan.
+1. Find *Curves* under *Levels*. Click on the line: a point appears. Click two or three more places and drag them about; the picture changes while you drag.
+2. Press *Undo* once after one drag: the whole drag goes back in one go. Undo again takes back the click that made the point.
+3. Drag a middle point off the square: it disappears. Try the same with an end point: it stays (it just stops at the edge).
+4. Pick a point and press the arrow keys (also with Shift held), then *Delete*. The photo must **not** change to the next one in the strip while you do this. Then click somewhere outside the curve (or press *Undo* so no point is picked) and the arrow keys change photo again.
+5. Press **+** and **−**: the highlighted point moves along the line. Type a number in *Input* or *Output* and press Enter: the point moves.
+6. Make a curve with many points: after 16, another click does nothing.
+7. Change *Master / Red / Green / Blue*: each has its own curve. Move a *Levels* slider: the graph behind the curve changes; move a curve point: the graph doesn't.
+8. Open a black-and-white scan: only *Master* is offered. Close and reopen the photo: your curves are still there.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -269,7 +295,7 @@ You asked for the graph in the Levels panel to work like Photoshop's, and Billy 
 
 ## Still to come in stage 2
 
-- **The outside review is back (18 November): 8/10, carry on.** It found three problems: Escape coming too late after an eyedropper click, the black eyedropper missing pure black when the mid-tone setting is very strong, and Export waiting forever if the name chosen was a special system file. You asked for all three to be fixed now, and they are. The reviewer's own tests showed each problem first and pass now. Our answer: `docs/Reviews/2026-11-18-response-to-stage-2-milestone-review-PLAIN.md`. The reviewer also closed the four items left over from stage 1. Still to do: one test run on the PC (step 15 in the technical handover), then the curve editor (Task 13). Two things stay on the list for the end of stage 2: the slower redraw with several tools on, and keeping the PC's Photoshop comparison files for the Curves check.
+- **The outside review is back (18 November): 8/10, carry on.** It found three problems: Escape coming too late after an eyedropper click, the black eyedropper missing pure black when the mid-tone setting is very strong, and Export waiting forever if the name chosen was a special system file. You asked for all three to be fixed now, and they are. The reviewer's own tests showed each problem first and pass now. Our answer: `docs/Reviews/2026-11-18-response-to-stage-2-milestone-review-PLAIN.md`. The reviewer also closed the four items left over from stage 1. Still to do: one test run on the PC (step 15 in the technical handover), then the curve editor (Task 13, now built and waiting for your hand check; see above). Two things stay on the list for the end of stage 2: the slower redraw with several tools on, and keeping the PC's Photoshop comparison files for the Curves check.
 
 - **The twelfth job is built** (the eyedroppers, the *Clip* button and Alt-drag; see above), and waits for your hand check on the Mac, for its review and for the laptop. After it the plan has the milestone check on both machines (step 5 of that job), then the curve editor (job thirteen).
 
