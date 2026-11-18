@@ -13,6 +13,9 @@ use crate::drag::DragDriver;
 use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
 use crate::panels::banners::{Answer, answers};
+use crate::panels::curves::{
+    CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
+};
 use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
 use crate::panels::histogram::{HistogramChange, HistogramView, histogram_ui};
 use crate::panels::levels::{
@@ -76,6 +79,8 @@ pub struct PhotoEditorApp {
     levels_panel: ToolPanel,
     /// The Levels channel picked.
     levels_pick: LevelsChannelPick,
+    /// The Curves panel and its editor (Task 13).
+    curves: CurvesPanel,
     /// The drag the panels are making (Task 11).
     drag: DragDriver,
     /// Whether the clipping overlay is on (Task 12).
@@ -85,6 +90,9 @@ pub struct PhotoEditorApp {
     eyedropper_note: Option<&'static str>,
 }
 
+#[cfg(test)]
+#[path = "app/curve_keys.rs"]
+mod curve_keys;
 #[cfg(test)]
 #[path = "app/review_input_order.rs"]
 mod review_input_order;
@@ -179,6 +187,7 @@ impl PhotoEditorApp {
                 open: true,
             },
             levels_pick: LevelsChannelPick::Master,
+            curves: CurvesPanel::default(),
             drag: DragDriver::default(),
             clip: ClippingControl::default(),
             eyedropper_note: None,
@@ -425,8 +434,8 @@ impl PhotoEditorApp {
     }
 
     /// The tool panels down the right side, while a photo is open (design
-    /// 11.1): the histogram; Levels, open; Film setup, closed. (Colour
-    /// balance, Curves, Saturation and Black-and-white come in Tasks 13 to
+    /// 11.1): the histogram; Levels, open; Curves, open; Film setup, closed.
+    /// (Colour balance, Saturation and Black-and-white come in Tasks 15 and
     /// 16.) Versions stay in the top bar.
     fn tool_panels(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
         // A frame with no mouse button down ends any open drag, and one
@@ -443,6 +452,8 @@ impl PhotoEditorApp {
         self.clip.begin_frame();
 
         let mut levels_change = None;
+        let mut curves_change = None;
+        let mut curves_header = None;
         let mut panel_change = None;
         let mut film_change = None;
         let mut histogram_change = None;
@@ -479,7 +490,18 @@ impl PhotoEditorApp {
             let clipping = self.clip.toggle();
             // What the eyedropper last said, while it is in use.
             let note = eyedropper.and(self.eyedropper_note);
+            let curves_shown = photo.shown_curves_histogram();
+            let curves_graph = curves_shown.map(|now| now.histogram);
+            let curves_graph_current = curves_shown.is_none_or(|now| now.current);
+            // An Undo, a photo or version switch, or a reset changes the
+            // curve from outside: the selection goes (B12).
+            self.curves.observe(
+                photo.state.photo,
+                photo.state.current_version(),
+                &doc.tone.curves,
+            );
             let levels_panel = &mut self.levels_panel;
+            let curves = &mut self.curves;
             egui::Panel::right("tool_panels")
                 .resizable(false)
                 .default_size(260.0)
@@ -513,6 +535,23 @@ impl PhotoEditorApp {
                             panel_change = changed;
                             levels_change = body.flatten();
                         });
+                        ui.add_space(6.0);
+                        ui.add_enabled_ui(editable, |ui| {
+                            let view = CurvesView {
+                                curves: &doc.tone.curves,
+                                histogram: curves_graph,
+                                histogram_current: curves_graph_current,
+                                gray,
+                            };
+                            let mut header = curves.panel;
+                            let (changed, body) =
+                                tool_panel(ui, &mut header, doc.tone.curves.on, |ui| {
+                                    curves_ui(ui, curves, &view)
+                                });
+                            curves.panel = header;
+                            curves_header = changed;
+                            curves_change = body.flatten();
+                        });
                         ui.separator();
                         egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
                             .default_open(false)
@@ -540,6 +579,33 @@ impl PhotoEditorApp {
                 }),
             };
             self.act(Action::Edit(edit), effects);
+        }
+        match curves_header {
+            None => {}
+            Some(PanelChange::On(on)) => {
+                self.act(
+                    Action::Edit(Box::new(move |doc| doc.tone.curves.on = on)),
+                    effects,
+                );
+            }
+            Some(PanelChange::Reset) => {
+                let actions = curve_edit_actions(CurveEdit::ResetAll, &mut self.drag, || None);
+                for action in actions {
+                    self.act(action, effects);
+                }
+            }
+        }
+        match curves_change {
+            None => {}
+            Some(CurvesChange::Pick(channel)) => self.curves.editor.set_channel(channel),
+            Some(CurvesChange::Edit(edit)) => {
+                self.curves.made(&edit);
+                let actions =
+                    curve_edit_actions(edit, &mut self.drag, || self.session.drag_token());
+                for action in actions {
+                    self.act(action, effects);
+                }
+            }
         }
         match levels_change {
             None => {}

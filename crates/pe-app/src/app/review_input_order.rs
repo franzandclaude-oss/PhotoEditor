@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
 use super::*;
 #[path = "../../tests/common/mod.rs"]
-mod common;
+pub(super) mod common;
 use crate::test_support::wait_until;
 use crate::tools::{SamplePurpose, ToolUse};
 use crate::worker::JobKind;
@@ -52,6 +52,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
             open: true,
         },
         levels_pick: LevelsChannelPick::Master,
+        curves: CurvesPanel::default(),
         drag: DragDriver::default(),
         clip: ClippingControl::default(),
         eyedropper_note: None,
