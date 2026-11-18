@@ -213,7 +213,7 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 
 **Task 13: your hand check on the Mac.** Open a colour scan.
 1. Find *Curves* under *Levels*. Click on the line: a point appears. Click two or three more places and drag them about; the picture changes while you drag.
-2. Press *Undo* once after one drag: the whole drag goes back in one go. Undo again takes back the click that made the point.
+2. Click on the line and drag in one go: one *Undo* takes it all back, the new point included. A click, let go, then a separate drag: two *Undo*s.
 3. Drag a middle point off the square: it disappears. Try the same with an end point: it stays (it just stops at the edge).
 4. Pick a point and press the arrow keys (also with Shift held), then *Delete*. The photo must **not** change to the next one in the strip while you do this. Then click somewhere outside the curve (or press *Undo* so no point is picked) and the arrow keys change photo again.
 5. Press **+** and **−**: the highlighted point moves along the line. Type a number in *Input* or *Output* and press Enter: the point moves.
