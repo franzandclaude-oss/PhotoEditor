@@ -18,6 +18,14 @@ pub enum EngineError {
     OutOfRange,
     #[error("That would overwrite your original scan. Choose a different name or folder.")]
     WouldOverwriteScan,
+    /// What is at the export's name is not an ordinary file (a pipe, a
+    /// device, a folder, or a link to one): never looked into or replaced
+    /// (S2-I3).
+    #[error(
+        "{} isn't an ordinary file, so it can't be replaced. Choose a different name.",
+        name_of(.0)
+    )]
+    NotAnOrdinaryFile(std::path::PathBuf),
     #[error("Couldn't save to {0}. Check the disk has space and the folder can be written to.")]
     SaveFailed(std::path::PathBuf),
     #[error("That export size can't be used: {0}.")]

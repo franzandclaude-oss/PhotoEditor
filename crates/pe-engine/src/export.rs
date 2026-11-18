@@ -386,6 +386,12 @@ pub fn destination_now(dest: &Path, scan: &Scan) -> DestinationNow {
             "There is a folder called {name} there. Choose a different name."
         ));
     }
+    // A pipe, a device or the like, or a link to one (S2-I3). Only an
+    // ordinary file is replaced; the identity read below would also refuse
+    // one swapped in after this look, without waiting on it.
+    if !target.is_file() {
+        return unusable(EngineError::NotAnOrdinaryFile(dest.to_path_buf()).to_string());
+    }
     match known_stamp_at(dest) {
         None => unusable(format!(
             "This computer won't say exactly which file {name} is, so it can't be replaced safely. Choose a different name."
@@ -548,6 +554,12 @@ fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<Option<SourceStamp>, Engi
     // Nothing there (not even a link): it can't be the scan.
     if std::fs::symlink_metadata(dest).is_err() {
         return Ok(None);
+    }
+    // Something that isn't an ordinary file, or a link to one, put there
+    // since the name was chosen (S2-I3): said as such. One swapped in
+    // after this look is still refused below, without waiting on it.
+    if std::fs::metadata(dest).is_ok_and(|there| !there.is_file()) {
+        return Err(EngineError::NotAnOrdinaryFile(dest.to_path_buf()));
     }
     match known_stamp_at(dest) {
         Some(there) if !may_be_the_scan(dest, scan, &there) => Ok(Some(there)),

@@ -105,8 +105,11 @@ pub fn eyedroppers_offered(gray: bool) -> &'static [Eyedropper] {
 /// sample was asked for.
 ///
 /// - Black sets each channel's input black to the sample; where that would
-///   come within 2/255 of its input white, it stops 2/255 below.
-/// - White sets input white, the same way round.
+///   come within 2/255 of its input white, it stops 2/255 below. The sample
+///   is the exact one (`levels_in_exact`), rounded up to the next f32, so
+///   the pixel chosen is at or below the black point and comes out black
+///   however steep the gamma (S2-I2).
+/// - White sets input white, the same way round (rounded down).
 /// - Grey sets each channel's gamma so that the sample maps to the
 ///   sample's luminance (all three come out equal); when either is within
 ///   1/255 of 0 or 1 it does nothing and says [`MID_TONE`]. Gamma is kept
@@ -122,7 +125,19 @@ pub fn levels_eyedropper(
     let sample = trace.levels_in.map(unit);
     match which {
         Eyedropper::Black | Eyedropper::White => {
-            for (channel, v) in channels(levels, gray, sample) {
+            let exact = trace.levels_in_exact.map(unit_f64);
+            let clipping = match which {
+                Eyedropper::Black => exact.map(at_or_above),
+                // The top of the scale encodes a hair under 1 (1.055 −
+                // 0.055 in f64): that is 1. At this end Levels is never
+                // steeper than 1/0.10 times its span, so the pixel is at
+                // most a few 1e-7 short of white; never done at black.
+                _ => exact.map(|v| match v >= 1.0 - 1e-9 {
+                    true => 1.0,
+                    false => at_or_below(v),
+                }),
+            };
+            for (channel, v) in channels(levels, gray, clipping) {
                 match which {
                     // On the grid or not, the sample as it is, but no
                     // closer than the gap, and kept on the scale.
@@ -181,7 +196,9 @@ pub fn handle_sample(
 ) -> SampleOutcome {
     // A sample that isn't a number says nothing to act on (an edit made
     // from it would be made from a clamp of nothing).
-    if !trace.levels_in.iter().all(|v| v.is_finite()) {
+    if !(trace.levels_in.iter().all(|v| v.is_finite())
+        && trace.levels_in_exact.iter().all(|v| v.is_finite()))
+    {
         return SampleOutcome::Nothing;
     }
     match purpose {
@@ -362,6 +379,32 @@ fn unit(v: f32) -> f32 {
     }
 }
 
+/// [`unit`] in f64.
+fn unit_f64(v: f64) -> f64 {
+    match v.is_nan() {
+        true => 0.0,
+        false => v.clamp(0.0, 1.0),
+    }
+}
+
+/// The smallest f32 at or above `v`: a black point there clips `v`.
+fn at_or_above(v: f64) -> f32 {
+    let near = v as f32;
+    match f64::from(near) < v {
+        true => near.next_up(),
+        false => near,
+    }
+}
+
+/// The largest f32 at or below `v`: a white point there clips `v`.
+fn at_or_below(v: f64) -> f32 {
+    let near = v as f32;
+    match f64::from(near) > v {
+        true => near.next_down(),
+        false => near,
+    }
+}
+
 /// The channels an eyedropper works on, each with its sample value: red,
 /// green and blue, or the master alone on a grey scan.
 fn channels(
@@ -428,6 +471,7 @@ mod tests {
     fn trace(levels_in: [f32; 3]) -> ToneTrace {
         ToneTrace {
             levels_in,
+            levels_in_exact: levels_in.map(f64::from),
             curves_in: levels_in,
             out: levels_in,
         }

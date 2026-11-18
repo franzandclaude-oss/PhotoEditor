@@ -22,7 +22,7 @@ thiserror = "2"
 winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target."cfg(unix)".dependencies]
 libc = "0.2.191"
 
 [target."cfg(windows)".dev-dependencies]

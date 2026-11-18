@@ -269,7 +269,7 @@ You asked for the graph in the Levels panel to work like Photoshop's, and Billy 
 
 ## Still to come in stage 2
 
-- **Paused for an outside review (17 November, as you asked).** Levels is finished on the PC side, so the work so far goes to the independent reviewer before the curve editor is built on it. What they are asked: `docs/Reviews/2026-11-17-stage-2-milestone-review-brief-PLAIN.md`. The curve editor (job thirteen) starts once their report is in and you have decided on it.
+- **The outside review is back (18 November): 8/10, carry on.** It found three problems: Escape coming too late after an eyedropper click, the black eyedropper missing pure black when the mid-tone setting is very strong, and Export waiting forever if the name chosen was a special system file. You asked for all three to be fixed now, and they are. The reviewer's own tests showed each problem first and pass now. Our answer: `docs/Reviews/2026-11-18-response-to-stage-2-milestone-review-PLAIN.md`. The reviewer also closed the four items left over from stage 1. Still to do: one test run on the PC (step 15 in the technical handover), then the curve editor (Task 13). Two things stay on the list for the end of stage 2: the slower redraw with several tools on, and keeping the PC's Photoshop comparison files for the Curves check.
 
 - **The twelfth job is built** (the eyedroppers, the *Clip* button and Alt-drag; see above), and waits for your hand check on the Mac, for its review and for the laptop. After it the plan has the milestone check on both machines (step 5 of that job), then the curve editor (job thirteen).
 

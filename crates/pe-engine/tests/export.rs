@@ -1866,3 +1866,129 @@ fn bw_colour_jpeg_is_neutral_srgb() {
         "the picture is flat"
     );
 }
+
+/// Runs the ignored test `child` in a child process with `PE_PIPE_DIR` set
+/// to a folder this test owns; fails if it hasn't finished within 3 s (a
+/// pipe opened to read waits for a writer: the child is then killed), or if
+/// it failed (S2-I3).
+#[cfg(unix)]
+fn bounded_child(child: &str) {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let owned = tempfile::tempdir().unwrap();
+    let mut run = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", child, "--nocapture"])
+        .env("PE_PIPE_DIR", owned.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(status) = run.try_wait().unwrap() {
+            let output = run.wait_with_output().unwrap();
+            assert!(
+                status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            run.kill().unwrap();
+            let output = run.wait_with_output().unwrap();
+            panic!(
+                "{child} waited on a pipe; killed. {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A pipe with no writer at `path`.
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
+/// The folder the parent test gave; `None` when a child is run alone
+/// (`--ignored`), which then does nothing.
+#[cfg(unix)]
+fn pipe_dir() -> Option<PathBuf> {
+    std::env::var_os("PE_PIPE_DIR").map(PathBuf::from)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_or_a_link_to_one_is_not_an_ordinary_file() {
+    bounded_child("pipe_destination_child");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child; run only through a_pipe_or_a_link_to_one_is_not_an_ordinary_file"]
+fn pipe_destination_child() {
+    let Some(dir) = pipe_dir() else { return };
+    let mut page = PageSpec::new(8, 8, Depth::U8, Chan::Rgb);
+    page.icc = Some(IccProfile::srgb().bytes().to_vec());
+    let path = write_file(&dir, "scan.tif", &write_tiff(&[page], Endian::Little));
+    let scan = load(&path, &ScanMemory::new(64 * MIB), &Linearizer::identity()).unwrap();
+    let pipe = dir.join("pipe.tif");
+    make_pipe(&pipe);
+    let link = dir.join("link.tif");
+    std::os::unix::fs::symlink(&pipe, &link).unwrap();
+    for dest in [&pipe, &link] {
+        match destination_now(dest, &scan) {
+            DestinationNow::Unusable(why) => {
+                assert!(why.contains("isn't an ordinary file"), "{dest:?}: {why}");
+            }
+            other => panic!("{dest:?}: {other:?}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_started_at_a_pipe_is_refused_without_waiting() {
+    bounded_child("pipe_export_child");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child; run only through an_export_started_at_a_pipe_is_refused_without_waiting"]
+fn pipe_export_child() {
+    use std::os::unix::fs::FileTypeExt;
+    let Some(dir) = pipe_dir() else { return };
+    let f = Fixture::new(40, 30, Depth::U8, Chan::Rgb, Some(&IccProfile::srgb()));
+    let before = fs::read(&f.scan.path).unwrap();
+    // The pipe arrives after the name was chosen with nothing there.
+    let dest = dir.join("export.tif");
+    make_pipe(&dest);
+    let cancel = AtomicBool::new(false);
+    let tiff = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
+    let got = export(
+        &f.renderer,
+        &f.scan,
+        &EditDoc::default(),
+        &tiff,
+        None,
+        &dest,
+        Destination::Absent,
+        &f.mem,
+        &progress(&cancel),
+    );
+    assert!(
+        matches!(got, Err(EngineError::NotAnOrdinaryFile(_))),
+        "{got:?}"
+    );
+    assert!(fs::symlink_metadata(&dest).unwrap().file_type().is_fifo());
+    assert_eq!(fs::read(&f.scan.path).unwrap(), before);
+    assert!(leftovers(f.dir.path()).is_empty());
+    assert!(leftovers(&dir).is_empty());
+}

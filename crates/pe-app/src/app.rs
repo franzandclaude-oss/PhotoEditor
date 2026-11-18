@@ -85,6 +85,10 @@ pub struct PhotoEditorApp {
     eyedropper_note: Option<&'static str>,
 }
 
+#[cfg(test)]
+#[path = "app/review_input_order.rs"]
+mod review_input_order;
+
 /// A question about versions, with what has been typed so far.
 enum VersionDialog {
     New(String),
@@ -1144,11 +1148,14 @@ impl eframe::App for PhotoEditorApp {
         for action in commands.iter().copied().filter_map(action_for) {
             self.act(action, &mut effects);
         }
+        // Escape before the replies are taken in (S2-I1): a tool ended this
+        // frame is gone when its sample arrives, so the session's checks
+        // turn the sample away instead of making it an edit.
+        self.escape(&ctx, &mut effects);
         effects.extend(self.session.pump(Instant::now()));
         // Samples that have come, before anything else this frame can
         // change the document they are turned into an edit of.
         self.take_samples(&mut effects);
-        self.escape(&ctx, &mut effects);
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);

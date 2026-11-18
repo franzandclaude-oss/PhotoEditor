@@ -6,6 +6,8 @@
 //! files in. The window (`main.rs`) is a thin shell over it.
 
 pub mod app;
+#[cfg(test)]
+extern crate self as pe_app;
 pub mod autosave;
 pub mod debug;
 pub mod dirs;

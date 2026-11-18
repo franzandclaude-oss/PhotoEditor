@@ -177,6 +177,13 @@ pub struct ToneStage {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToneTrace {
     pub levels_in: [f32; 3],
+    /// What Levels' input is, in f64, exactly as the stage works it out
+    /// once Levels counts (balance and the encode in f64), whether or not
+    /// it counts now. `levels_in` is this rounded to the nearest f32, which
+    /// can lie either side of it. For the eyedroppers, which round a black
+    /// point up from it and a white point down, so the pixel chosen is
+    /// clipped (S2-I2).
+    pub levels_in_exact: [f64; 3],
     pub curves_in: [f32; 3],
     pub out: [f32; 3],
 }
@@ -348,6 +355,7 @@ impl ToneStage {
         }
         let mut trace = ToneTrace {
             levels_in: [f32::NAN; 3],
+            levels_in_exact: [f64::NAN; 3],
             curves_in: [f32::NAN; 3],
             out: [f32::NAN; 3],
         };
@@ -364,6 +372,7 @@ impl ToneStage {
         }
         if grey {
             trace.levels_in = [trace.levels_in[0]; 3];
+            trace.levels_in_exact = [trace.levels_in_exact[0]; 3];
             trace.curves_in = [trace.curves_in[0]; 3];
         }
         trace
@@ -428,6 +437,14 @@ impl ToneStage {
         trace: Option<&mut ToneTrace>,
     ) -> [f32; 3] {
         let gain = |c: usize| self.gains[c];
+        // Levels' input as the exact path works it out, for the trace
+        // alone (S2-I2).
+        let mut trace = trace;
+        if let Some(t) = trace.as_deref_mut() {
+            for (c, (exact, v)) in t.levels_in_exact.iter_mut().zip(px).enumerate() {
+                *exact = encode_f64(f64::from(*v) * f64::from(gain(c)));
+            }
+        }
         // Steps 1 to 5.
         let lin: [f32; 3] = if self.exact {
             // Balance and the encode in f64, so no rounding comes between

@@ -108,10 +108,35 @@ pub(crate) fn header_of<R: io::Read + io::Seek>(tiff: &TiffSource<R>) -> ScanHea
     }
 }
 
-/// What the file at `path` looks like now: `None` if there is none there
-/// or it can't be opened.
+/// What the file at `path` looks like now: `None` if there is none there,
+/// it can't be opened, or it isn't an ordinary file (a pipe, a device, a
+/// folder). Never waits (S2-I3): on Unix the open doesn't block, as opening
+/// a pipe with no writer would, and it is the handle opened that is
+/// checked, so nothing put at `path` after a look by name can make it wait.
 pub(crate) fn stamp_at(path: &Path) -> Option<SourceStamp> {
-    stamp_of(&File::open(path).ok()?).ok()
+    let file = open_without_waiting(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    stamp_of(&file).ok()
+}
+
+/// Opens `path` to read without waiting for anything: on Unix with
+/// `O_NONBLOCK`, which leaves an ordinary file as it is.
+#[cfg(unix)]
+fn open_without_waiting(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Windows has no pipes in folders; a device name gives a handle that
+/// isn't an ordinary file, and is refused by the caller.
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 pub(crate) fn stamp_of(file: &File) -> io::Result<SourceStamp> {

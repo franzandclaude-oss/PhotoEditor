@@ -519,8 +519,13 @@ impl Renderer {
                 if ch == 1 {
                     seen = [seen[0]; 3];
                 }
+                let mut exact = average.map(|v| encode_f64(f64::from(v)));
+                if ch == 1 {
+                    exact = [exact[0]; 3];
+                }
                 ToneTrace {
                     levels_in: seen,
+                    levels_in_exact: exact,
                     curves_in: seen,
                     out: seen,
                 }
