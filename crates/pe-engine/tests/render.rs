@@ -1455,6 +1455,12 @@ fn the_curves_input_costs_nothing_extra_unless_levels_does_something() {
     tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]];
     r.histograms(&with_tone(tone, 0), 0).unwrap();
     assert_eq!(r.stats().tone_stages_built, 1);
+    // Levels with nothing after it: the picture is the Curves input, still
+    // one stage.
+    let mut levels_only = Tone::default();
+    levels_only.levels.master.gamma = 1.5;
+    r.histograms(&with_tone(levels_only, 0), 0).unwrap();
+    assert_eq!(r.stats().tone_stages_built, 2);
 }
 
 #[test]

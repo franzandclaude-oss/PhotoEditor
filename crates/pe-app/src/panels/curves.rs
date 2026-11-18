@@ -66,9 +66,13 @@ pub enum CurveEdit {
     ResetAll,
 }
 
-/// A press in the plot that is still down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Drag;
+/// A press in the plot that is still down. `offset` is from the pointer to
+/// the selected point at the press, so the point keeps its place under the
+/// pointer and a pointer that does not move moves nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    offset: [f32; 2],
+}
 
 /// The editor's state, kept by the window between frames.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,8 +105,12 @@ fn input_range(before: Option<f32>, after: Option<f32>) -> (i32, i32) {
 /// The points that must be valid, by construction; this makes sure.
 fn checked(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     let mut tone = pe_engine::Tone::default();
-    tone.curves.master.points = points;
+    tone.curves.master.points = points.clone();
     tone.make_valid();
+    debug_assert_eq!(
+        tone.curves.master.points, points,
+        "the editor made an invalid curve"
+    );
     tone.curves.master.points
 }
 
@@ -136,8 +144,15 @@ impl CurveEditor {
         if low > high {
             return None;
         }
+        let x = x.clamp(low, high);
+        let y = y.clamp(0, 255);
+        // The same place on the grid: nothing to do (and a point added
+        // exactly on the curve is not snapped by a still pointer).
+        if (x, y) == (step_of(points[i][0]), step_of(points[i][1])) {
+            return None;
+        }
         let mut new = points.clone();
-        new[i] = [at_step(x.clamp(low, high)), at_step(y)];
+        new[i] = [at_step(x), at_step(y)];
         (new != *points).then_some(new)
     }
 
@@ -157,14 +172,22 @@ impl CurveEditor {
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = nearest {
             self.selected = Some(i);
-            self.drag = Some(Drag);
+            let point = curve.points[i];
+            self.drag = Some(Drag {
+                offset: [point[0] - at[0], point[1] - at[1]],
+            });
             return None;
         }
         let inside = |v: f32| (0.0..=1.0).contains(&v);
         if curve.points.len() >= MAX_CURVE_POINTS || !inside(at[0]) || !inside(at[1]) {
             return None;
         }
+        // Between two points only: not left of the first or right of the
+        // last (an end point may have been moved in).
         let place = curve.points.iter().position(|p| p[0] > at[0])?;
+        if place == 0 {
+            return None;
+        }
         let (low, high) = input_range(
             Some(curve.points[place - 1][0]),
             Some(curve.points[place][0]),
@@ -174,9 +197,12 @@ impl CurveEditor {
         }
         let x = at_step(step_of(at[0]).clamp(low, high));
         let mut points = curve.points.clone();
-        points.insert(place, [x, curve.eval(x)]);
+        let y = curve.eval(x);
+        points.insert(place, [x, y]);
         self.selected = Some(place);
-        self.drag = Some(Drag);
+        self.drag = Some(Drag {
+            offset: [x - at[0], y - at[1]],
+        });
         Some(self.set(points, true))
     }
 
@@ -184,7 +210,7 @@ impl CurveEditor {
     /// follows, between its neighbours and inside the box. More than
     /// [`REMOVE_MARGIN`] outside the box takes it away (not an end point).
     pub fn drag_to(&mut self, curve: &Curve, at: [f32; 2]) -> Option<CurveEdit> {
-        self.drag?;
+        let Drag { offset } = self.drag?;
         let i = self.selection(curve)?;
         let last = curve.points.len() - 1;
         let far = |v: f32| !(-REMOVE_MARGIN..=1.0 + REMOVE_MARGIN).contains(&v);
@@ -194,7 +220,12 @@ impl CurveEditor {
             self.selected = None;
             return Some(self.set(points, true));
         }
-        let points = self.moved(curve, i, step_of(at[0]), step_of(at[1]))?;
+        let points = self.moved(
+            curve,
+            i,
+            step_of(at[0] + offset[0]),
+            step_of(at[1] + offset[1]),
+        )?;
         Some(self.set(points, true))
     }
 
@@ -296,6 +327,10 @@ pub struct CurvesPanel {
     /// The plot's widget id, from the last time it was drawn (for the
     /// keyboard focus, and the tests that give it).
     pub plot_id: Option<egui::Id>,
+    /// Where the plot was drawn, and the Input field's widget id, as of the
+    /// last frame (for the tests that drive the real widgets).
+    pub plot_rect: Option<Rect>,
+    pub input_field: Option<egui::Id>,
     /// The curve the window last saw or made: photo, version, channel and
     /// points. When the document's curve is not this, the curve was
     /// changed from outside and the selection is forgotten (B12).
@@ -311,6 +346,8 @@ impl Default for CurvesPanel {
             },
             editor: CurveEditor::default(),
             plot_id: None,
+            plot_rect: None,
+            input_field: None,
             seen: None,
         }
     }
@@ -480,6 +517,11 @@ fn fill(channel: CurveChannel) -> Color32 {
     }
 }
 
+/// The plot's widget id: the keyboard focus belongs to it.
+pub fn plot_id() -> egui::Id {
+    egui::Id::NULL.with("curves_plot")
+}
+
 /// The plot is no wider than this, in points.
 const PLOT_MAX: f32 = 240.0;
 /// A point's square, and the selected point's.
@@ -487,7 +529,7 @@ const MARK: f32 = 7.0;
 
 /// A whole-number field on 0..=255, changing its value when Enter is
 /// pressed or the field is left; and whether it came from dragging it.
-fn number(ui: &mut Ui, current: u8) -> Option<(u8, bool)> {
+fn number(ui: &mut Ui, current: u8) -> (Option<(u8, bool)>, egui::Id) {
     let mut value = i32::from(current);
     let response = ui.add(
         egui::DragValue::new(&mut value)
@@ -495,9 +537,10 @@ fn number(ui: &mut Ui, current: u8) -> Option<(u8, bool)> {
             .speed(0.5)
             .update_while_editing(false),
     );
-    response
+    let typed = response
         .changed()
-        .then_some((value.clamp(0, 255) as u8, response.dragged()))
+        .then_some((value.clamp(0, 255) as u8, response.dragged()));
+    (typed, response.id)
 }
 
 fn plot(
@@ -505,10 +548,13 @@ fn plot(
     state: &mut CurvesPanel,
     view: &CurvesView,
     curve: &Curve,
-) -> Option<CurveEdit> {
+) -> (Option<CurveEdit>, Curve) {
     let side = ui.available_width().clamp(HISTOGRAM_HEIGHT, PLOT_MAX);
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    // A steady id of its own, not one made from where it was laid out.
+    let response = ui.interact(rect, plot_id(), Sense::click_and_drag());
     state.plot_id = Some(response.id);
+    state.plot_rect = Some(rect);
     let to_curve = |at: Pos2| {
         [
             (at.x - rect.left()) / rect.width(),
@@ -580,6 +626,17 @@ fn plot(
                 response.surrender_focus();
             }
         }
+        // And what is drawn matches where the keys go: a point stays
+        // selected only while the plot has the keyboard, or a field of
+        // the panel has it (or a button is down on its way to one).
+        let elsewhere = ui
+            .ctx()
+            .memory(|m| m.focused())
+            .is_some_and(|id| id != response.id);
+        let held = ui.input(|i| i.pointer.any_down());
+        if !response.has_focus() && !elsewhere && !held && !state.editor.is_dragging() {
+            state.editor.selected = None;
+        }
     }
 
     // Drawing.
@@ -636,7 +693,7 @@ fn plot(
         Stroke::new(1.0, Color32::from_gray(90)),
         egui::StrokeKind::Inside,
     );
-    edit
+    (edit, working)
 }
 
 /// Draws the panel's body. Returns what was changed, if anything.
@@ -668,27 +725,36 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
     }
 
     let curve = curve_of(view.curves, channel).clone();
-    if let Some(edit) = plot(ui, state, view, &curve) {
+    let (edit, working) = plot(ui, state, view, &curve);
+    let edited = matches!(edit, Some(CurveEdit::SetPoints { .. }));
+    if let Some(edit) = edit {
         change = Some(CurvesChange::Edit(edit));
     }
 
-    // The selected point's numbers.
-    let selected = state.editor.selected.and_then(|i| curve.points.get(i));
+    // The selected point's numbers, of the curve as the plot has just made
+    // it (not the document's, which is a step behind). A number committed in
+    // a frame where the plot made an edit is dropped.
+    let plot = plot_id();
+    let selected = state.editor.selected.and_then(|i| working.points.get(i));
     ui.horizontal(|ui| match selected {
         Some(point) => {
             let (input, output) = (step_of(point[0]) as u8, step_of(point[1]) as u8);
             ui.label("Input");
-            let typed_input = number(ui, input);
+            let (typed_input, input_id) = number(ui, input);
+            state.input_field = Some(input_id);
             ui.label("Output");
-            let typed_output = number(ui, output);
-            if typed_input.is_some() || typed_output.is_some() {
+            let (typed_output, _) = number(ui, output);
+            if !edited && (typed_input.is_some() || typed_output.is_some()) {
                 let dragged =
                     typed_input.is_some_and(|(_, d)| d) || typed_output.is_some_and(|(_, d)| d);
                 let input = typed_input.map_or(input, |(v, _)| v);
                 let output = typed_output.map_or(output, |(v, _)| v);
+                // The keyboard goes back to the plot, where the selected
+                // point is: the arrow keys then nudge it, not the photo.
+                ui.memory_mut(|m| m.request_focus(plot));
                 if let Some(CurveEdit::SetPoints {
                     channel, points, ..
-                }) = state.editor.set_numbers(&curve, input, output)
+                }) = state.editor.set_numbers(&working, input, output)
                 {
                     change = Some(CurvesChange::Edit(CurveEdit::SetPoints {
                         channel,
@@ -1103,6 +1169,40 @@ mod tests {
         let back: Tone = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tone);
         assert!(back.validate().is_ok());
+    }
+
+    #[test]
+    fn a_press_outside_the_end_points_adds_nothing_and_does_not_panic() {
+        // The black end point moved right: a press left of it.
+        let c = curve(&[[s(99), 0.0], [s(150), 0.5], [1.0, 1.0]]);
+        let mut ed = CurveEditor::default();
+        assert_eq!(ed.press(&c, [0.1, 0.9]), None);
+        assert!(!ed.is_dragging());
+        // The white end point moved left: a press right of it.
+        let c = curve(&[[0.0, 0.0], [s(50), 0.5], [s(150), 1.0]]);
+        assert_eq!(ed.press(&c, [0.9, 0.1]), None);
+        assert!(!ed.is_dragging());
+    }
+
+    #[test]
+    fn a_press_that_does_not_move_edits_nothing() {
+        let c = three();
+        // Selecting: a still pointer, even off the point's centre.
+        let mut ed = CurveEditor::default();
+        let near = [s(100) + 0.01, s(160) - 0.01];
+        assert_eq!(ed.press(&c, near), None);
+        assert_eq!(ed.drag_to(&c, near), None);
+        assert_eq!(ed.drag_to(&c, near), None);
+        // Then moving by an amount moves by that amount.
+        let moved = points(ed.drag_to(&c, [near[0] + 0.1, near[1]]));
+        assert_eq!(moved[1], [at_step(step_of(s(100) + 0.1)), s(160)]);
+        // Adding: the point is on the curve, the pointer is not.
+        let mut ed = CurveEditor::default();
+        let at = [0.75, 0.2];
+        let added = ed.press(&c, at);
+        let c2 = curve(&points(added));
+        assert_eq!(ed.drag_to(&c2, at), None);
+        assert_eq!(ed.drag_to(&c2, at), None);
     }
 
     fn set(dragging: bool) -> CurveEdit {

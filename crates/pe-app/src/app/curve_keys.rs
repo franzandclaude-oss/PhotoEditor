@@ -52,6 +52,7 @@ impl Window {
         };
         // The first frame draws the plot and lists the folder.
         window.run(Vec::new());
+        window.run(Vec::new());
         window
     }
 
@@ -132,8 +133,7 @@ fn arrow_in_curve_editor_does_not_change_photo() {
             "{key:?} (shift {shift}) stepped the photo"
         );
     }
-    // The keys went to the point instead: +1, +10, -1, -10 (stopped at
-    // the left edge), +10 steps from where it started.
+    // The keys went to the point instead: +1, +10, -1, -10 (back to 0), +10 steps from where it started.
     let point = w.first_point();
     assert_eq!(start, [0.0, 0.0]);
     assert!((point[0] - 10.0 / 255.0).abs() < 1e-6, "{point:?}");
@@ -149,4 +149,117 @@ fn the_editor_gives_the_keyboard_back_when_nothing_is_selected() {
     assert_eq!(w.ctx.memory(|m| m.focused()), None);
     w.press(Key::ArrowRight, false);
     assert_eq!(w.shown().1, Some(w.b.clone()), "the strip steps again");
+}
+
+impl Window {
+    fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+        self.run(events);
+    }
+}
+
+/// A press on a point, held still, then released, with the real pointer
+/// events: the plot takes the keyboard, the point is selected, and nothing
+/// is edited (no undo step).
+#[test]
+fn a_press_held_still_takes_the_keyboard_and_edits_nothing() {
+    let mut w = Window::new();
+    let before = (**w.app.session.view().photo.unwrap().state.doc()).clone();
+    let rect = w.app.curves.plot_rect.unwrap();
+    let on_point = rect.left_bottom();
+    w.pointer(on_point, None);
+    w.pointer(on_point, Some(true));
+    assert_eq!(w.app.curves.editor.selected, Some(0));
+    assert_eq!(
+        w.ctx.memory(|m| m.focused()),
+        w.app.curves.plot_id,
+        "the press gave the plot the keyboard"
+    );
+    w.run(Vec::new());
+    w.run(Vec::new());
+    w.pointer(on_point, Some(false));
+    w.run(Vec::new());
+    assert_eq!(w.app.curves.editor.selected, Some(0), "still selected");
+    assert_eq!(**w.app.session.view().photo.unwrap().state.doc(), before);
+    assert_eq!(w.shown(), (w.a.clone(), None));
+    // And the arrows now go to the point.
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown(), (w.a.clone(), None));
+    assert!((w.first_point()[0] - 1.0 / 255.0).abs() < 1e-6);
+}
+
+/// A click on empty space adds a point, and one pointer held still leaves
+/// it where it was made: on the curve.
+#[test]
+fn a_click_that_adds_a_point_leaves_it_on_the_curve() {
+    let mut w = Window::new();
+    let rect = w.app.curves.plot_rect.unwrap();
+    let at = rect.left_bottom() + egui::vec2(rect.width() * 0.75, -rect.height() * 0.2);
+    w.pointer(at, None);
+    w.pointer(at, Some(true));
+    w.run(Vec::new());
+    w.run(Vec::new());
+    w.pointer(at, Some(false));
+    let view = w.app.session.view();
+    let points = view
+        .photo
+        .unwrap()
+        .state
+        .doc()
+        .tone
+        .curves
+        .master
+        .points
+        .clone();
+    assert_eq!(points.len(), 3);
+    assert!(
+        (points[1][1] - points[1][0]).abs() < 1e-6,
+        "on the line y = x: {points:?}"
+    );
+}
+
+/// A number typed into the Input field and committed with Enter hands the
+/// keyboard back to the plot, where the selected point is, so the arrows
+/// nudge the point and never step the photo (B3).
+#[test]
+fn after_a_number_is_typed_the_arrows_still_do_not_change_photo() {
+    let mut w = Window::new();
+    let rect = w.app.curves.plot_rect.unwrap();
+    // Select the first point by a click, then go to the Input field.
+    w.pointer(rect.left_bottom(), None);
+    w.pointer(rect.left_bottom(), Some(true));
+    w.pointer(rect.left_bottom(), Some(false));
+    let field = w.app.curves.input_field.unwrap();
+    w.ctx.memory_mut(|m| m.request_focus(field));
+    w.run(Vec::new());
+    w.run(vec![egui::Event::Text("120".into())]);
+    w.press(Key::Enter, false);
+    w.run(Vec::new());
+    assert_eq!(w.app.curves.editor.selected, Some(0));
+    let typed = w.first_point();
+    assert!((typed[0] - 120.0 / 255.0).abs() < 1e-5, "{typed:?}");
+    assert_eq!(w.ctx.memory(|m| m.focused()), w.app.curves.plot_id);
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown(), (w.a.clone(), None), "the photo did not step");
+}
+
+/// Esc clears the keyboard focus: the point is no longer selected, so the
+/// arrow keys step the photo again.
+#[test]
+fn after_escape_the_arrows_step_the_photo_and_no_point_is_selected() {
+    let mut w = Window::new();
+    w.focus_the_editor();
+    w.press(Key::Escape, false);
+    w.run(Vec::new());
+    assert_eq!(w.app.curves.editor.selected, None);
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown().1, Some(w.b.clone()));
 }

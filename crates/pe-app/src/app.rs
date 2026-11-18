@@ -580,33 +580,7 @@ impl PhotoEditorApp {
             };
             self.act(Action::Edit(edit), effects);
         }
-        match curves_header {
-            None => {}
-            Some(PanelChange::On(on)) => {
-                self.act(
-                    Action::Edit(Box::new(move |doc| doc.tone.curves.on = on)),
-                    effects,
-                );
-            }
-            Some(PanelChange::Reset) => {
-                let actions = curve_edit_actions(CurveEdit::ResetAll, &mut self.drag, || None);
-                for action in actions {
-                    self.act(action, effects);
-                }
-            }
-        }
-        match curves_change {
-            None => {}
-            Some(CurvesChange::Pick(channel)) => self.curves.editor.set_channel(channel),
-            Some(CurvesChange::Edit(edit)) => {
-                self.curves.made(&edit);
-                let actions =
-                    curve_edit_actions(edit, &mut self.drag, || self.session.drag_token());
-                for action in actions {
-                    self.act(action, effects);
-                }
-            }
-        }
+        self.curves_actions(curves_header, curves_change, effects);
         match levels_change {
             None => {}
             Some(LevelsChange::Pick(pick)) => self.levels_pick = pick,
@@ -659,6 +633,42 @@ impl PhotoEditorApp {
             }
         };
         self.act(action, effects);
+    }
+
+    /// What the Curves panel's header and body asked for, acted on (Task 13).
+    fn curves_actions(
+        &mut self,
+        header: Option<PanelChange>,
+        change: Option<CurvesChange>,
+        effects: &mut Vec<Effect>,
+    ) {
+        match header {
+            None => {}
+            Some(PanelChange::On(on)) => {
+                self.act(
+                    Action::Edit(Box::new(move |doc| doc.tone.curves.on = on)),
+                    effects,
+                );
+            }
+            Some(PanelChange::Reset) => {
+                let actions = curve_edit_actions(CurveEdit::ResetAll, &mut self.drag, || None);
+                for action in actions {
+                    self.act(action, effects);
+                }
+            }
+        }
+        match change {
+            None => {}
+            Some(CurvesChange::Pick(channel)) => self.curves.editor.set_channel(channel),
+            Some(CurvesChange::Edit(edit)) => {
+                self.curves.made(&edit);
+                let actions =
+                    curve_edit_actions(edit, &mut self.drag, || self.session.drag_token());
+                for action in actions {
+                    self.act(action, effects);
+                }
+            }
+        }
     }
 
     /// The samples the session has found still wanted, each turned into an

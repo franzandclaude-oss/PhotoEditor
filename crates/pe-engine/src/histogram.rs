@@ -217,19 +217,19 @@ impl Renderer {
         let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
         let gains = doc.tone.gains_before_levels(self.channels());
         let balanced_needed = with_levels_input && gains != [1.0; 3];
-        // The stage up to Levels alone, only when Levels does something
-        // (otherwise Curves' input is Levels' and costs nothing more).
-        let upto_curves =
-            (with_levels_input && doc.tone.levels.on && doc.tone.levels != Levels::default())
-                .then(|| {
-                    let mut tone = doc.tone.clone();
-                    tone.curves = Curves::default();
-                    tone.saturation = Saturation::default();
-                    tone.bw = BwMix::default();
-                    tone.toning = Toning::default();
-                    self.tone_stage(&tone)
-                })
-                .flatten();
+        // The stage up to Levels alone, only when Levels does something and
+        // something comes after it (otherwise Curves' input is Levels' input,
+        // or the picture itself, and costs a copy of the counts).
+        let mut upto_tone = doc.tone.clone();
+        upto_tone.curves = Curves::default();
+        upto_tone.saturation = Saturation::default();
+        upto_tone.bw = BwMix::default();
+        upto_tone.toning = Toning::default();
+        let levels_active = doc.tone.levels.on && doc.tone.levels != Levels::default();
+        let nothing_after = upto_tone == doc.tone;
+        let upto_curves = (with_levels_input && levels_active && !nothing_after)
+            .then(|| self.tone_stage(&upto_tone))
+            .flatten();
         let mut picture = Histogram::empty();
         let mut levels_input = Histogram::empty();
         let mut curves_input = Histogram::empty();
@@ -272,7 +272,10 @@ impl Renderer {
             }
         }
         if with_levels_input && upto_curves.is_none() {
-            curves_input = levels_input.clone();
+            curves_input = match (levels_active, nothing_after) {
+                (true, true) => picture.clone(),
+                _ => levels_input.clone(),
+            };
         }
         Ok(Histograms {
             picture,
