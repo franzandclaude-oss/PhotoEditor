@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used)]
+// Every test here uses a FIFO, which only Unix has; on Windows the file is empty.
+#![cfg(unix)]
 mod common;
 
 use common::{MIB, load, write_file};
