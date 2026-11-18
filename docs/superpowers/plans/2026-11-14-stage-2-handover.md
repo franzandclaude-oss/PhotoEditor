@@ -178,6 +178,13 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
    4. **By hand, if Ste wants:** the eight steps of "Task 13: your hand check" in the plain version, on Windows (the arrow keys, Delete and Backspace are the parts most likely to differ).
    Record the results here and in the plain version.
 
+**Done on the PC, 18 November, at `8c313cd`: steps 15 and 16 together (one `git pull`), all but the hand checks.**
+- *The gates:* fmt and licences pass. **Clippy failed on Windows only:** `pe-engine/tests/review_stage2_milestone.rs` has only `#[cfg(unix)]` tests (the review's FIFO test and its child), so on Windows all four of its `use` lines were unused and `-D warnings` refused them. Fixed in `74c999b` with `#![cfg(unix)]` on the file (no change on the Mac; on Windows the file is empty). Clippy then passes. `cargo test --workspace`: **850 passed, 0 failed, 4 ignored**, as worked out.
+- *Step 15's new tests alone:* `review_input_order` 1 passed; `pe-app --test review_stage2_milestone` 1; `eyedropper_precision` 5; `pe-engine --test export` 51 (no pipe tests on Windows).
+- *Step 16's new tests alone:* `pe-app --lib curves` 18 passed; `pe-app --lib curve_keys` 7 passed (the arrow keys in the real window, B3 on Windows); `pe-engine --test render curves_input` 5 passed.
+- *Pictures unchanged (release):* golden 9 of 9, samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output.
+- *Not done:* the hand checks (step 15.4 and step 16.4).
+
 ## Where things stand
 
 | Task | State |

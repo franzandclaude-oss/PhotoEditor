@@ -255,6 +255,13 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 
 15. **The review's fixes and the curve editor on the laptop (steps 15 and 16 in the technical handover, done together).** Billy brings the PC up to date and runs all the automatic tests: he expects **850 to pass and 4 to be skipped** (worked out from the Mac's 857, not yet seen). Then the new tests on their own (including the one that presses the arrow keys in the real window, to prove they don't change photo while the curve has a point picked), and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 13: your hand check" above, on Windows. He writes down what he sees.
 
+**Done on the PC (18 November): everything but the hand checks.**
+- **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
+- **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.
+- **The new tests on their own all pass**, including the one that presses the arrow keys in the real window.
+- **Pictures:** the check pictures and the 21 samples haven't changed.
+- **Not done yet:** the checks by hand (the eight curve editor steps, and the Esc-after-*Black* check).
+
 **Done on the PC (17 November, steps 10 to 14 together, with the test watcher switched off):**
 - **The test that failed only on the PC now passes.** The Mac's fix works on Windows too.
 - **All the automatic tests:** 808 pass, none fail, 4 are skipped, exactly as expected. The new tests on their own all pass too, and the check pictures and the 21 samples haven't changed.
