@@ -1443,6 +1443,50 @@ fn the_curves_input_histogram_is_the_picture_after_levels() {
     assert_eq!(made.curves_input, made.levels_input);
 }
 
+/// The picture going into Curves, made on the way through the stage, is bit
+/// for bit what a stage with balance and Levels alone gives (the way it was
+/// first made), for colour and grey, and the stage's own output is the same
+/// as `apply`'s.
+#[test]
+fn the_curves_input_made_on_the_way_is_a_levels_only_stage_bit_for_bit() {
+    use pe_engine::ToneStage;
+    let full = colour_tone();
+    let mut upto = full.clone();
+    upto.curves = Default::default();
+    upto.saturation = Default::default();
+    for channels in [3u8, 1u8] {
+        let stage = ToneStage::new(&full, channels).unwrap();
+        let levels_only = ToneStage::new(&upto, channels).unwrap();
+        let n = usize::from(channels);
+        let pixels: Vec<f32> = (0..4000 * n)
+            .map(|i| {
+                let t = (i as f32 * 0.6180339).fract();
+                // Mostly in range, some below black and above white.
+                -0.05 + 1.15 * t
+            })
+            .collect();
+        let count = pixels.len() / n;
+        let outs = usize::from(stage.out_channels());
+        let mut out = vec![0.0; count * outs];
+        let mut into_curves = vec![0.0; pixels.len()];
+        stage.apply_with_curves_input(&pixels, &mut out, &mut into_curves);
+        let mut plain = vec![0.0; count * outs];
+        stage.apply(&pixels, &mut plain);
+        assert_eq!(
+            out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            plain.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{channels} channels: the output is apply's"
+        );
+        let mut two_stage = vec![0.0; pixels.len()];
+        levels_only.apply(&pixels, &mut two_stage);
+        assert_eq!(
+            into_curves.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            two_stage.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{channels} channels: the picture going into Curves"
+        );
+    }
+}
+
 /// Identity (and a document whose Levels does nothing) costs nothing extra:
 /// no stage is built for the Curves input, which is the Levels input.
 #[test]

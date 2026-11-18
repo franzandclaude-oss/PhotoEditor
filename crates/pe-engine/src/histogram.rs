@@ -217,19 +217,18 @@ impl Renderer {
         let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
         let gains = doc.tone.gains_before_levels(self.channels());
         let balanced_needed = with_levels_input && gains != [1.0; 3];
-        // The stage up to Levels alone, only when Levels does something and
-        // something comes after it (otherwise Curves' input is Levels' input,
-        // or the picture itself, and costs a copy of the counts).
+        // Where Levels does something and something comes after it, the
+        // picture going into Curves is taken from the same pass as the
+        // picture (`apply_with_curves_input`); otherwise it is Levels'
+        // input, or the picture itself, and costs a copy of the counts.
+        let levels_active = doc.tone.levels.on && doc.tone.levels != Levels::default();
         let mut upto_tone = doc.tone.clone();
         upto_tone.curves = Curves::default();
         upto_tone.saturation = Saturation::default();
         upto_tone.bw = BwMix::default();
         upto_tone.toning = Toning::default();
-        let levels_active = doc.tone.levels.on && doc.tone.levels != Levels::default();
         let nothing_after = upto_tone == doc.tone;
-        let upto_curves = (with_levels_input && levels_active && !nothing_after)
-            .then(|| self.tone_stage(&upto_tone))
-            .flatten();
+        let from_pass = with_levels_input && levels_active && !nothing_after;
         let mut picture = Histogram::empty();
         let mut levels_input = Histogram::empty();
         let mut curves_input = Histogram::empty();
@@ -243,7 +242,13 @@ impl Renderer {
                 let pixels: &[f32] = match &stage {
                     Some(stage) => {
                         toned.resize(tile.len() / ch * out_ch, 0.0);
-                        stage.apply(&tile, &mut toned);
+                        match from_pass {
+                            true => {
+                                levelled.resize(tile.len(), 0.0);
+                                stage.apply_with_curves_input(&tile, &mut toned, &mut levelled);
+                            }
+                            false => stage.apply(&tile, &mut toned),
+                        }
                         &toned
                     }
                     None => &tile,
@@ -263,15 +268,13 @@ impl Renderer {
                         &tile
                     };
                     levels_input.count(before_levels, ch);
-                    if let Some(upto) = &upto_curves {
-                        levelled.resize(tile.len(), 0.0);
-                        upto.apply(&tile, &mut levelled);
+                    if from_pass {
                         curves_input.count(&levelled, ch);
                     }
                 }
             }
         }
-        if with_levels_input && upto_curves.is_none() {
+        if with_levels_input && !from_pass {
             curves_input = match (levels_active, nothing_after) {
                 (true, true) => picture.clone(),
                 _ => levels_input.clone(),

@@ -332,8 +332,47 @@ impl ToneStage {
         let (pixels, _) = src.as_chunks::<IN>();
         let (outs, _) = dst.as_chunks_mut::<OUT>();
         for (px, out) in pixels.iter().zip(outs) {
-            let done = self.pixel(tables, px, None);
+            let done = self.pixel(tables, px, None, None);
             out.copy_from_slice(&done[..OUT]);
+        }
+    }
+
+    /// [`ToneStage::apply`], and also the picture going into Curves: for
+    /// each pixel, the linear value of each channel after balance and
+    /// Levels, before any curve, saturation, black-and-white or toning.
+    /// `into_curves` has one place per place in `src` (the scan's own
+    /// channels). They are what a stage with Levels alone would give (the
+    /// histogram counts them), but made on the way, so no second stage is
+    /// applied (Task 13). Where Levels doesn't count they are the
+    /// balanced pixels.
+    pub fn apply_with_curves_input(&self, src: &[f32], dst: &mut [f32], into_curves: &mut [f32]) {
+        let inc = usize::from(self.in_channels);
+        let outc = usize::from(self.out_channels);
+        debug_assert_eq!(src.len(), into_curves.len(), "one place per place in src");
+        debug_assert_eq!(src.len() / inc, dst.len() / outc, "pixel counts differ");
+        match (self.in_channels, self.out_channels) {
+            (1, 1) => self.run_with::<1, 1>(src, dst, into_curves),
+            (1, _) => self.run_with::<1, 3>(src, dst, into_curves),
+            (_, 1) => self.run_with::<3, 1>(src, dst, into_curves),
+            _ => self.run_with::<3, 3>(src, dst, into_curves),
+        }
+    }
+
+    fn run_with<const IN: usize, const OUT: usize>(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+        into_curves: &mut [f32],
+    ) {
+        let tables = Encoding::get();
+        let (pixels, _) = src.as_chunks::<IN>();
+        let (outs, _) = dst.as_chunks_mut::<OUT>();
+        let (levelled, _) = into_curves.as_chunks_mut::<IN>();
+        for ((px, out), mid) in pixels.iter().zip(outs).zip(levelled) {
+            let mut seen = [0.0_f32; 3];
+            let done = self.pixel(tables, px, None, Some(&mut seen));
+            out.copy_from_slice(&done[..OUT]);
+            mid.copy_from_slice(&seen[..IN]);
         }
     }
 
@@ -362,9 +401,9 @@ impl ToneStage {
         let tables = Encoding::get();
         let grey = self.in_channels == 1;
         let done = if grey {
-            self.pixel(tables, &[full[0]], Some(&mut trace))
+            self.pixel(tables, &[full[0]], Some(&mut trace), None)
         } else {
-            self.pixel(tables, &full, Some(&mut trace))
+            self.pixel(tables, &full, Some(&mut trace), None)
         };
         let last = usize::from(self.out_channels) - 1;
         for c in 0..3 {
@@ -435,6 +474,7 @@ impl ToneStage {
         tables: &Encoding,
         px: &[f32; N],
         trace: Option<&mut ToneTrace>,
+        into_curves: Option<&mut [f32; 3]>,
     ) -> [f32; 3] {
         let gain = |c: usize| self.gains[c];
         // Levels' input as the exact path works it out, for the trace
@@ -457,6 +497,11 @@ impl ToneStage {
                 mid[c] = self.levels_part(c, enc[c]);
                 done[c] = self.curves_part(c, mid[c]) as f32;
             }
+            if let Some(seen) = into_curves {
+                for c in 0..N {
+                    seen[c] = tables.decode(mid[c] as f32);
+                }
+            }
             if let Some(t) = trace {
                 for c in 0..N {
                     let levels = self.master_levels.is_some() || self.own_levels[c].is_some();
@@ -478,6 +523,9 @@ impl ToneStage {
             let mut balanced = [0.0_f32; 3];
             for c in 0..N {
                 balanced[c] = px[c] * gain(c);
+            }
+            if let Some(seen) = into_curves {
+                *seen = balanced;
             }
             if let Some(plan) = &self.saturation {
                 let enc = balanced.map(|v| tables.encode(v));
