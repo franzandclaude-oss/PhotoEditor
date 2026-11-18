@@ -260,7 +260,11 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.
 - **The new tests on their own all pass**, including the one that presses the arrow keys in the real window.
 - **Pictures:** the check pictures and the 21 samples haven't changed.
-- **Not done yet:** the checks by hand (the eight curve editor steps, and the Esc-after-*Black* check).
+- **The checks by hand (later the same evening, Billy driving the app on copies of the scans): seven of the eight curve editor steps work on Windows; one doesn't.**
+  - **Works:** adding points and dragging them (the picture follows while you drag); one *Undo* for a click-and-drag, two for a click then a separate drag; dragging a middle point off the square removes it, while an end point just stops at the edge; the arrow keys (and Shift for bigger steps), *Delete* and *Backspace* work on the picked point and never change photo, and with nothing picked the arrows change photo again; + and − move along the points; no more than 16 points; each colour has its own curve; the graph behind follows *Levels* but not the curve; a black-and-white scan offers Master only; the curves are still there after closing and reopening.
+  - **Doesn't work: typing a number.** Clicking the *Input* (or *Output*) box makes the picked point let go, so the boxes disappear and what you type goes nowhere. It's the editor's fault, not Windows': Billy made it happen in the automatic test setup too. The existing test missed it because it puts the keyboard on the box directly instead of clicking it. It's for Billy on the Mac to fix.
+  - **The Esc check from the review:** *Black*, a click on the photo, then *Esc* straight away, four times: each time the change was made and the eyedropper went down. Never the change after the button was out.
+  - **Small things seen:** if another window takes the keyboard and you come back, the picked point is no longer picked (by design). Once, on the grey scan, a click-and-drag added a point without moving it; it didn't happen again.
 
 **Done on the PC (17 November, steps 10 to 14 together, with the test watcher switched off):**
 - **The test that failed only on the PC now passes.** The Mac's fix works on Windows too.
