@@ -18,8 +18,8 @@
 - With every tool on, `Lots.tif` updates 13 to 14 times a second on the laptop, short of the target of 15. You chose to carry on.
 - The small things seen by hand: the "would overwrite" line that lingers, a new scan not showing in the strip, panning off the screen, and the top bar wrapping.
 - A few small tidy-ups our own reviews left for later.
-- That you did the milestone checks by hand on the PC yourself (all passed), after Billy's own; the Mac's half is still to do.
+- That you did the milestone checks by hand on the PC yourself (all passed), after Billy's own; and then you did them on the Mac as well (18 November; all passed).
 
 **What we want back:** a score, a list of problems (if any) with tests that show each one, and a clear answer: go on to the curve editor, go on with conditions, or not yet.
 
-**Current state:** every test passes on both computers (812 on the PC today; 812 on the Mac at its last full run, before the Levels graph change, which adds 4 more there), the check pictures and all 21 sample scans match exactly, and Levels matches Photoshop's to within about a hundredth of a brightness step.
+**Current state:** every test passes on both computers (812 on the PC; 816 on the Mac, which has 4 tests more for the Levels graph change), the check pictures and all 21 sample scans match exactly, and Levels matches Photoshop's to within about a hundredth of a brightness step.

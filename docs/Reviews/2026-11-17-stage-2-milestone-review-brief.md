@@ -41,7 +41,7 @@ About 22,000 lines in 56 code commits since the plan (`1121207..fd357bc`). Each 
 - **Small things seen by hand, not yet fixed:** the export window's "would overwrite your original" line stays after the name is changed until *Export* is pressed again; a scan copied into the open folder doesn't appear in the strip; Space-drag pan isn't limited; the top bar wraps *Export…* onto a second line in a narrower window.
 - **Deferred from our reviews** (handover, Open items): an empty drag still bumps the revision; `edit` and `edit_dragging` repeat four lines; `click_on_image` can be one pixel off at reduced levels after a turn; pressing the eyedropper's button ends every kind of tool use (to change in Tasks 13 and 14); `grey_gamma` assumes identity curves (Task 14 revisits it).
 - **CI** runs only when asked, and only on Windows; the four gates run on the Mac before each commit and on the PC at each milestone.
-- **Hand checks on the PC:** the builder's own, driving the app (synthetic mouse and keys, screenshots read and compared by pixel; handover, On the PC, steps 13 and 14), and then **Ste's milestone check by hand on the PC** (17 November, at `fd357bc`, release build, copies of `Lots.tif` and a grey scan): dragging the Levels handles, a drag undone in one step, the three eyedroppers and Esc, the Alt-drag marks and *Clip*, export, and reopening with the Levels kept. All passed. The Mac's half of the milestone check is still to do.
+- **Hand checks on the PC:** the builder's own, driving the app (synthetic mouse and keys, screenshots read and compared by pixel; handover, On the PC, steps 13 and 14), and then **Ste's milestone check by hand on the PC** (17 November, at `fd357bc`, release build, copies of `Lots.tif` and a grey scan): dragging the Levels handles, a drag undone in one step, the three eyedroppers and Esc, the Alt-drag marks and *Clip*, export, and reopening with the Levels kept. All passed. **Ste's check by hand on the Mac** (18 November, at `e99e4ce`, release build, `Lots.tif` and a grey scan, the ten points of the Task 12 hand check): all passed.
 
 ## Where to read first
 
@@ -66,7 +66,7 @@ About 22,000 lines in 56 code commits since the plan (`1121207..fd357bc`). Each 
 
 - `cargo test --workspace`:
   - Windows: **812 passed, 0 failed, 4 ignored** at `fd357bc`, 17 November (run twice: once when decision 102 was built, and again for the milestone check);
-  - macOS: **812 passed, 0 failed, 5 ignored** at `7c62a0b` (Task 12), 17 November. At `fd357bc` the Mac is expected to give 816 passed and 5 ignored (four new tests); worked out, not yet run there.
+  - macOS: **816 passed, 0 failed, 5 ignored** at `e99e4ce`, 18 November (812 at `7c62a0b`, Task 12, plus the four tests of decision 102); clippy and licences pass, golden files unchanged, `golden` and `samples` in release pass.
 
   The ignored tests are hand-run measurements, plus one Mac-only disk-full check; four tests are for one system only.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `cargo deny check licenses`: pass on both.
