@@ -326,3 +326,55 @@ fn the_levels_graph_stays_current_through_a_levels_edit() {
     w.act(Action::AddVersion("Two".into()));
     assert_eq!(both(&w), (None, None));
 }
+
+/// The Curves panel's graph (Task 13): the picture going into Curves. A
+/// Curves or saturation edit leaves it current and the same; a Levels edit
+/// (and balance) makes it stale until its new one comes.
+#[test]
+fn the_curves_graph_stays_current_through_a_curves_edit_and_not_a_levels_one() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 600, 400);
+    w.open(&scan);
+    let graph = |w: &World| {
+        let view = w.session.view();
+        let photo = view.photo.unwrap();
+        photo
+            .shown_curves_histogram()
+            .map(|now| (now.histogram.clone(), now.current))
+    };
+    assert_eq!(graph(&w), None, "nothing is kept yet");
+
+    let (a, renderer) = open_photo(&w, 0);
+    ask(&mut w, &a, renderer.clone());
+    let (first, current) = graph(&w).unwrap();
+    assert!(current);
+    assert_eq!(first.pixels, 600 * 400);
+
+    for edit in [
+        Box::new(|doc: &mut pe_engine::EditDoc| {
+            doc.tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]]
+        }) as Box<dyn Fn(&mut pe_engine::EditDoc) + Send>,
+        Box::new(|doc: &mut pe_engine::EditDoc| doc.tone.saturation.saturation = 30.0),
+    ] {
+        w.act(Action::Edit(Box::new(move |doc| edit(doc))));
+        assert_eq!(graph(&w), Some((first.clone(), true)));
+        let (now, _) = open_photo(&w, 0);
+        ask(&mut w, &now, renderer.clone());
+        assert_eq!(graph(&w), Some((first.clone(), true)));
+    }
+
+    // Levels comes before Curves: stale, and its new graph differs.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.tone.levels.master.gamma = 1.8;
+    })));
+    assert_eq!(graph(&w), Some((first.clone(), false)));
+    let (levelled, _) = open_photo(&w, 0);
+    ask(&mut w, &levelled, renderer.clone());
+    let (second, current) = graph(&w).unwrap();
+    assert!(current);
+    assert_ne!(second, first);
+
+    // Another version: never the other version's graph.
+    w.act(Action::AddVersion("Two".into()));
+    assert_eq!(graph(&w), None);
+}

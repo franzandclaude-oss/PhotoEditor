@@ -1395,6 +1395,104 @@ fn documents_with_the_same_levels_input() {
     assert!(!same(&|d| d.film.film = pe_engine::FilmKind::Slide));
 }
 
+/// The Curves panel's graph (Task 13): the picture going into Curves, which
+/// is the picture after balance and Levels. Curves, saturation,
+/// black-and-white and toning come after it and don't change it.
+#[test]
+fn the_curves_input_histogram_is_the_picture_after_levels() {
+    let r = Renderer::new(srgb_scan(600, 400), big_cache());
+    let level = 0;
+
+    // Nothing set: both inputs are the plain picture.
+    let plain = r.histograms(&EditDoc::default(), level).unwrap();
+    assert_eq!(plain.curves_input, plain.picture);
+    assert_eq!(plain.curves_input, plain.levels_input);
+
+    // Balance and Levels alone: their picture is what goes into Curves.
+    let mut upto_curves = colour_tone();
+    upto_curves.curves = Default::default();
+    upto_curves.saturation = Default::default();
+    let expected = r
+        .histograms(&with_tone(upto_curves.clone(), 0), level)
+        .unwrap();
+    assert_eq!(expected.curves_input, expected.picture);
+    assert_ne!(
+        expected.curves_input, expected.levels_input,
+        "Levels counts"
+    );
+
+    // Curves, saturation, black-and-white, toning, and a turn on top:
+    // the same input.
+    for turns in [0, 1] {
+        let made = r
+            .histograms(&with_tone(colour_tone(), turns), level)
+            .unwrap();
+        assert_eq!(made.curves_input, expected.curves_input, "{turns} turns");
+        assert_ne!(made.picture, made.curves_input);
+    }
+    let mut bw = upto_curves.clone();
+    bw.bw = bw_tone().bw;
+    let made = r.histograms(&with_tone(bw, 0), level).unwrap();
+    assert_eq!(made.curves_input, expected.curves_input);
+    assert_ne!(made.curves_input.red, made.curves_input.blue);
+
+    // Levels switched off, or at its defaults: Levels' input is Curves'.
+    let mut off = upto_curves.clone();
+    off.levels.on = false;
+    let made = r.histograms(&with_tone(off, 0), level).unwrap();
+    assert_eq!(made.curves_input, made.levels_input);
+}
+
+/// Identity (and a document whose Levels does nothing) costs nothing extra:
+/// no stage is built for the Curves input, which is the Levels input.
+#[test]
+fn the_curves_input_costs_nothing_extra_unless_levels_does_something() {
+    let r = Renderer::new(srgb_scan(300, 200), big_cache());
+    r.histograms(&EditDoc::default(), 0).unwrap();
+    assert_eq!(r.stats().tone_stages_built, 0, "identity builds no stage");
+    // Curves alone: the one stage for the picture, none for the input.
+    let mut tone = Tone::default();
+    tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]];
+    r.histograms(&with_tone(tone, 0), 0).unwrap();
+    assert_eq!(r.stats().tone_stages_built, 1);
+}
+
+#[test]
+fn a_grey_scans_curves_input_histogram_is_after_levels() {
+    let grey = Renderer::new(scan_of(600, 300, Depth::U16, Chan::Gray, None), big_cache());
+    let mut tone = Tone::default();
+    tone.levels.master.gamma = 1.8;
+    let levels_only = grey.histograms(&with_tone(tone.clone(), 0), 0).unwrap();
+    assert_eq!(levels_only.curves_input, levels_only.picture);
+    tone.curves.master.points = vec![[0.0, 0.2], [1.0, 0.9]];
+    let made = grey.histograms(&with_tone(tone, 0), 0).unwrap();
+    assert_eq!(made.curves_input, levels_only.curves_input);
+    assert_ne!(made.picture, made.curves_input);
+}
+
+/// When two documents give the same Curves input: balance and Levels.
+#[test]
+fn documents_with_the_same_curves_input() {
+    let base = with_tone(colour_tone(), 0);
+    let same = |change: &dyn Fn(&mut EditDoc)| {
+        let mut other = base.clone();
+        change(&mut other);
+        base.same_curves_input(&other)
+    };
+    assert!(same(&|_| {}));
+    assert!(same(
+        &|d| d.tone.curves.master.points = vec![[0.0, 0.1], [1.0, 1.0]]
+    ));
+    assert!(same(&|d| d.tone.curves.on = false));
+    assert!(same(&|d| d.tone.saturation.saturation = -40.0));
+    assert!(same(&|d| d.tone.bw.on = true));
+    assert!(same(&|d| d.geometry = turned(1).geometry));
+    assert!(!same(&|d| d.tone.levels.master.gamma = 2.0));
+    assert!(!same(&|d| d.tone.levels.red.in_white = 0.5));
+    assert!(!same(&|d| d.tone.levels.on = false));
+    assert!(!same(&|d| d.tone.balance.temperature = 0.0));
+}
+
 #[test]
 fn white_and_black_count_as_clipped_steadily() {
     // Thirds: white, black and a middle grey, in 8 and in 16 bits, sRGB.

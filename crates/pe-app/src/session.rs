@@ -479,6 +479,27 @@ impl PhotoView<'_> {
             current,
         })
     }
+
+    /// The Curves panel's graph: the kept histogram of the picture going
+    /// into Curves (Task 13). As `shown_levels_histogram`, but current
+    /// whenever the document on screen sends the same picture into Curves
+    /// (`EditDoc::same_curves_input`): a Curves or saturation edit, and a
+    /// whole curve drag, leave it at full strength, while a Levels edit
+    /// makes it stale. Never one of another photo or version.
+    pub fn shown_curves_histogram(&self) -> Option<ShownNow<'_>> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let now = self.state.doc();
+        let current = of.opening == self.generation
+            && (Arc::ptr_eq(&of.doc, now) || of.doc.same_curves_input(now));
+        Some(ShownNow {
+            histogram: &shown.curves_input,
+            current,
+        })
+    }
 }
 
 /// What a histogram is of (Task 10): the photo, its opening (the photo's
@@ -516,6 +537,9 @@ pub struct ShownHistogram {
     /// The picture going into Levels: the Levels panel's graph (Ste, 17
     /// November), which stays put under the handles as they move.
     pub levels_input: Box<Histogram>,
+    /// The picture going into Curves: the Curves panel's graph (Task 13),
+    /// which stays put behind the curve as its points move.
+    pub curves_input: Box<Histogram>,
 }
 
 /// Everything the window draws from.
@@ -2088,6 +2112,7 @@ impl Session {
                 level,
                 histogram,
                 levels_input,
+                curves_input,
             } => {
                 self.histogram_results += 1;
                 let of = HistogramFor {
@@ -2117,6 +2142,7 @@ impl Session {
                         of,
                         histogram,
                         levels_input,
+                        curves_input,
                     });
                 }
             }

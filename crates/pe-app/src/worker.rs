@@ -306,6 +306,9 @@ pub enum Done {
         /// The picture going into Levels (`Histograms::levels_input`): the
         /// Levels panel's graph.
         levels_input: Box<Histogram>,
+        /// The picture going into Curves (`Histograms::curves_input`): the
+        /// Curves panel's graph.
+        curves_input: Box<Histogram>,
     },
     /// The sample asked for with the same fields, traced. Nothing is
     /// reported for one that couldn't be taken.
@@ -1323,6 +1326,7 @@ fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
         level: job.level,
         histogram: Box::new(made.picture),
         levels_input: Box::new(made.levels_input),
+        curves_input: Box::new(made.curves_input),
     })
 }
 

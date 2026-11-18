@@ -88,4 +88,12 @@ impl EditDoc {
             && self.input_profile == other.input_profile
             && self.tone.balance == other.tone.balance
     }
+
+    /// Whether `other` sends the same picture into Curves as this one: the
+    /// same as [`EditDoc::same_levels_input`] and the same Levels, which
+    /// come just before Curves. Curves, saturation, black-and-white and
+    /// toning come after it, and a turn doesn't change what is counted.
+    pub fn same_curves_input(&self, other: &EditDoc) -> bool {
+        self.same_levels_input(other) && self.tone.levels == other.tone.levels
+    }
 }

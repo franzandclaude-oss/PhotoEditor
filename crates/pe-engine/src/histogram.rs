@@ -9,7 +9,7 @@
 use crate::cache::{TILE, TileId};
 use crate::tone::colour::luminance_f32;
 use crate::tone::encode::encode;
-use crate::{EditDoc, EngineError, Renderer};
+use crate::{BwMix, Curves, EditDoc, EngineError, Levels, Renderer, Saturation, Toning};
 use std::sync::OnceLock;
 
 /// How far inside 0 and 1 a working value still counts as clipped: half a
@@ -171,6 +171,17 @@ pub struct Histograms {
     /// comes later). Binned as the picture is: balance alone gives the
     /// same counts in both.
     pub levels_input: Histogram,
+    /// The picture going into Curves: after balance and Levels, before
+    /// Curves, saturation, black-and-white and toning. The Curves panel
+    /// draws this one behind the curve, as Photoshop does, so the graph
+    /// stays put while the points move (Task 13). For each of red, green
+    /// and blue it is that channel's values after its own Levels and the
+    /// master Levels, before any curve; the master's bins are the
+    /// luminance of that same picture (not of what the colour curves make
+    /// of it), exactly as the Levels graph's master bins are the luminance
+    /// of its picture. Always the scan's own channels. Where Levels is off
+    /// or does nothing, it is `levels_input`.
+    pub curves_input: Histogram,
 }
 
 impl Renderer {
@@ -206,11 +217,26 @@ impl Renderer {
         let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
         let gains = doc.tone.gains_before_levels(self.channels());
         let balanced_needed = with_levels_input && gains != [1.0; 3];
+        // The stage up to Levels alone, only when Levels does something
+        // (otherwise Curves' input is Levels' and costs nothing more).
+        let upto_curves =
+            (with_levels_input && doc.tone.levels.on && doc.tone.levels != Levels::default())
+                .then(|| {
+                    let mut tone = doc.tone.clone();
+                    tone.curves = Curves::default();
+                    tone.saturation = Saturation::default();
+                    tone.bw = BwMix::default();
+                    tone.toning = Toning::default();
+                    self.tone_stage(&tone)
+                })
+                .flatten();
         let mut picture = Histogram::empty();
         let mut levels_input = Histogram::empty();
+        let mut curves_input = Histogram::empty();
         // One tile's toned and balanced values, used again for each tile.
         let mut toned = Vec::new();
         let mut balanced = Vec::new();
+        let mut levelled = Vec::new();
         for ty in 0..height.div_ceil(TILE) {
             for tx in 0..width.div_ceil(TILE) {
                 let tile = self.working_tile(doc, TileId { level, tx, ty })?;
@@ -237,12 +263,21 @@ impl Renderer {
                         &tile
                     };
                     levels_input.count(before_levels, ch);
+                    if let Some(upto) = &upto_curves {
+                        levelled.resize(tile.len(), 0.0);
+                        upto.apply(&tile, &mut levelled);
+                        curves_input.count(&levelled, ch);
+                    }
                 }
             }
+        }
+        if with_levels_input && upto_curves.is_none() {
+            curves_input = levels_input.clone();
         }
         Ok(Histograms {
             picture,
             levels_input,
+            curves_input,
         })
     }
 }
