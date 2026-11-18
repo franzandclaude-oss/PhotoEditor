@@ -209,6 +209,8 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 - **Left out on purpose:** the eyedropper buttons come with the next job, and the presets menu later. *Reset channel* puts one curve straight; the *Reset* at the top of the panel puts all four straight.
 - The graph behind the curve is the picture going *into* Curves, the same way Photoshop does it. For *Master* it is the overall brightness of that picture.
 
+**Speed note:** the picture shown behind the curve is now worked out in the same pass as the main histogram, so it adds only about 6% to the time a histogram takes (it was 39% when done separately).
+
 **Tests:** all 24 new ones pass on the Mac (850 pass, none fail, 8 skipped). On the laptop he expects 843 to pass and 4 to be skipped (worked out, not yet seen). The check pictures haven't changed.
 
 **Task 13: your hand check on the Mac.** Open a colour scan.
