@@ -171,6 +171,12 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
    3. **Pictures unchanged:** `git diff --exit-code crates/pe-engine/tests/golden/` (no output).
    4. **By hand, if Ste wants** (nothing visible should differ): with *Black* pressed, a click on the darkest spot then *Esc* straight away: either the click's change is made and *Esc* puts the eyedropper down, or neither; never the change after the button is out.
    Record the results here and in the plain version.
+16. **The curve editor, on the PC** (Task 13; decisions 107 to 114; commits `247be95` to `7654220`). Can be done together with step 15: one `git pull` covers both.
+   1. `git pull`. The gates as in step 2. Expected at `7654220`: **850 passed, 0 failed, 4 ignored** (the Mac's 857 less its seven Mac-only tests, as 826 was 819 at `61e078a`; every Task 13 test runs on both), worked out, not run. If step 15 is done alone first, its 819 still holds at `61e078a`.
+   2. The new tests alone: `cargo test -p pe-app --lib curves` and `cargo test -p pe-app --lib curve_keys` (all pass; `curve_keys` drives the real window with arrow keys, so it is the Windows check of B3), `cargo test -p pe-engine --test render curves_input` (all pass).
+   3. **Pictures unchanged:** `cargo test --release -p pe-engine --test golden --test samples`, then `git diff --exit-code crates/pe-engine/tests/golden/` (no output).
+   4. **By hand, if Ste wants:** the eight steps of "Task 13: your hand check" in the plain version, on Windows (the arrow keys, Delete and Backspace are the parts most likely to differ).
+   Record the results here and in the plain version.
 
 ## Where things stand
 
