@@ -213,6 +213,8 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 
 **Tests:** all 24 new ones pass on the Mac (850 pass, none fail, 8 skipped). On the laptop he expects 843 to pass and 4 to be skipped (worked out, not yet seen). The check pictures haven't changed.
 
+**Where it stands (19 November):** the laptop ran everything (850 pass, 4 skipped) and Billy did the eight hand-check steps there: seven passed, typing a number failed. That is fixed on the Mac and you checked step 5 on the Mac: it passes. The laptop confirms the fix this evening (step 16 under "What to do on the PC").
+
 **Task 13: your hand check on the Mac.** Open a colour scan.
 1. Find *Curves* under *Levels*. Click on the line: a point appears. Click two or three more places and drag them about; the picture changes while you drag.
 2. Click on the line and drag in one go: one *Undo* takes it all back, the new point included. A click, let go, then a separate drag: two *Undo*s.
