@@ -327,10 +327,12 @@ pub struct CurvesPanel {
     /// The plot's widget id, from the last time it was drawn (for the
     /// keyboard focus, and the tests that give it).
     pub plot_id: Option<egui::Id>,
-    /// Where the plot was drawn, and the Input field's widget id, as of the
-    /// last frame (for the tests that drive the real widgets).
+    /// Where the plot was drawn, and the Input field's widget id and where
+    /// it was drawn, as of the last frame (for the tests that drive the
+    /// real widgets).
     pub plot_rect: Option<Rect>,
     pub input_field: Option<egui::Id>,
+    pub input_rect: Option<Rect>,
     /// The curve the window last saw or made: photo, version, channel and
     /// points. When the document's curve is not this, the curve was
     /// changed from outside and the selection is forgotten (B12).
@@ -348,6 +350,7 @@ impl Default for CurvesPanel {
             plot_id: None,
             plot_rect: None,
             input_field: None,
+            input_rect: None,
             seen: None,
         }
     }
@@ -529,7 +532,8 @@ const MARK: f32 = 7.0;
 
 /// A whole-number field on 0..=255, changing its value when Enter is
 /// pressed or the field is left; and whether it came from dragging it.
-fn number(ui: &mut Ui, current: u8) -> (Option<(u8, bool)>, egui::Id) {
+/// With the field's widget id and where it was drawn.
+fn number(ui: &mut Ui, current: u8) -> (Option<(u8, bool)>, egui::Id, Rect) {
     let mut value = i32::from(current);
     let response = ui.add(
         egui::DragValue::new(&mut value)
@@ -540,7 +544,7 @@ fn number(ui: &mut Ui, current: u8) -> (Option<(u8, bool)>, egui::Id) {
     let typed = response
         .changed()
         .then_some((value.clamp(0, 255) as u8, response.dragged()));
-    (typed, response.id)
+    (typed, response.id, response.rect)
 }
 
 fn plot(
@@ -625,17 +629,6 @@ fn plot(
             if state.editor.selected.is_none() {
                 response.surrender_focus();
             }
-        }
-        // And what is drawn matches where the keys go: a point stays
-        // selected only while the plot has the keyboard, or a field of
-        // the panel has it (or a button is down on its way to one).
-        let elsewhere = ui
-            .ctx()
-            .memory(|m| m.focused())
-            .is_some_and(|id| id != response.id);
-        let held = ui.input(|i| i.pointer.any_down());
-        if !response.has_focus() && !elsewhere && !held && !state.editor.is_dragging() {
-            state.editor.selected = None;
         }
     }
 
@@ -740,10 +733,11 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
         Some(point) => {
             let (input, output) = (step_of(point[0]) as u8, step_of(point[1]) as u8);
             ui.label("Input");
-            let (typed_input, input_id) = number(ui, input);
+            let (typed_input, input_id, input_rect) = number(ui, input);
             state.input_field = Some(input_id);
+            state.input_rect = Some(input_rect);
             ui.label("Output");
-            let (typed_output, _) = number(ui, output);
+            let (typed_output, _, _) = number(ui, output);
             if !edited && (typed_input.is_some() || typed_output.is_some()) {
                 let dragged =
                     typed_input.is_some_and(|(_, d)| d) || typed_output.is_some_and(|(_, d)| d);
@@ -781,6 +775,27 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
             change = Some(CurvesChange::Edit(CurveEdit::ResetChannel(channel)));
         }
     });
+
+    // And what is drawn matches where the keys go: a point stays selected
+    // only while the plot has the keyboard, or a field of the panel has it
+    // (or a button is down on its way to one). Asked here, after the
+    // fields, not in the plot: on the frame a click on a field is let go,
+    // egui takes the keyboard from the plot before the field takes it, and
+    // a Tab from the plot hands it on to the next widget drawn; both need
+    // the fields drawn (decision 115).
+    if ui.is_enabled() {
+        let focused = ui.ctx().memory(|m| m.focused());
+        let held = ui.input(|i| i.pointer.any_down());
+        if focused.is_none()
+            && !held
+            && !state.editor.is_dragging()
+            && state.editor.selected.is_some()
+        {
+            state.editor.selected = None;
+            // The point and its fields were drawn selected this frame.
+            ui.ctx().request_repaint();
+        }
+    }
     change
 }
 

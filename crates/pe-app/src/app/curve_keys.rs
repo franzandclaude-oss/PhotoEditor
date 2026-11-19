@@ -263,3 +263,77 @@ fn after_escape_the_arrows_step_the_photo_and_no_point_is_selected() {
     w.press(Key::ArrowRight, false);
     assert_eq!(w.shown().1, Some(w.b.clone()));
 }
+
+impl Window {
+    /// A real mouse click (hover, press, release) at `at`.
+    fn click(&mut self, at: egui::Pos2) {
+        self.pointer(at, None);
+        self.pointer(at, Some(true));
+        self.pointer(at, Some(false));
+    }
+
+    /// Types `text` into whatever has the keyboard, then presses Enter.
+    fn type_and_enter(&mut self, text: &str) {
+        self.run(vec![egui::Event::Text(text.into())]);
+        self.press(Key::Enter, false);
+        self.run(Vec::new());
+    }
+}
+
+/// The PC hand check of Task 13 step 5: a real mouse click on the Input
+/// field, with a point selected, keeps the point selected and puts the
+/// field into typing, so a number typed and Enter move the point.
+#[test]
+fn a_click_on_the_input_field_keeps_the_point_and_takes_the_number() {
+    let mut w = Window::new();
+    let rect = w.app.curves.plot_rect.unwrap();
+    w.click(rect.left_bottom());
+    assert_eq!(w.app.curves.editor.selected, Some(0));
+    // A frame with the fields drawn, so the click finds them where they are.
+    w.run(Vec::new());
+    let field = w.app.curves.input_rect.unwrap().center();
+    w.click(field);
+    assert_eq!(w.app.curves.editor.selected, Some(0), "still selected");
+    assert_eq!(
+        w.ctx.memory(|m| m.focused()),
+        w.app.curves.input_field,
+        "the field has the keyboard"
+    );
+    w.run(Vec::new());
+    w.type_and_enter("120");
+    let typed = w.first_point();
+    assert!((typed[0] - 120.0 / 255.0).abs() < 1e-5, "{typed:?}");
+    assert_eq!(w.app.curves.editor.selected, Some(0));
+    assert_eq!(w.ctx.memory(|m| m.focused()), w.app.curves.plot_id);
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown(), (w.a.clone(), None), "the photo did not step");
+}
+
+/// Tab from the plot, with a point selected, goes to the Input field (not
+/// past the fields to Reset).
+#[test]
+fn tab_from_the_plot_goes_to_the_input_field() {
+    let mut w = Window::new();
+    w.focus_the_editor();
+    w.press(Key::Tab, false);
+    assert_eq!(w.app.curves.editor.selected, Some(0), "still selected");
+    assert_eq!(
+        w.ctx.memory(|m| m.focused()),
+        w.app.curves.input_field,
+        "Tab went to the Input field"
+    );
+    w.run(Vec::new());
+    w.type_and_enter("120");
+    let typed = w.first_point();
+    assert!((typed[0] - 120.0 / 255.0).abs() < 1e-5, "{typed:?}");
+}
+
+/// A click away from the panel still lets the selection go (decision 110).
+#[test]
+fn a_click_away_from_the_panel_drops_the_selection() {
+    let mut w = Window::new();
+    w.focus_the_editor();
+    w.click(egui::pos2(640.0, 430.0));
+    w.run(Vec::new());
+    assert_eq!(w.app.curves.editor.selected, None);
+}
