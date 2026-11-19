@@ -225,6 +225,34 @@ Built on the Mac (18 November), not yet looked at by you. Under *Levels* in the 
 7. Change *Master / Red / Green / Blue*: each has its own curve. Move a *Levels* slider: the graph behind the curve changes; move a curve point: the graph doesn't.
 8. Open a black-and-white scan: only *Master* is offered. Close and reopen the photo: your curves are still there.
 
+## The fourteenth job: curves on the photo itself
+
+Built on the Mac (19 November), not yet looked at by you. Three new things in the *Curves* panel, all about using the photo itself instead of the little square:
+
+- **A marker.** While the *Curves* panel is open and you move the mouse over the photo, a thin yellow line stands in the square at the brightness of the spot under the mouse, and a dot sits where the curve sends that brightness. It follows the mouse; move off the photo and it goes. It shows the colour you have picked at the top (*Master*, *Red*, *Green* or *Blue*).
+- **A button called *On image*.** Press it in, then press on the photo: a point appears on the curve for the brightness of that spot (or, if the curve already has a point very near that brightness, that point is picked instead). Keep the button down and drag up or down: the point goes up or down. Dragging all the way up the height of the photo on the screen goes from the bottom of the curve to the top. Let go and it is done. The whole press and drag is one *Undo*. **Esc** puts the button back up.
+- **Three eyedroppers: *Black*, *Grey*, *White*.** Click one, then click a spot on the photo. *Black* and *White* move the two ends of each colour's curve so that the spot becomes pure black or pure white. *Grey* adds a point on each of the red, green and blue curves so that the spot becomes a neutral grey (the same brightness, no colour tint). Each click is one *Undo*. Black-and-white scans have only *Black* and *White*, and they work on the *Master* curve.
+
+How it behaves, the choices Billy made:
+
+- **If you let go of the mouse before the photo's answer arrives, nothing happens** (no point, no change). Same if you press **Esc** or pick another colour channel before the answer arrives. An eyedropper click is different: the answer still counts even if you let go, because a click is finished the moment you press.
+- **A curve never gets more than 16 points.** If the curve is full, pressing on the photo picks the nearest point, and the grey eyedropper moves the nearest point instead of adding one.
+- **The marker never piles up work.** While you move the mouse fast it only keeps the newest spot waiting, so the program stays quick.
+- **The *Grey* of *Levels* is unchanged.** It still makes the three colours equal at the *Levels* step. Curves come after *Levels*, so if you have set a curve on one colour the final picture is whatever that curve makes of it. For a neutral final picture use the *Curves* grey eyedropper.
+- The button of an eyedropper you are using now puts down only that eyedropper (before, it also put down anything else in use).
+
+**Tests:** new ones for every rule above, including each of the "answer arrives late" cases. All 20 new ones pass on the Mac (880 pass, none fail, 8 skipped). On the laptop he expects 873 to pass and 4 to be skipped (worked out, not yet seen). The check pictures haven't changed.
+
+**Task 14: your hand check on the Mac.** Open a colour scan, with *Curves* open.
+1. Move the mouse over the photo: a yellow line and a dot appear in the Curves square and follow the mouse. Move off the photo: they go. Pick *Red*, move over the photo again: the line is now for red. Close the *Curves* panel (click its title): the line goes.
+2. Press **On image**, then press on a dark or middle spot of the photo and let go: a point appears on the curve and is picked (the *Input* and *Output* boxes show it). Press *Undo*: it is gone, in one step.
+3. Press on the photo again and, holding the mouse button, drag up and down: the point follows (up is brighter), the picture changes while you drag, and the point never moves sideways. One *Undo* takes the whole drag back. Press on the same spot again: no new point, the same one is picked.
+4. With a point just added from the photo, press an arrow key: the point nudges (the photo does not change to the next one).
+5. While the button is down, press **Esc**: the drag stops and the button comes up. Press *On image* again, press on the photo, and change *Red / Green / Blue* before letting go: no point should appear.
+6. Click the *Black* eyedropper, then click the darkest part of the photo: the left end of each colour's curve moves to that brightness and the dark spot goes black. *White*: the same at the bright end. Each is one *Undo*.
+7. Reset the curves, click *Grey* and click a spot that should be neutral (a grey card, or a tinted wall): the tint goes. Click *Grey* again on another spot: a point is added or moved, never doubled.
+8. Press *Black*, then press the same *Black* button again: it comes up, and the marker still follows the mouse (only the eyedropper was put down). Open a black-and-white scan: only *Black* and *White* are offered.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.

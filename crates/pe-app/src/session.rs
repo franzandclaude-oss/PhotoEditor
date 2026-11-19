@@ -990,7 +990,14 @@ impl Session {
 
     /// Something the user did.
     pub fn act(&mut self, action: Action, now: Instant) -> Vec<Effect> {
-        self.refusal = None;
+        // News stays until the user does something: the curve marker's
+        // samples follow the pointer and are not that (Task 14).
+        if !matches!(
+            action,
+            Action::BeginToolUse(_) | Action::EndToolUse(_) | Action::Sample { .. }
+        ) {
+            self.refusal = None;
+        }
         // Going back or forward through the history, or throwing changes
         // away, overtakes a profile choice still being read.
         if matches!(action, Action::Undo | Action::Redo | Action::DiscardUnsaved)

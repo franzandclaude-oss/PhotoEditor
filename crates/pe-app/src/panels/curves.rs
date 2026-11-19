@@ -13,9 +13,10 @@
 
 use crate::drag::{DragDriver, DragToken};
 use crate::panels::histogram::{HEIGHT as HISTOGRAM_HEIGHT, draw_bins, strength};
-use crate::panels::tool_panel::ToolPanel;
+use crate::panels::levels::Eyedropper;
+use crate::panels::tool_panel::{IMAGE_TOOLS_BUILT, ToolPanel};
 use crate::session::Action;
-use crate::tools::CurveChannel;
+use crate::tools::{CurveChannel, eyedroppers_offered};
 use crate::worker::PhotoId;
 use eframe::egui::{self, Color32, EventFilter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use pe_engine::{Curve, Curves, EditDoc, Histogram, MAX_CURVE_POINTS};
@@ -112,6 +113,86 @@ fn checked(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
         "the editor made an invalid curve"
     );
     tone.curves.master.points
+}
+
+/// What a press on the image has taken (Task 14): the point's index, and
+/// the points the curve gets when a point was added (`None` when one that
+/// was there is taken, which changes nothing).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grab {
+    pub index: usize,
+    pub points: Option<Vec<[f32; 2]>>,
+}
+
+/// A press on the image whose sample is `input` on `curve`'s scale (decision
+/// 118): the point already within 2/255 of it is taken, changing nothing;
+/// otherwise a point is added at the nearest grid input, with the curve's
+/// own output there (so the curve keeps its shape), as a press in the plot
+/// does. Where none can be added (16 points already, or the input is
+/// outside the end points, or there is no room), the nearest point is taken
+/// instead.
+pub fn grab_at_input(curve: &Curve, input: f32) -> Grab {
+    let input = match input.is_nan() {
+        true => 0.0,
+        false => input.clamp(0.0, 1.0),
+    };
+    let distance = |p: &[f32; 2]| (p[0] - input).abs();
+    let nearest = curve
+        .points
+        .iter()
+        .enumerate()
+        .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+        .map_or(0, |(i, _)| i);
+    let take = Grab {
+        index: nearest,
+        points: None,
+    };
+    let Some(near) = curve.points.get(nearest) else {
+        return take;
+    };
+    if distance(near) <= 2.0 * STEP + 1.0e-6 || curve.points.len() >= MAX_CURVE_POINTS {
+        return take;
+    }
+    // Between two points only: not left of the first or right of the last.
+    let Some(place) = curve.points.iter().position(|p| p[0] > input) else {
+        return take;
+    };
+    if place == 0 {
+        return take;
+    }
+    let (low, high) = input_range(
+        Some(curve.points[place - 1][0]),
+        Some(curve.points[place][0]),
+    );
+    if low > high {
+        return take;
+    }
+    let x = at_step(step_of(input).clamp(low, high));
+    let mut points = curve.points.clone();
+    points.insert(place, [x, curve.eval(x)]);
+    Grab {
+        index: place,
+        points: Some(checked(points)),
+    }
+}
+
+/// `curve` with point `i`'s output at `out` (on the 0–255 grid, kept in
+/// the box), its input where it is: the points of a drag on the image.
+/// `None` where that is the place it already has, so a pointer that does
+/// not move changes nothing.
+pub fn moved_output(curve: &Curve, i: usize, out: f32) -> Option<Vec<[f32; 2]>> {
+    let out = match out.is_nan() {
+        true => 0.0,
+        false => out.clamp(0.0, 1.0),
+    };
+    let point = curve.points.get(i)?;
+    let y = step_of(out);
+    if y == step_of(point[1]) {
+        return None;
+    }
+    let mut points = curve.points.clone();
+    points[i][1] = at_step(y);
+    Some(checked(points))
 }
 
 impl CurveEditor {
@@ -400,6 +481,14 @@ pub struct CurvesView<'a> {
     pub histogram_current: bool,
     /// A grey scan: the master channel alone.
     pub gray: bool,
+    /// The Curves eyedropper in use, drawn pressed in.
+    pub eyedropper: Option<Eyedropper>,
+    /// The on-image button is pressed in.
+    pub on_image: bool,
+    /// The marker's input on the picked channel's curve, if the pointer is
+    /// over the photo and its sample has come: a vertical line there and a
+    /// dot where the curve sends it (Task 14).
+    pub marker: Option<f32>,
 }
 
 /// What the user did in the panel.
@@ -407,6 +496,10 @@ pub struct CurvesView<'a> {
 pub enum CurvesChange {
     Pick(CurveChannel),
     Edit(CurveEdit),
+    /// An eyedropper button was pressed (to use it, or to put it down).
+    Eyedropper(Eyedropper),
+    /// The on-image button was pressed.
+    OnImage,
 }
 
 /// The edit as actions for the session: a step of a drag goes through the
@@ -656,6 +749,21 @@ fn plot(
         })
         .collect();
     painter.add(Shape::line(line, Stroke::new(1.5, Color32::from_gray(235))));
+    if let Some(x) = view.marker.filter(|x| x.is_finite()) {
+        let x = x.clamp(0.0, 1.0);
+        let marker = Color32::from_rgb(250, 200, 60);
+        painter.line_segment(
+            [to_screen([x, 0.0]), to_screen([x, 1.0])],
+            Stroke::new(1.0, marker.gamma_multiply(0.8)),
+        );
+        let y = spline.eval(f64::from(x)) as f32;
+        painter.circle(
+            to_screen([x, y]),
+            3.5,
+            marker,
+            Stroke::new(1.0, Color32::from_gray(24)),
+        );
+    }
     let selected = state.editor.selected.filter(|&i| i < working.points.len());
     for (i, point) in working.points.iter().enumerate() {
         let square = Rect::from_center_size(to_screen(*point), Vec2::splat(MARK));
@@ -765,6 +873,31 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
                     .weak(),
             );
         }
+    });
+    // The image tools: an eyedropper pressed in is in use, and so is
+    // *On image*, until Esc, another tool, Undo or a switch. A grey scan
+    // has the master's black and white alone.
+    ui.add_enabled_ui(IMAGE_TOOLS_BUILT, |ui| {
+        ui.horizontal(|ui| {
+            for &which in eyedroppers_offered(view.gray) {
+                let (name, hint) = match which {
+                    Eyedropper::Black => ("Black", "Click the darkest part of the picture"),
+                    Eyedropper::Grey => ("Grey", "Click a mid-tone that should be neutral"),
+                    Eyedropper::White => ("White", "Click the brightest part of the picture"),
+                };
+                let button = egui::Button::new(name).selected(view.eyedropper == Some(which));
+                let hint = format!("{hint}. Esc puts it down.");
+                if ui.add(button).on_hover_text(hint).clicked() {
+                    change = Some(CurvesChange::Eyedropper(which));
+                }
+            }
+            let button = egui::Button::new("On image").selected(view.on_image);
+            let hint = "Press on the picture, then drag up or down to change \
+                        the curve there. Esc puts it down.";
+            if ui.add(button).on_hover_text(hint).clicked() {
+                change = Some(CurvesChange::OnImage);
+            }
+        });
     });
     ui.horizontal(|ui| {
         if ui
@@ -1335,5 +1468,86 @@ mod tests {
         assert_eq!(kind(Key::ArrowLeft, Modifiers::ALT), None);
         assert_eq!(kind(Key::Escape, plain), None, "Esc is not the editor's");
         assert_eq!(kind(Key::Tab, plain), None, "Tab is egui's");
+    }
+
+    #[test]
+    fn a_press_on_the_image_takes_a_point_within_two_steps_and_adds_beyond() {
+        let curve = three();
+        let mid = curve.points[1][0];
+        // Within 2/255 either side: the point is taken, nothing added.
+        for delta in [0.0, 1.0, -1.0, 2.0, -2.0] {
+            let grab = grab_at_input(&curve, mid + delta / 255.0);
+            assert_eq!(
+                grab,
+                Grab {
+                    index: 1,
+                    points: None
+                },
+                "{delta}"
+            );
+        }
+        // Three steps away is a new point, at the nearest grid input, on
+        // the curve.
+        let input = mid + 3.0 / 255.0;
+        let grab = grab_at_input(&curve, input);
+        let points = grab.points.expect("a point is added");
+        assert_eq!(points.len(), 4);
+        assert_eq!(grab.index, 2);
+        assert_eq!(points[2][0], at_step(step_of(input)));
+        assert!((points[2][1] - curve.eval(points[2][0])).abs() < 1e-6);
+        assert!(valid(&points));
+        // Outside the end points (one moved in): the nearest end is taken.
+        let moved = curve_of_points(&[[0.2, 0.1], [0.6, 0.5], [0.9, 0.9]]);
+        assert_eq!(
+            grab_at_input(&moved, 0.05),
+            Grab {
+                index: 0,
+                points: None
+            }
+        );
+        assert_eq!(
+            grab_at_input(&moved, 0.99),
+            Grab {
+                index: 2,
+                points: None
+            }
+        );
+        // Not a number: the start.
+        assert_eq!(grab_at_input(&curve, f32::NAN).points, None);
+    }
+
+    fn curve_of_points(points: &[[f32; 2]]) -> Curve {
+        Curve {
+            points: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_image_never_makes_a_seventeenth_point() {
+        let full: Vec<[f32; 2]> = (0..16)
+            .map(|i| [i as f32 / 15.0, i as f32 / 15.0])
+            .collect();
+        let curve = curve_of_points(&full);
+        for k in 0..60 {
+            let grab = grab_at_input(&curve, k as f32 / 59.0);
+            assert_eq!(grab.points, None, "{k}");
+            assert!(grab.index < 16);
+        }
+    }
+
+    #[test]
+    fn a_drag_on_the_image_moves_the_output_only() {
+        let curve = three();
+        let x = curve.points[1][0];
+        let points = moved_output(&curve, 1, 0.9).unwrap();
+        assert_eq!(points[1][0], x);
+        assert_eq!(step_of(points[1][1]), step_of(0.9));
+        assert!(valid(&points));
+        // The same grid place, or no such point: nothing.
+        assert_eq!(moved_output(&curve, 1, curve.points[1][1]), None);
+        assert_eq!(moved_output(&curve, 9, 0.5), None);
+        // Held in the box.
+        assert_eq!(moved_output(&curve, 1, 7.0).unwrap()[1][1], 1.0);
+        assert_eq!(moved_output(&curve, 1, -7.0).unwrap()[1][1], 0.0);
     }
 }

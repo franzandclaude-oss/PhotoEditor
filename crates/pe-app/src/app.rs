@@ -30,8 +30,8 @@ use crate::shortcuts::{Command, take_commands};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
 use crate::tools::{
-    self, ClippingControl, NoteChange, SamplePurpose, escape_actions, eyedropper_in_use,
-    image_tool, levels_change_actions,
+    self, ClippingControl, CurveTools, NoteChange, SamplePurpose, ToolUse, escape_actions,
+    eyedropper_in_use, image_tool, levels_change_actions,
 };
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, Viewer};
@@ -88,8 +88,14 @@ pub struct PhotoEditorApp {
     /// What the last eyedropper click had to say, shown under the buttons
     /// while the eyedropper is in use.
     eyedropper_note: Option<&'static str>,
+    /// The Curves tools on the image: the on-image button, the press under
+    /// way and the marker (Task 14).
+    curve_tools: CurveTools,
 }
 
+#[cfg(test)]
+#[path = "app/curve_image.rs"]
+mod curve_image;
 #[cfg(test)]
 #[path = "app/curve_keys.rs"]
 mod curve_keys;
@@ -191,6 +197,7 @@ impl PhotoEditorApp {
             drag: DragDriver::default(),
             clip: ClippingControl::default(),
             eyedropper_note: None,
+            curve_tools: CurveTools::default(),
         }
     }
 
@@ -457,7 +464,7 @@ impl PhotoEditorApp {
         let mut panel_change = None;
         let mut film_change = None;
         let mut histogram_change = None;
-        let eyedropper: Option<Eyedropper>;
+        let eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>;
         {
             let session = self.session.view();
             let Some(photo) = &session.photo else {
@@ -486,7 +493,14 @@ impl PhotoEditorApp {
             let levels_shown = photo.shown_levels_histogram();
             let levels_graph = levels_shown.map(|now| now.histogram);
             let levels_graph_current = levels_shown.is_none_or(|now| now.current);
-            eyedropper = eyedropper_in_use(&photo.tool_uses).map(|(_, _, which)| which);
+            eyedropper_use = eyedropper_in_use(&photo.tool_uses);
+            // Each panel draws its own eyedropper pressed in.
+            let eyedropper_of = |kind: ToolKind| {
+                eyedropper_use
+                    .filter(|&(_, panel, _)| panel == kind)
+                    .map(|(_, _, which)| which)
+            };
+            let eyedropper = eyedropper_of(ToolKind::Levels);
             let clipping = self.clip.toggle();
             // What the eyedropper last said, while it is in use.
             let note = eyedropper.and(self.eyedropper_note);
@@ -502,6 +516,7 @@ impl PhotoEditorApp {
             );
             let levels_panel = &mut self.levels_panel;
             let curves = &mut self.curves;
+            let curve_tools = &self.curve_tools;
             egui::Panel::right("tool_panels")
                 .resizable(false)
                 .default_size(260.0)
@@ -542,6 +557,9 @@ impl PhotoEditorApp {
                                 histogram: curves_graph,
                                 histogram_current: curves_graph_current,
                                 gray,
+                                eyedropper: eyedropper_of(ToolKind::Curves),
+                                on_image: curve_tools.on_image,
+                                marker: curve_tools.marker_input(curves.editor.channel),
                             };
                             let mut header = curves.panel;
                             let (changed, body) =
@@ -580,7 +598,7 @@ impl PhotoEditorApp {
             };
             self.act(Action::Edit(edit), effects);
         }
-        self.curves_actions(curves_header, curves_change, effects);
+        self.curves_actions(curves_header, curves_change, eyedropper_use, effects);
         match levels_change {
             None => {}
             Some(LevelsChange::Pick(pick)) => self.levels_pick = pick,
@@ -596,11 +614,13 @@ impl PhotoEditorApp {
             // takes it up in its place (the session ends the old use).
             Some(LevelsChange::Eyedropper(which)) => {
                 self.eyedropper_note = None;
-                let action = match eyedropper == Some(which) {
-                    true => Action::EndImageTools,
-                    false => {
-                        Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Levels, which))
+                let action = match eyedropper_use {
+                    // Only this eyedropper's use ends: the Curves marker and
+                    // a curve point are not touched.
+                    Some((used, ToolKind::Levels, current)) if current == which => {
+                        Action::EndToolUse(used)
                     }
+                    _ => Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Levels, which)),
                 };
                 self.act(action, effects);
             }
@@ -640,11 +660,19 @@ impl PhotoEditorApp {
         &mut self,
         header: Option<PanelChange>,
         change: Option<CurvesChange>,
+        eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>,
         effects: &mut Vec<Effect>,
     ) {
         match header {
             None => {}
             Some(PanelChange::On(on)) => {
+                // A tool that is switched off has no image tool in use.
+                if !on {
+                    self.curve_tools.on_image = false;
+                    if let Some((used, ToolKind::Curves, _)) = eyedropper_use {
+                        self.act(Action::EndToolUse(used), effects);
+                    }
+                }
                 self.act(
                     Action::Edit(Box::new(move |doc| doc.tone.curves.on = on)),
                     effects,
@@ -660,6 +688,29 @@ impl PhotoEditorApp {
         match change {
             None => {}
             Some(CurvesChange::Pick(channel)) => self.curves.editor.set_channel(channel),
+            // The button of the eyedropper in use puts it down; another
+            // takes it up in its place. The eyedroppers and *On image* are
+            // one choice: taking one up puts the other down.
+            Some(CurvesChange::Eyedropper(which)) => {
+                let action = match eyedropper_use {
+                    Some((used, ToolKind::Curves, current)) if current == which => {
+                        Action::EndToolUse(used)
+                    }
+                    _ => {
+                        self.curve_tools.on_image = false;
+                        Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Curves, which))
+                    }
+                };
+                self.act(action, effects);
+            }
+            Some(CurvesChange::OnImage) => {
+                self.curve_tools.on_image = !self.curve_tools.on_image;
+                if self.curve_tools.on_image
+                    && let Some((used, ToolKind::Curves, _)) = eyedropper_use
+                {
+                    self.act(Action::EndToolUse(used), effects);
+                }
+            }
             Some(CurvesChange::Edit(edit)) => {
                 self.curves.made(&edit);
                 let actions =
@@ -671,14 +722,95 @@ impl PhotoEditorApp {
         }
     }
 
+    /// The Curves tools on the image, once the photo has been drawn (Task
+    /// 14): a press on it with the on-image button, the point that press
+    /// took following the pointer up and down, and the marker.
+    fn curve_tools_frame(
+        &mut self,
+        ctx: &egui::Context,
+        photo_open: bool,
+        press: Option<crate::view::viewer::ImageClick>,
+        hover: Option<crate::view::viewer::ImageClick>,
+        span: f32,
+        effects: &mut Vec<Effect>,
+    ) {
+        if !photo_open {
+            self.curve_tools.reset();
+            return;
+        }
+        let now = Instant::now();
+        let channel = self.curves.editor.channel;
+        let (down, pointer_y) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.latest_pos().map(|at| at.y),
+            )
+        });
+        // The press under way first: its channel, its button and its drag.
+        let made = self.curve_tools.frame(
+            &mut self.session,
+            &mut self.drag,
+            down,
+            pointer_y,
+            channel,
+            now,
+            effects,
+        );
+        for edit in &made {
+            self.curves.made(edit);
+        }
+        if let (Some(click), Some(y)) = (press, pointer_y) {
+            self.curve_tools.press(
+                &mut self.session,
+                &mut self.drag,
+                channel,
+                click,
+                y,
+                span,
+                now,
+                effects,
+            );
+        }
+        // The marker: while the pointer is over the photo and the Curves
+        // panel is open. It asks for no new sample while a button is down.
+        let want = match self.curves.panel.open {
+            true => hover.map(|click| (channel, click)),
+            false => None,
+        };
+        self.curve_tools
+            .marker(&mut self.session, want, !down, now, effects);
+        if !made.is_empty() || self.curve_tools.pressed() {
+            ctx.request_repaint();
+        }
+    }
+
     /// The samples the session has found still wanted, each turned into an
     /// edit worked out on the document as it is now, or into what the
     /// eyedropper has to say (Task 12).
-    fn take_samples(&mut self, effects: &mut Vec<Effect>) {
-        match tools::take_samples(&mut self.session, effects, Instant::now()) {
+    fn take_samples(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let taken = tools::take_samples(
+            &mut self.session,
+            effects,
+            Instant::now(),
+            &mut self.curve_tools,
+        );
+        match taken.note {
             NoteChange::Keep => {}
             NoteChange::Clear => self.eyedropper_note = None,
             NoteChange::Say(note) => self.eyedropper_note = Some(note),
+        }
+        // A point taken or added from the image is the panel's too: told
+        // first, or the next frame takes it for a change from outside and
+        // drops the selection (decision 113). The plot has the keyboard,
+        // so the arrow keys nudge the point.
+        for edit in &taken.made {
+            self.curves.made(edit);
+        }
+        if let Some(index) = taken.selected {
+            self.curves.editor.selected = Some(index);
+            if let Some(id) = self.curves.plot_id {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
         }
     }
 
@@ -694,6 +826,8 @@ impl PhotoEditorApp {
         if !(free && ctx.input(|input| input.key_pressed(Key::Escape))) {
             return;
         }
+        // Esc puts down the on-image button too.
+        self.curve_tools.on_image = false;
         let (drag, tool) = {
             let view = self.session.view();
             match &view.photo {
@@ -1231,7 +1365,7 @@ impl eframe::App for PhotoEditorApp {
         effects.extend(self.session.pump(Instant::now()));
         // Samples that have come, before anything else this frame can
         // change the document they are turned into an edit of.
-        self.take_samples(&mut effects);
+        self.take_samples(&ctx, &mut effects);
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
@@ -1240,6 +1374,10 @@ impl eframe::App for PhotoEditorApp {
 
         let mut histogram_wanted = None;
         let mut pressed_for = None;
+        let mut curve_press = None;
+        let mut hover = None;
+        let mut span = 0.0;
+        let mut photo_open = false;
         let overlay = self.clip.overlay().clipping;
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
@@ -1247,18 +1385,27 @@ impl eframe::App for PhotoEditorApp {
                 let view = self.session.view();
                 match &view.photo {
                     Some(photo) => {
+                        // The on-image tool works while the Curves panel is
+                        // open.
+                        let on_image = self.curve_tools.on_image && self.curves.panel.open;
                         let out = self.viewer.show(
                             ui,
                             photo,
                             self.session.worker(),
                             &commands,
-                            image_tool(&photo.tool_uses),
+                            image_tool(&photo.tool_uses, on_image),
                             overlay,
                         );
                         histogram_wanted = out.wanted;
+                        let eyedropper = eyedropper_in_use(&photo.tool_uses);
                         // A press on the photo with an eyedropper in use:
                         // sample there, at the level on screen.
-                        pressed_for = out.click.zip(eyedropper_in_use(&photo.tool_uses));
+                        pressed_for = out.click.zip(eyedropper);
+                        // Or with the on-image tool: a curve point.
+                        curve_press = out.click.filter(|_| eyedropper.is_none() && on_image);
+                        hover = out.hover;
+                        span = out.span;
+                        photo_open = true;
                     }
                     None => {
                         self.viewer.clear();
@@ -1281,6 +1428,8 @@ impl eframe::App for PhotoEditorApp {
             };
             self.act(action, &mut effects);
         }
+
+        self.curve_tools_frame(&ctx, photo_open, curve_press, hover, span, &mut effects);
 
         // The visible tiles of a document have all arrived: its histogram,
         // if the session hasn't it already (Task 10).

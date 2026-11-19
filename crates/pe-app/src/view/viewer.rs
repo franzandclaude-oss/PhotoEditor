@@ -553,20 +553,32 @@ impl Viewer {
         }
         self.placement.transform = Some(t);
 
-        // An eyedropper in use: the cursor says so, and a press on the
-        // photo asks for a sample there.
+        // An image tool in use (an eyedropper, or the on-image curve point):
+        // the cursor says so, and a press on the photo asks for a sample
+        // there. Whatever the tool, the pixel under the pointer is told, for
+        // the curve marker (Task 14).
         let mut click = None;
-        if matches!(tool, ImageTool::Eyedropper { .. })
-            && !space
-            && let Some(at) = response.hover_pos()
-        {
-            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-            if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
-                let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
-                click = click_on_image(&t, screen, image, level_for(t.zoom, levels));
+        let mut hover = None;
+        if !space && let Some(at) = response.hover_pos() {
+            let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
+            let under = click_on_image(&t, screen, image, level_for(t.zoom, levels));
+            if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+                    click = under;
+                }
             }
+            hover = under;
         }
-        ViewerOutput { wanted, click }
+        // A whole drag up the picture: its height on screen, and no more
+        // than the space it is shown in (decision 120).
+        let span = (image[1] as f32 * t.zoom / ppp).min(rect.height());
+        ViewerOutput {
+            wanted,
+            click,
+            hover,
+            span,
+        }
     }
 }
 
@@ -577,6 +589,12 @@ pub struct ViewerOutput {
     pub wanted: Option<HistogramFor>,
     /// Where the photo was pressed for an image tool.
     pub click: Option<ImageClick>,
+    /// The pixel under the pointer, when it is over the photo (not while
+    /// Space is held, which pans).
+    pub hover: Option<ImageClick>,
+    /// The photo's height on screen, in points, no more than the viewer's:
+    /// what a drag up the picture is measured against.
+    pub span: f32,
 }
 
 #[cfg(test)]

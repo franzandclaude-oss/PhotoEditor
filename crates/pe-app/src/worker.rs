@@ -30,7 +30,7 @@ use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::strip::thumbs::{Thumb, make_thumb};
-use crate::tools::{SamplePurpose, ToolUse};
+use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -556,6 +556,30 @@ struct Histograms {
     running: bool,
 }
 
+/// A sample asked for the curve marker and not yet started.
+struct SampleJob {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+    tool_use: ToolUse,
+    seq: u64,
+    renderer: Weak<Renderer>,
+    level: u8,
+    at: [u32; 2],
+    purpose: SamplePurpose,
+}
+
+/// The curve marker's samples (Task 14): at most one made at a time and at
+/// most one waiting; a newer one replaces the one waiting (it has a higher
+/// `seq`), so a pointer that moves faster than a sample is taken never
+/// piles up work. Other samples (a press) are each their own job.
+#[derive(Default)]
+struct Markers {
+    waiting: Option<SampleJob>,
+    running: bool,
+}
+
 /// At most this many thumbnails are made at once (plan, Task 15).
 const MAX_THUMB_JOBS: usize = 2;
 
@@ -606,6 +630,7 @@ struct Shared {
     tiles: Mutex<Tiles>,
     thumbs: Mutex<Thumbs>,
     histograms: Mutex<Histograms>,
+    markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
@@ -698,6 +723,7 @@ impl Worker {
             tiles: Mutex::new(Tiles::default()),
             thumbs: Mutex::new(Thumbs::default()),
             histograms: Mutex::new(Histograms::default()),
+            markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
@@ -917,22 +943,36 @@ impl Worker {
                 at,
                 purpose,
             } => {
+                let job = SampleJob {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    tool_use,
+                    seq,
+                    renderer,
+                    level,
+                    at,
+                    purpose,
+                };
                 let shared = Arc::clone(&self.shared);
-                self.shared.jobs.spawn(move || {
-                    // Only while sampling is the photo held.
-                    if let Some(trace) = make_sample(&shared, photo, &doc, &renderer, level, at) {
-                        shared.send(Done::Sampled {
-                            photo,
-                            opening,
-                            version,
-                            doc,
-                            tool_use,
-                            seq,
-                            purpose,
-                            trace,
-                        });
+                match purpose.kind() {
+                    PurposeKind::CurveMarker => {
+                        let start = {
+                            let mut markers = lock(&self.shared.markers);
+                            markers.waiting = Some(job);
+                            !std::mem::replace(&mut markers.running, true)
+                        };
+                        if start {
+                            self.shared.jobs.spawn(move || make_marker_samples(&shared));
+                        }
                     }
-                });
+                    _ => self.shared.jobs.spawn(move || {
+                        if let Some(done) = make_sample(&shared, job) {
+                            shared.send(done);
+                        }
+                    }),
+                }
             }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
@@ -1330,21 +1370,45 @@ fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
     })
 }
 
+/// Makes the waiting marker sample, then the one that replaced it
+/// meanwhile, if any, until none waits (the histogram's way, decision 61).
+fn make_marker_samples(shared: &Arc<Shared>) {
+    loop {
+        let job = {
+            let mut markers = lock(&shared.markers);
+            match markers.waiting.take() {
+                Some(job) => job,
+                None => {
+                    markers.running = false;
+                    return;
+                }
+            }
+        };
+        if let Some(done) = make_sample(shared, job) {
+            shared.send(done);
+        }
+    }
+}
+
 /// One sample, or nothing if it can't be taken: its photo has been let go,
-/// the level isn't there, or a working tile failed.
-fn make_sample(
-    shared: &Shared,
-    photo: PhotoId,
-    doc: &EditDoc,
-    renderer: &Weak<Renderer>,
-    level: u8,
-    at: [u32; 2],
-) -> Option<ToneTrace> {
-    shared.before_job(JobKind::Sample, photo).ok()?;
-    let renderer = renderer.upgrade()?;
-    renderer
-        .sample(doc, level, at[0], at[1], SAMPLE_RADIUS)
-        .ok()
+/// the level isn't there, or a working tile failed. Only while sampling is
+/// the photo held.
+fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
+    shared.before_job(JobKind::Sample, job.photo).ok()?;
+    let renderer = job.renderer.upgrade()?;
+    let trace = renderer
+        .sample(&job.doc, job.level, job.at[0], job.at[1], SAMPLE_RADIUS)
+        .ok()?;
+    Some(Done::Sampled {
+        photo: job.photo,
+        opening: job.opening,
+        version: job.version,
+        doc: job.doc,
+        tool_use: job.tool_use,
+        seq: job.seq,
+        purpose: job.purpose,
+        trace,
+    })
 }
 
 /// The scan's whole-file hash. `None` if the check was stopped.

@@ -56,6 +56,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         drag: DragDriver::default(),
         clip: ClippingControl::default(),
         eyedropper_note: None,
+        curve_tools: CurveTools::default(),
     };
     let mut frame = eframe::Frame::_new_kittest();
     let mut input = egui::RawInput::default();

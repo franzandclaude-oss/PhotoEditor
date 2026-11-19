@@ -6,12 +6,20 @@
 //! ([`crate::session::Session`]); the maths here is pure.
 
 use crate::drag::{DragDriver, DragToken};
+use crate::panels::curves::{
+    CurveEdit, Grab, STEP as CURVE_STEP, curve_mut, curve_of, grab_at_input, moved_output,
+};
 use crate::panels::levels::{
     Eyedropper, GAMMA_MAX, GAMMA_MIN, GAP, LevelsChange, ToolKind, channel_mut,
 };
 use crate::session::{Action, Effect, Session};
+use crate::view::viewer::ImageClick;
 use pe_engine::encode::{decode, encode_f64};
-use pe_engine::{EditDoc, Levels, LevelsChannel, Overlay, ToneTrace, colour::luminance_f32};
+use pe_engine::{
+    Curve, Curves, EditDoc, Levels, LevelsChannel, MAX_CURVE_POINTS, Overlay, Tone, ToneTrace,
+    colour::luminance_f32,
+};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// One use of an image tool (S2-M3). Its lifetime depends on what it is
@@ -111,9 +119,11 @@ pub fn eyedroppers_offered(gray: bool) -> &'static [Eyedropper] {
 ///   however steep the gamma (S2-I2).
 /// - White sets input white, the same way round (rounded down).
 /// - Grey sets each channel's gamma so that the sample maps to the
-///   sample's luminance (all three come out equal); when either is within
-///   1/255 of 0 or 1 it does nothing and says [`MID_TONE`]. Gamma is kept
-///   within 0.10 to 9.99.
+///   sample's luminance (all three come out equal at Levels' output, which
+///   is all Levels can see: the Curves that follow are the user's own and
+///   are not undone, decision 124); when either is within 1/255 of 0 or 1
+///   it does nothing and says [`MID_TONE`]. Gamma is kept within 0.10 to
+///   9.99.
 ///
 /// Whatever it makes, the document validates.
 pub fn levels_eyedropper(
@@ -182,12 +192,25 @@ pub enum SampleOutcome {
     Edit(Box<dyn FnOnce(&mut EditDoc)>),
     /// Nothing is changed, and this is to be said.
     Message(&'static str),
+    /// The curve marker's reading: its channel, and the sample's input on
+    /// that channel's curve (decision 117).
+    Marker { channel: CurveChannel, input: f32 },
+    /// A press on the image for a curve point took (or added) a point
+    /// (Task 14): `start_out` is the output the point has, where the drag
+    /// up and down starts from.
+    Grab {
+        token: DragToken,
+        channel: CurveChannel,
+        grab: Grab,
+        start_out: f32,
+    },
     /// Nothing (the purpose is not one for an edit, or it did nothing).
     Nothing,
 }
 
-/// What the window does with a sample that came back and is current: the
-/// edit it makes (Levels eyedroppers), against `doc` as it is now.
+/// What the window does with a sample that came back and is current:
+/// the edit it makes (the eyedroppers), the marker's reading, or the point a
+/// press on the image has taken, against `doc` as it is now.
 pub fn handle_sample(
     doc: &EditDoc,
     gray: bool,
@@ -195,10 +218,17 @@ pub fn handle_sample(
     trace: ToneTrace,
 ) -> SampleOutcome {
     // A sample that isn't a number says nothing to act on (an edit made
-    // from it would be made from a clamp of nothing).
-    if !(trace.levels_in.iter().all(|v| v.is_finite())
-        && trace.levels_in_exact.iter().all(|v| v.is_finite()))
-    {
+    // from it would be made from a clamp of nothing). The Levels
+    // eyedroppers work from Levels' input, everything of Curves from
+    // Curves'.
+    let finite = |values: &[f32; 3]| values.iter().all(|v| v.is_finite());
+    let usable = match purpose {
+        SamplePurpose::Eyedropper(ToolKind::Levels, _) => {
+            finite(&trace.levels_in) && trace.levels_in_exact.iter().all(|v| v.is_finite())
+        }
+        _ => finite(&trace.curves_in),
+    };
+    if !usable {
         return SampleOutcome::Nothing;
     }
     match purpose {
@@ -213,12 +243,163 @@ pub fn handle_sample(
                 })),
             }
         }
-        // The Curves eyedroppers, the curve marker and a curve point are
-        // Task 14's.
-        SamplePurpose::Eyedropper(ToolKind::Curves, _)
-        | SamplePurpose::CurveMarker(_)
-        | SamplePurpose::CurvePoint { .. } => SampleOutcome::Nothing,
+        SamplePurpose::Eyedropper(ToolKind::Curves, which) => {
+            SampleOutcome::Edit(Box::new(move |doc| {
+                curves_eyedropper(&mut doc.tone.curves, gray, which, &trace);
+            }))
+        }
+        SamplePurpose::CurveMarker(channel) => SampleOutcome::Marker {
+            channel,
+            input: curve_input(&trace, channel, gray),
+        },
+        SamplePurpose::CurvePoint { channel, drag } => {
+            let curve = curve_of(&doc.tone.curves, channel);
+            let grab = grab_at_input(curve, curve_input(&trace, channel, gray));
+            let start_out = match &grab.points {
+                Some(points) => points.get(grab.index),
+                None => curve.points.get(grab.index),
+            }
+            .map_or(0.0, |point| point[1]);
+            SampleOutcome::Grab {
+                token: drag,
+                channel,
+                grab,
+                start_out,
+            }
+        }
     }
+}
+
+/// The sample's value at the input of `channel`'s curve, on 0..=1 (decision
+/// 117): the channel's own value after Levels, which is where the Curves
+/// graph's bins are counted; for the master, the luminance of the three
+/// (as the master's graph is), and on a grey scan the one value there is.
+pub fn curve_input(trace: &ToneTrace, channel: CurveChannel, gray: bool) -> f32 {
+    let value = trace.curves_in.map(unit);
+    match (channel, gray) {
+        (CurveChannel::Master, false) => luminance_of(value),
+        (CurveChannel::Master | CurveChannel::Red, _) => value[0],
+        (CurveChannel::Green, _) => value[1],
+        (CurveChannel::Blue, _) => value[2],
+    }
+}
+
+/// What the Curves eyedropper `which` does to `curves` for the sample
+/// `trace` (decision 119), on the curves' input values (R-C5: each clamped
+/// to 0..=1): on each of the red, green and blue curves, or the master
+/// alone on a grey scan, which is offered *Black* and *White* only.
+/// - Black moves the curve's first point to the sample, with output 0, and
+///   drops the points that leaves behind it; it stops 1/255 short of the
+///   last point.
+/// - White is the same at the other end, with output 1.
+/// - Grey puts a point at the sample with the sample's luminance as its
+///   output (the Levels grey point's meaning, decision 116), so all three
+///   come out equal. A point within 1/255 is moved there, not doubled; an
+///   end point that near keeps its input and takes the output; and when
+///   the curve already has 16 points, the nearest inner one is moved.
+///
+/// The result goes through `make_valid` before it is returned (R-C5).
+pub fn curves_eyedropper(curves: &mut Curves, gray: bool, which: Eyedropper, trace: &ToneTrace) {
+    let sample = trace.curves_in.map(unit);
+    let target = luminance_of(sample);
+    let picked: Vec<(&mut Curve, f32)> = {
+        let Curves {
+            master,
+            red,
+            green,
+            blue,
+            ..
+        } = curves;
+        match gray {
+            true => vec![(master, sample[0])],
+            false => vec![(red, sample[0]), (green, sample[1]), (blue, sample[2])],
+        }
+    };
+    for (curve, value) in picked {
+        match which {
+            Eyedropper::Black => black_point(curve, value),
+            Eyedropper::White => white_point(curve, value),
+            // Not offered on a grey scan: nothing to neutralise.
+            Eyedropper::Grey if gray => {}
+            Eyedropper::Grey => grey_point(curve, value, target),
+        }
+    }
+    let mut tone = Tone {
+        curves: curves.clone(),
+        ..Tone::default()
+    };
+    tone.make_valid();
+    *curves = tone.curves;
+}
+
+/// The curve's first point at `x` (kept 1/255 short of the last), output 0;
+/// the points left of it are gone.
+fn black_point(curve: &mut Curve, x: f32) {
+    let n = curve.points.len();
+    if n < 2 {
+        return;
+    }
+    let last = curve.points[n - 1];
+    let x = x.min(last[0] - CURVE_STEP).max(0.0);
+    let mut points = vec![[x, 0.0]];
+    points.extend(curve.points[1..n - 1].iter().copied().filter(|p| p[0] > x));
+    points.push(last);
+    curve.points = points;
+}
+
+/// The curve's last point at `x` (kept 1/255 beyond the first), output 1.
+fn white_point(curve: &mut Curve, x: f32) {
+    let n = curve.points.len();
+    if n < 2 {
+        return;
+    }
+    let first = curve.points[0];
+    let x = x.max(first[0] + CURVE_STEP).min(1.0);
+    let mut points = vec![first];
+    points.extend(curve.points[1..n - 1].iter().copied().filter(|p| p[0] < x));
+    points.push([x, 1.0]);
+    curve.points = points;
+}
+
+/// A point at `(x, y)`: merged with one within 1/255, never doubled, never
+/// the 17th.
+fn grey_point(curve: &mut Curve, x: f32, y: f32) {
+    let n = curve.points.len();
+    if n < 2 {
+        return;
+    }
+    // An end point that near keeps its input and takes the output.
+    for end in [0, n - 1] {
+        if (curve.points[end][0] - x).abs() <= CURVE_STEP {
+            curve.points[end][1] = y;
+            return;
+        }
+    }
+    // Inner points that near are merged into the new one.
+    let mut points: Vec<[f32; 2]> = curve
+        .points
+        .iter()
+        .enumerate()
+        .filter(|&(i, p)| i == 0 || i == n - 1 || (p[0] - x).abs() > CURVE_STEP)
+        .map(|(_, p)| *p)
+        .collect();
+    match points.len() < MAX_CURVE_POINTS {
+        true => {
+            let place = points.iter().position(|p| p[0] > x).unwrap_or(points.len());
+            points.insert(place, [x, y]);
+        }
+        false => {
+            let inner = 1..points.len() - 1;
+            if let Some(nearest) = inner.min_by(|&a, &b| {
+                (points[a][0] - x)
+                    .abs()
+                    .total_cmp(&(points[b][0] - x).abs())
+            }) {
+                points[nearest] = [x, y];
+            }
+        }
+    }
+    curve.points = points;
 }
 
 /// Whether the clipping overlay is drawn (call C9): the histogram's *Clip*
@@ -289,13 +470,15 @@ pub fn levels_change_actions(
 }
 
 /// What a press on the photo is for now, from the uses that are live: an
-/// eyedropper first, then a curve point.
-pub fn image_tool(uses: &[LiveToolUse]) -> ImageTool {
+/// eyedropper first, then a curve point (`on_image`: the Curves panel's
+/// on-image button is pressed in, or a press is under way).
+pub fn image_tool(uses: &[LiveToolUse], on_image: bool) -> ImageTool {
     match eyedropper_in_use(uses) {
         Some((_, panel, which)) => ImageTool::Eyedropper { panel, which },
-        None if uses
-            .iter()
-            .any(|used| used.purpose.kind() == PurposeKind::CurvePoint) =>
+        None if on_image
+            || uses
+                .iter()
+                .any(|used| used.purpose.kind() == PurposeKind::CurvePoint) =>
         {
             ImageTool::CurvePoint
         }
@@ -320,11 +503,32 @@ pub enum NoteChange {
     Say(&'static str),
 }
 
+/// What the window does after the samples that came (see [`take_samples`]).
+#[derive(Debug)]
+pub struct Taken {
+    /// What the note under the eyedropper buttons does.
+    pub note: NoteChange,
+    /// Edits of the Curves panel's channel that were made from the image:
+    /// the panel is told of each (`CurvesPanel::made`) before it is drawn,
+    /// or it takes them for a change from outside (decision 113).
+    pub made: Vec<CurveEdit>,
+    /// The point a press on the image took: the panel selects it and the
+    /// plot takes the keyboard.
+    pub selected: Option<usize>,
+}
+
 /// What the window does with the `Effect::Sampled`s in `effects`, which it
 /// takes out of the list: each is turned into an edit worked out on the
 /// document as it is when made (or into what the eyedropper has to say),
-/// and acted on `session`. The window and the tests run this same code.
-pub fn take_samples(session: &mut Session, effects: &mut Vec<Effect>, now: Instant) -> NoteChange {
+/// into the marker's reading (kept in `curve`), or into the point a press on
+/// the image has taken, which is the first step of that press's drag. The
+/// window and the tests run this same code.
+pub fn take_samples(
+    session: &mut Session,
+    effects: &mut Vec<Effect>,
+    now: Instant,
+    curve: &mut CurveTools,
+) -> Taken {
     let mut sampled = Vec::new();
     effects.retain(|effect| match effect {
         Effect::Sampled { purpose, trace } => {
@@ -333,7 +537,11 @@ pub fn take_samples(session: &mut Session, effects: &mut Vec<Effect>, now: Insta
         }
         _ => true,
     });
-    let mut note = NoteChange::Keep;
+    let mut taken = Taken {
+        note: NoteChange::Keep,
+        made: Vec::new(),
+        selected: None,
+    };
     for (purpose, trace) in sampled {
         let (doc, gray) = {
             let view = session.view();
@@ -347,14 +555,318 @@ pub fn take_samples(session: &mut Session, effects: &mut Vec<Effect>, now: Insta
         };
         match handle_sample(&doc, gray, purpose, trace) {
             SampleOutcome::Edit(edit) => {
-                note = NoteChange::Clear;
+                taken.note = NoteChange::Clear;
                 effects.extend(session.act(Action::Edit(edit), now));
             }
-            SampleOutcome::Message(why) => note = NoteChange::Say(why),
+            SampleOutcome::Message(why) => taken.note = NoteChange::Say(why),
+            SampleOutcome::Marker { channel, input } => {
+                curve.reading = Some((channel, input));
+            }
+            SampleOutcome::Grab {
+                token,
+                channel,
+                grab,
+                start_out,
+            } => {
+                if let Some(points) = grab.points {
+                    let edit = CurveEdit::SetPoints {
+                        channel,
+                        points: points.clone(),
+                        dragging: true,
+                    };
+                    let set = move |doc: &mut EditDoc| {
+                        curve_mut(&mut doc.tone.curves, channel).points = points;
+                    };
+                    let step = Action::EditDrag {
+                        token,
+                        tag: "curves",
+                        edit: Box::new(set),
+                    };
+                    effects.extend(session.act(step, now));
+                    taken.made.push(edit);
+                }
+                taken.selected = Some(grab.index);
+                curve.hold(token, grab.index, start_out);
+            }
             SampleOutcome::Nothing => {}
         }
     }
-    note
+    taken
+}
+
+/// What the window keeps of the Curves tools on the image (Task 14): the
+/// on-image button, the press that is under way, and the live marker.
+#[derive(Debug, Default)]
+pub struct CurveTools {
+    /// The Curves panel's on-image button is pressed in: a press on the
+    /// photo takes or adds a curve point there. Esc puts it down.
+    pub on_image: bool,
+    press: Option<Press>,
+    asked: Option<MarkerAsk>,
+    reading: Option<(CurveChannel, f32)>,
+}
+
+/// A press on the photo that is still down: what was fixed at the press
+/// (token, use and channel, S2-M3), where the pointer was, and the point
+/// the reply has taken.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    token: DragToken,
+    tool_use: ToolUse,
+    channel: CurveChannel,
+    /// The pointer's height (points, down the screen) at the press, and the
+    /// height of a whole drag from 0 to 1 (decision 120).
+    y0: f32,
+    span: f32,
+    held: Option<Held>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    index: usize,
+    start_out: f32,
+}
+
+/// What the marker last asked for, so that it asks again only when the
+/// pixel, the document or its use has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarkerAsk {
+    tool_use: ToolUse,
+    doc: usize,
+    level: u8,
+    at: [u32; 2],
+}
+
+impl CurveTools {
+    /// The marker's input on the picked channel's curve, if it has one.
+    /// A reading for another channel is not shown (it is dropped when it
+    /// comes, and again here).
+    pub fn marker_input(&self, picked: CurveChannel) -> Option<f32> {
+        self.reading
+            .filter(|&(channel, _)| channel == picked)
+            .map(|(_, input)| input)
+    }
+
+    /// Whether a press on the photo is down.
+    pub fn pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// No photo is open: nothing is kept.
+    pub fn reset(&mut self) {
+        self.press = None;
+        self.asked = None;
+        self.reading = None;
+    }
+
+    /// A press on the photo with the on-image tool: a drag opens, its token
+    /// and tool use fixed now with the picked `channel`, and the Curves
+    /// input is sampled at the pixel. Nothing is edited until the reply
+    /// comes (and only if the press is still down then, decision 121).
+    /// `pointer_y` is the pointer's height in points, `span` the height of
+    /// a whole drag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn press(
+        &mut self,
+        session: &mut Session,
+        drag: &mut DragDriver,
+        channel: CurveChannel,
+        click: ImageClick,
+        pointer_y: f32,
+        span: f32,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(token) = session.drag_token() else {
+            return;
+        };
+        let opened = drag.begin(token);
+        if opened.is_empty() {
+            return;
+        }
+        for action in opened {
+            effects.extend(session.act(action, now));
+        }
+        let purpose = SamplePurpose::CurvePoint {
+            channel,
+            drag: token,
+        };
+        effects.extend(session.act(Action::BeginToolUse(purpose), now));
+        let Some(live) =
+            live_use(session, PurposeKind::CurvePoint).filter(|live| live.purpose == purpose)
+        else {
+            effects.extend(session.act(Action::EndDrag(token), now));
+            return;
+        };
+        effects.extend(session.act(
+            Action::Sample {
+                tool_use: live.id,
+                purpose,
+                level: click.level,
+                at: click.at,
+            },
+            now,
+        ));
+        self.press = Some(Press {
+            token,
+            tool_use: live.id,
+            channel,
+            y0: pointer_y,
+            span: span.max(1.0),
+            held: None,
+        });
+    }
+
+    /// The reply to a press has taken a point.
+    fn hold(&mut self, token: DragToken, index: usize, start_out: f32) {
+        if let Some(press) = self.press.as_mut().filter(|press| press.token == token) {
+            press.held = Some(Held { index, start_out });
+        }
+    }
+
+    /// Each frame while a press may be under way. `down`: the mouse button
+    /// is down; `picked`: the channel the panel has picked now. The press
+    /// ends, with its use and its drag, when the button is up, the channel
+    /// has changed, or the drag or use is gone (Esc, Undo, a switch): a
+    /// reply that has not come is then dropped (S2-M3). Otherwise the point
+    /// the press took follows the pointer up and down (decision 120). The
+    /// edits made are returned, for the panel to be told.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(
+        &mut self,
+        session: &mut Session,
+        drag: &mut DragDriver,
+        down: bool,
+        pointer_y: Option<f32>,
+        picked: CurveChannel,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) -> Vec<CurveEdit> {
+        let Some(press) = self.press else {
+            return Vec::new();
+        };
+        let (open, live, curve) = match session.view().photo {
+            Some(photo) => (
+                photo.drag,
+                photo.tool_uses.iter().any(|used| used.id == press.tool_use),
+                curve_of(&photo.state.doc().tone.curves, press.channel).clone(),
+            ),
+            None => (None, false, Curve::identity()),
+        };
+        let alive = down && picked == press.channel && open == Some(press.token) && live;
+        if !alive {
+            effects.extend(session.act(Action::EndToolUse(press.tool_use), now));
+            if open == Some(press.token) {
+                effects.extend(session.act(Action::EndDrag(press.token), now));
+            }
+            self.press = None;
+            return Vec::new();
+        }
+        let (Some(held), Some(y)) = (press.held, pointer_y) else {
+            return Vec::new();
+        };
+        let out = held.start_out + (press.y0 - y) / press.span;
+        let Some(points) = moved_output(&curve, held.index, out) else {
+            return Vec::new();
+        };
+        let channel = press.channel;
+        let edit = CurveEdit::SetPoints {
+            channel,
+            points: points.clone(),
+            dragging: true,
+        };
+        let set = move |doc: &mut EditDoc| {
+            curve_mut(&mut doc.tone.curves, channel).points = points;
+        };
+        let actions = drag.step(|| None, "curves", set);
+        let made = !actions.is_empty();
+        for action in actions {
+            effects.extend(session.act(action, now));
+        }
+        match made {
+            true => vec![edit],
+            false => Vec::new(),
+        }
+    }
+
+    /// The marker (decision 122): while `want` is some (the pointer is over
+    /// the photo, at that pixel, with the Curves panel open and `channel`
+    /// picked) it has a live use for that channel and samples the pixel,
+    /// when `ask` allows it and the pixel or the document is not the one
+    /// last asked for. The worker keeps at most one waiting. With none it
+    /// is put down and forgets its reading.
+    pub fn marker(
+        &mut self,
+        session: &mut Session,
+        want: Option<(CurveChannel, ImageClick)>,
+        ask: bool,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) {
+        let live = live_use(session, PurposeKind::CurveMarker);
+        let Some((channel, click)) = want else {
+            if let Some(live) = live {
+                effects.extend(session.act(Action::EndToolUse(live.id), now));
+            }
+            self.asked = None;
+            self.reading = None;
+            return;
+        };
+        let purpose = SamplePurpose::CurveMarker(channel);
+        let tool_use = match live.filter(|live| live.purpose == purpose) {
+            Some(live) => live.id,
+            None => {
+                effects.extend(session.act(Action::BeginToolUse(purpose), now));
+                self.asked = None;
+                self.reading = None;
+                match live_use(session, PurposeKind::CurveMarker)
+                    .filter(|live| live.purpose == purpose)
+                {
+                    Some(live) => live.id,
+                    None => return,
+                }
+            }
+        };
+        if !ask {
+            return;
+        }
+        let Some(doc) = session
+            .view()
+            .photo
+            .map(|photo| Arc::as_ptr(photo.state.doc()) as usize)
+        else {
+            return;
+        };
+        let key = MarkerAsk {
+            tool_use,
+            doc,
+            level: click.level,
+            at: click.at,
+        };
+        if self.asked == Some(key) {
+            return;
+        }
+        self.asked = Some(key);
+        effects.extend(session.act(
+            Action::Sample {
+                tool_use,
+                purpose,
+                level: click.level,
+                at: click.at,
+            },
+            now,
+        ));
+    }
+}
+
+/// The open photo's live use of a kind of tool, if it has one.
+fn live_use(session: &Session, kind: PurposeKind) -> Option<LiveToolUse> {
+    session
+        .view()
+        .photo?
+        .tool_uses
+        .into_iter()
+        .find(|used| used.purpose.kind() == kind)
 }
 
 /// What Esc does: puts down every image tool in use, and ends the drag that
@@ -524,16 +1036,22 @@ mod tests {
                 id: 1,
             },
         };
-        assert_eq!(image_tool(&[]), ImageTool::None);
+        assert_eq!(image_tool(&[], false), ImageTool::None);
         // The marker follows the pointer; it is not a press.
-        assert_eq!(image_tool(&[live(1, marker)]), ImageTool::None);
-        assert_eq!(image_tool(&[live(1, point)]), ImageTool::CurvePoint);
+        assert_eq!(image_tool(&[live(1, marker)], false), ImageTool::None);
+        assert_eq!(image_tool(&[live(1, point)], false), ImageTool::CurvePoint);
+        // The on-image button makes a press one for a curve point.
+        assert_eq!(image_tool(&[], true), ImageTool::CurvePoint);
+        assert_eq!(image_tool(&[live(1, marker)], true), ImageTool::CurvePoint);
         let tool = ImageTool::Eyedropper {
             panel: ToolKind::Levels,
             which: Eyedropper::Grey,
         };
-        assert_eq!(image_tool(&[live(2, eyedropper)]), tool);
-        assert_eq!(image_tool(&[live(1, point), live(2, eyedropper)]), tool);
+        assert_eq!(image_tool(&[live(2, eyedropper)], false), tool);
+        assert_eq!(
+            image_tool(&[live(1, point), live(2, eyedropper)], true),
+            tool
+        );
         assert_eq!(
             eyedropper_in_use(&[live(1, marker), live(2, eyedropper)]),
             Some((ToolUse(2), ToolKind::Levels, Eyedropper::Grey))
@@ -699,8 +1217,9 @@ mod tests {
     /// Through the real tone stage, with Levels already set on the master
     /// and on the channels (an input range, a gamma and an output range
     /// each): the traced output of the sampled pixel has R = G = B within
-    /// 1e-3 after the grey point. It assumes the curves are the identity
-    /// (decision 98): Task 14 must revisit it.
+    /// 1e-3 after the grey point. The curves are the identity here: with
+    /// curves of its own after Levels the output is what those curves make
+    /// of the three equal values (decision 124).
     #[test]
     fn grey_eyedropper_neutralises_the_traced_output_with_levels_already_set() {
         use pe_engine::ToneStage;
@@ -864,5 +1383,242 @@ mod tests {
         assert_eq!(now.red.in_black, 0.305 - 2.0 / 255.0);
         assert_eq!(now.green.gamma, 2.0, "what the sample didn't concern stays");
         assert!(valid(&now));
+    }
+
+    // ---------------------------------------------------- Curves eyedroppers
+
+    fn curves_trace(curves_in: [f32; 3]) -> ToneTrace {
+        ToneTrace {
+            levels_in: curves_in,
+            levels_in_exact: curves_in.map(f64::from),
+            curves_in,
+            out: curves_in,
+        }
+    }
+
+    fn all_valid(curves: &Curves) -> bool {
+        let tone = Tone {
+            curves: curves.clone(),
+            ..Tone::default()
+        };
+        let mut made = tone.clone();
+        made.make_valid();
+        tone.validate().is_ok() && made.curves == tone.curves
+    }
+
+    #[test]
+    fn curve_black_and_white_eyedroppers_move_the_end_points() {
+        let step = 1.0 / 255.0;
+        let sample = [0.10, 0.20, 0.15];
+        let mut curves = Curves::default();
+        // A curve with a point inside the range that black will clip.
+        curves.red.points = vec![[0.0, 0.0], [0.05, 0.1], [0.5, 0.6], [1.0, 1.0]];
+        curves_eyedropper(&mut curves, false, Eyedropper::Black, &curves_trace(sample));
+        for (c, curve) in [&curves.red, &curves.green, &curves.blue]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(curve.points[0], [sample[c], 0.0], "channel {c}");
+            assert_eq!(*curve.points.last().unwrap(), [1.0, 1.0]);
+            // The sampled value maps to 0 through the curve.
+            assert_eq!(curve.eval(sample[c]), 0.0);
+        }
+        // The point left of the new black is gone; the one inside stays.
+        assert_eq!(curves.red.points.len(), 3);
+        assert_eq!(curves.master, pe_engine::Curve::identity());
+        assert!(all_valid(&curves));
+
+        let sample = [0.90, 0.80, 0.95];
+        curves_eyedropper(&mut curves, false, Eyedropper::White, &curves_trace(sample));
+        for (c, curve) in [&curves.red, &curves.green, &curves.blue]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                *curve.points.last().unwrap(),
+                [sample[c], 1.0],
+                "channel {c}"
+            );
+            assert_eq!(curve.eval(sample[c]), 1.0);
+        }
+        assert_eq!(curves.master, pe_engine::Curve::identity());
+        assert!(all_valid(&curves));
+
+        // Clamped to 0..=1 and kept 1/255 from the other end.
+        let mut curves = Curves::default();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::Black,
+            &curves_trace([1.0, 2.5, f32::INFINITY.min(7.0)]),
+        );
+        for curve in [&curves.red, &curves.green, &curves.blue] {
+            assert_eq!(curve.points[0], [1.0 - step, 0.0]);
+        }
+        assert!(all_valid(&curves));
+        let mut curves = Curves::default();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::White,
+            &curves_trace([0.0, -3.0, 0.0]),
+        );
+        for curve in [&curves.red, &curves.green, &curves.blue] {
+            assert_eq!(*curve.points.last().unwrap(), [step, 1.0]);
+        }
+        assert!(all_valid(&curves));
+
+        // A grey scan: the master alone, the sample's first value.
+        let mut curves = Curves::default();
+        curves_eyedropper(
+            &mut curves,
+            true,
+            Eyedropper::Black,
+            &curves_trace([0.2; 3]),
+        );
+        curves_eyedropper(
+            &mut curves,
+            true,
+            Eyedropper::White,
+            &curves_trace([0.7; 3]),
+        );
+        assert_eq!(curves.master.points, [[0.2, 0.0], [0.7, 1.0]]);
+        for curve in [&curves.red, &curves.green, &curves.blue] {
+            assert!(curve.is_identity(), "the colour curves are not used");
+        }
+    }
+
+    #[test]
+    fn curve_grey_eyedropper_neutralises_the_sample() {
+        use pe_engine::ToneStage;
+        // A colour pixel, with a different curve already on every channel
+        // and on the master: after the grey point the traced output is
+        // neutral.
+        let linear = [0.36f32, 0.17, 0.07];
+        let mut tone = Tone::default();
+        tone.curves.red.points = vec![[0.0, 0.1], [0.5, 0.45], [1.0, 1.0]];
+        tone.curves.green.points = vec![[0.0, 0.0], [0.4, 0.55], [1.0, 0.9]];
+        tone.curves.master.points = vec![[0.0, 0.0], [0.6, 0.5], [1.0, 1.0]];
+        let before = ToneStage::new(&tone, 3).unwrap().trace(&linear);
+        assert!(
+            (before.out[0] - before.out[2]).abs() > 0.05,
+            "{:?}",
+            before.out
+        );
+        let mut curves = tone.curves.clone();
+        curves_eyedropper(&mut curves, false, Eyedropper::Grey, &before);
+        assert!(all_valid(&curves));
+        let after_tone = Tone {
+            curves,
+            ..tone.clone()
+        };
+        let after = ToneStage::new(&after_tone, 3).unwrap().trace(&linear);
+        for c in 1..3 {
+            assert!(
+                (after.out[c] - after.out[0]).abs() < 1e-3,
+                "{:?}",
+                after.out
+            );
+        }
+        // Through the identity master the grey it makes is the sample's
+        // luminance (the Levels grey point's, decision 116).
+        let mut plain = Curves::default();
+        let sample = [0.62, 0.45, 0.30];
+        curves_eyedropper(&mut plain, false, Eyedropper::Grey, &curves_trace(sample));
+        let target = encode_f64(f64::from(luminance_f32(sample.map(decode)))) as f32;
+        for (c, curve) in [&plain.red, &plain.green, &plain.blue].iter().enumerate() {
+            assert!((curve.eval(sample[c]) - target).abs() < 1e-6, "channel {c}");
+        }
+        // Only a point was added to each of R, G and B.
+        assert!(plain.master.is_identity());
+        assert_eq!(plain.red.points.len(), 3);
+        // A grey scan has no grey point.
+        let mut grey = Curves::default();
+        curves_eyedropper(&mut grey, true, Eyedropper::Grey, &curves_trace([0.5; 3]));
+        assert_eq!(grey, Curves::default());
+    }
+
+    #[test]
+    fn curve_eyedroppers_never_double_a_point_or_pass_16() {
+        let step = 1.0 / 255.0;
+        // A point already within 1/255 of the sample is moved, not
+        // doubled.
+        let mut curves = Curves::default();
+        curves.red.points = vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]];
+        for near in [0.5, 0.5 + 0.9 * step, 0.5 - 0.9 * step] {
+            let mut c = curves.clone();
+            curves_eyedropper(
+                &mut c,
+                false,
+                Eyedropper::Grey,
+                &curves_trace([near, 0.3, 0.3]),
+            );
+            assert_eq!(c.red.points.len(), 3, "near {near}");
+            assert!(all_valid(&c));
+        }
+        // On an end point: its output moves, the end stays an end.
+        let mut c = Curves::default();
+        curves_eyedropper(
+            &mut c,
+            false,
+            Eyedropper::Grey,
+            &curves_trace([0.002, 0.5, 0.998]),
+        );
+        assert_eq!(c.red.points.len(), 2);
+        assert_eq!(c.red.points[0][0], 0.0);
+        assert_eq!(c.blue.points.len(), 2);
+        assert_eq!(c.blue.points.last().unwrap()[0], 1.0);
+        assert!(all_valid(&c));
+
+        // A full curve gets no 17th point, however often it is clicked.
+        let full: Vec<[f32; 2]> = (0..16)
+            .map(|i| [i as f32 / 15.0, i as f32 / 15.0])
+            .collect();
+        let mut c = Curves::default();
+        c.red.points = full.clone();
+        c.green.points = full.clone();
+        c.blue.points = full.clone();
+        for k in 0..40 {
+            let v = 0.013 + 0.0237 * k as f32;
+            let sample = [v % 1.0, (v * 1.7) % 1.0, (v * 2.3) % 1.0];
+            for which in [Eyedropper::Black, Eyedropper::Grey, Eyedropper::White] {
+                curves_eyedropper(&mut c, false, which, &curves_trace(sample));
+                for curve in [&c.red, &c.green, &c.blue] {
+                    assert!(curve.points.len() <= 16, "{which:?} {sample:?}");
+                    assert!(curve.points.len() >= 2);
+                }
+                assert!(all_valid(&c), "{which:?} {sample:?}");
+            }
+        }
+        // And the grey point on a full curve takes a place by moving the
+        // nearest inner point.
+        let mut c = Curves::default();
+        c.red.points = full;
+        curves_eyedropper(
+            &mut c,
+            false,
+            Eyedropper::Grey,
+            &curves_trace([0.3, 0.3, 0.3]),
+        );
+        assert_eq!(c.red.points.len(), 16);
+        assert!(c.red.points.iter().any(|p| (p[0] - 0.3).abs() < 1e-6));
+    }
+
+    #[test]
+    fn curves_eyedroppers_work_from_the_curves_input_and_say_nothing_else() {
+        let doc = EditDoc::default();
+        let purpose = SamplePurpose::Eyedropper(ToolKind::Curves, Eyedropper::Black);
+        // A sample that isn't a number makes no edit; a good one does.
+        let mut bad = curves_trace([0.1, 0.2, 0.3]);
+        bad.curves_in[1] = f32::NAN;
+        assert!(matches!(
+            handle_sample(&doc, false, purpose, bad),
+            SampleOutcome::Nothing
+        ));
+        let good = curves_trace([0.1, 0.2, 0.3]);
+        assert!(matches!(
+            handle_sample(&doc, false, purpose, good),
+            SampleOutcome::Edit(_)
+        ));
     }
 }

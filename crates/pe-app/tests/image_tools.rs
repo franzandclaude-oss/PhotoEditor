@@ -9,16 +9,17 @@
 mod common;
 
 use common::*;
-use pe_app::drag::DragToken;
+use pe_app::drag::{DragDriver, DragToken};
 use pe_app::panels::levels::{Eyedropper, ToolKind};
 use pe_app::photo_state::Resolution;
 use pe_app::session::{Action, Effect};
 use pe_app::tools::{
-    CurveChannel, LiveToolUse, SampleOutcome, SamplePurpose, ToolUse, handle_sample,
-    take_samples as take_samples_now,
+    CurveChannel, CurveTools, LiveToolUse, SampleOutcome, SamplePurpose, Taken, ToolUse,
+    curve_input, handle_sample, take_samples as take_samples_now,
 };
+use pe_app::view::viewer::ImageClick;
 use pe_app::worker::{Job, JobKind, SAMPLE_RADIUS};
-use pe_engine::{EditDoc, Levels, ToneTrace};
+use pe_engine::{Curve, Curves, EditDoc, Levels, ToneTrace};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -82,7 +83,12 @@ fn sampled(w: &World) -> Vec<(SamplePurpose, ToneTrace)> {
 /// the document as it is now. The window's own code (`tools::take_samples`).
 fn take_samples(w: &mut World) -> usize {
     let taken = sampled(w).len();
-    take_samples_now(&mut w.session, &mut w.effects, w.now);
+    take_samples_now(
+        &mut w.session,
+        &mut w.effects,
+        w.now,
+        &mut CurveTools::default(),
+    );
     taken
 }
 
@@ -664,4 +670,371 @@ fn an_edit_from_a_sample_is_worked_out_on_the_document_then() {
     assert_eq!(made.tone.levels.green.gamma, 2.0);
     assert!(made.tone.levels.red.in_black <= 0.3 - 2.0 / 255.0 + 1e-6);
     assert_eq!(made.tone.validate(), Ok(()));
+}
+
+// ----------------------------------------------------- Curves on the image
+
+const SPAN: f32 = 400.0;
+
+fn curves(w: &World) -> Curves {
+    w.state().doc().tone.curves.clone()
+}
+
+/// The window's side of the on-image tool: the tools and the drag driver.
+struct Hand {
+    tools: CurveTools,
+    drag: DragDriver,
+}
+
+impl Hand {
+    fn new() -> Self {
+        Hand {
+            tools: CurveTools::default(),
+            drag: DragDriver::default(),
+        }
+    }
+
+    /// A press on the photo at `at`, the pointer `y` points down the
+    /// screen.
+    fn press(&mut self, w: &mut World, channel: CurveChannel, at: [u32; 2], y: f32) {
+        let click = ImageClick { level: 0, at };
+        self.tools.press(
+            &mut w.session,
+            &mut self.drag,
+            channel,
+            click,
+            y,
+            SPAN,
+            w.now,
+            &mut w.effects,
+        );
+    }
+
+    /// A frame with the button `down` (or let go), the pointer at `y`, and
+    /// `picked` the panel's channel.
+    fn frame(&mut self, w: &mut World, down: bool, y: f32, picked: CurveChannel) {
+        if !down && let Some(end) = self.drag.frame(false, false, open_drag(w)) {
+            w.act(end);
+        }
+        self.tools.frame(
+            &mut w.session,
+            &mut self.drag,
+            down,
+            Some(y),
+            picked,
+            w.now,
+            &mut w.effects,
+        );
+    }
+
+    fn take(&mut self, w: &mut World) -> Taken {
+        take_samples_now(&mut w.session, &mut w.effects, w.now, &mut self.tools)
+    }
+}
+
+fn open_drag(w: &World) -> Option<DragToken> {
+    w.session.view().photo.and_then(|photo| photo.drag)
+}
+
+/// The curves' input at `at` for `channel`, as the worker sees the photo.
+fn input_at(w: &World, at: [u32; 2], channel: CurveChannel) -> f32 {
+    let view = w.session.view();
+    let photo = view.photo.unwrap();
+    let trace = photo
+        .renderer
+        .sample(photo.state.doc(), 0, at[0], at[1], SAMPLE_RADIUS)
+        .unwrap();
+    curve_input(&trace, channel, false)
+}
+
+/// A pixel whose input on `channel` is well inside the scale.
+fn mid_pixel(w: &World, channel: CurveChannel) -> [u32; 2] {
+    (0..400)
+        .map(|k| [60 + k, 100 + k / 2])
+        .find(|&at| (0.2..0.8).contains(&input_at(w, at, channel)))
+        .expect("a pixel with a mid value")
+}
+
+fn on_grid(v: f32) -> f32 {
+    (v * 255.0).round() / 255.0
+}
+
+#[test]
+fn on_image_press_adds_a_point_at_the_sampled_input() {
+    let (mut w, _a) = open_photo();
+    let at = mid_pixel(&w, CurveChannel::Red);
+    let input = input_at(&w, at, CurveChannel::Red);
+    let mut hand = Hand::new();
+    hand.press(&mut w, CurveChannel::Red, at, 300.0);
+    // Nothing is edited until the reply.
+    assert_eq!(curves(&w), Curves::default());
+    wait_replies(&mut w, 1);
+    let taken = hand.take(&mut w);
+    let red = curves(&w).red.points;
+    assert_eq!(red.len(), 3, "{red:?}");
+    assert_eq!(red[1][0], on_grid(input));
+    // On the curve: adding a point does not change its shape.
+    assert!((red[1][1] - red[1][0]).abs() < 1e-3, "{red:?}");
+    // The panel is told, and selects the point.
+    assert_eq!(taken.selected, Some(1));
+    assert_eq!(taken.made.len(), 1);
+    // The other channels are untouched.
+    assert_eq!(curves(&w).green, Curve::identity());
+    assert_eq!(curves(&w).master, Curve::identity());
+    // The release ends the press; the add was one undo step.
+    hand.frame(&mut w, false, 300.0, CurveChannel::Red);
+    assert!(open_drag(&w).is_none());
+    assert!(uses(&w).is_empty(), "the press's use ends with the release");
+    w.act(Action::Undo);
+    assert_eq!(curves(&w), Curves::default());
+    w.act(Action::Undo);
+    assert_eq!(levels(&w), Levels::default(), "and nothing else was a step");
+}
+
+#[test]
+fn pressing_near_an_existing_point_takes_it() {
+    let (mut w, _a) = open_photo();
+    let at = mid_pixel(&w, CurveChannel::Red);
+    let x = on_grid(input_at(&w, at, CurveChannel::Red));
+    // A point a grid step from the input (at most 1.5/255 away), within the
+    // 2/255 that takes it.
+    let near = x + 1.0 / 255.0;
+    let set = [[0.0, 0.0], [near, 0.7], [1.0, 1.0]];
+    w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+        doc.tone.curves.red.points = set.to_vec();
+    })));
+    let before = curves(&w);
+    let mut hand = Hand::new();
+    hand.press(&mut w, CurveChannel::Red, at, 300.0);
+    wait_replies(&mut w, 1);
+    let taken = hand.take(&mut w);
+    assert_eq!(curves(&w), before, "no point added, nothing changed");
+    assert_eq!(taken.selected, Some(1), "the point is taken");
+    assert!(taken.made.is_empty());
+    // Dragging moves its output: one image-height is the whole range.
+    hand.frame(&mut w, true, 300.0 - SPAN * 0.1, CurveChannel::Red);
+    let moved = curves(&w).red.points;
+    assert_eq!(moved.len(), 3);
+    assert_eq!(moved[1][0], near, "the input stays");
+    assert!((moved[1][1] - 0.8).abs() < 1.0 / 255.0, "{moved:?}");
+    hand.frame(&mut w, false, 300.0, CurveChannel::Red);
+
+    // A full curve: the nearest point is taken, not a 17th added.
+    let (mut w, _a) = open_photo();
+    let at = mid_pixel(&w, CurveChannel::Red);
+    let full: Vec<[f32; 2]> = (0..16)
+        .map(|i| [i as f32 / 15.0, i as f32 / 15.0])
+        .collect();
+    let all = full.clone();
+    w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+        doc.tone.curves.red.points = all;
+    })));
+    let before = curves(&w);
+    let mut hand = Hand::new();
+    hand.press(&mut w, CurveChannel::Red, at, 300.0);
+    wait_replies(&mut w, 1);
+    let taken = hand.take(&mut w);
+    assert_eq!(curves(&w), before);
+    let input = input_at(&w, at, CurveChannel::Red);
+    let nearest = full
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1[0] - input).abs().total_cmp(&(b.1[0] - input).abs()))
+        .map(|(i, _)| i);
+    assert_eq!(taken.selected, nearest);
+    hand.frame(&mut w, false, 300.0, CurveChannel::Red);
+}
+
+#[test]
+fn vertical_drag_moves_the_output() {
+    let (mut w, _a) = open_photo();
+    let at = mid_pixel(&w, CurveChannel::Green);
+    let mut hand = Hand::new();
+    hand.press(&mut w, CurveChannel::Green, at, 300.0);
+    wait_replies(&mut w, 1);
+    hand.take(&mut w);
+    let start = curves(&w).green.points;
+    assert_eq!(start.len(), 3);
+    let (x, out) = (start[1][0], start[1][1]);
+    // A still pointer moves nothing.
+    hand.frame(&mut w, true, 300.0, CurveChannel::Green);
+    assert_eq!(curves(&w).green.points, start);
+    // A quarter of the image height up: a quarter of the range up.
+    hand.frame(&mut w, true, 300.0 - SPAN * 0.25, CurveChannel::Green);
+    let up = curves(&w).green.points;
+    assert_eq!(up[1][0], x, "the input stays");
+    assert!((up[1][1] - (out + 0.25)).abs() <= 1.0 / 255.0, "{up:?}");
+    // And down past the bottom: held at 0.
+    hand.frame(&mut w, true, 300.0 + 5.0 * SPAN, CurveChannel::Green);
+    let down = curves(&w).green.points;
+    assert_eq!(down[1], [x, 0.0]);
+    assert_eq!(down.len(), 3);
+    hand.frame(&mut w, false, 0.0, CurveChannel::Green);
+    // The press and the whole drag are one undo step.
+    w.act(Action::Undo);
+    assert_eq!(curves(&w), Curves::default());
+}
+
+/// The input the marker shows is what a reading says for the picked
+/// channel only.
+#[test]
+fn marker_follows_the_latest_sample_only() {
+    let (mut w, _a) = open_photo();
+    let (a, b) = ([100, 100], [300, 220]);
+    let (want_a, want_b) = (
+        input_at(&w, a, CurveChannel::Red),
+        input_at(&w, b, CurveChannel::Red),
+    );
+    assert_ne!(want_a, want_b, "the two places differ");
+    let mut tools = CurveTools::default();
+    // Two asks on the same document; neither is made (they fail at their
+    // start), so what the test delivers is all that comes back.
+    for (i, at) in [a, b].into_iter().enumerate() {
+        w.jobs.fail_nth(JobKind::Sample, i, "not made");
+        tools.marker(
+            &mut w.session,
+            Some((CurveChannel::Red, ImageClick { level: 0, at })),
+            true,
+            w.now,
+            &mut w.effects,
+        );
+        w.settle("the asked sample to start", |w| {
+            w.jobs.count(JobKind::Sample) == i + 1
+        });
+    }
+    let marker = uses(&w)[0].id;
+    let purpose = SamplePurpose::CurveMarker(CurveChannel::Red);
+    let mut deliver = |w: &mut World, seq: u64, at: [u32; 2], n: u64| {
+        let job = sample_job_at(w, marker, seq, purpose, at);
+        w.session.worker().submit(job);
+        wait_replies(w, n);
+        take_samples_now(&mut w.session, &mut w.effects, w.now, &mut tools);
+        tools.marker_input(CurveChannel::Red)
+    };
+    // The newer one's reply first: it is shown. Then the older one's,
+    // late: it is dropped, and the marker still shows the newer.
+    assert_eq!(deliver(&mut w, 2, b, 1), Some(want_b));
+    assert_eq!(deliver(&mut w, 1, a, 2), Some(want_b));
+    // Not shown for a channel that is not picked.
+    assert_eq!(tools.marker_input(CurveChannel::Green), None);
+}
+
+// The late replies below are all of the same, unchanged document: the
+// sample is held back by the test until it lets it go (S2-M3). The press of
+// a curve point and the click of an eyedropper are both let go before their
+// replies on purpose, and come to different things.
+
+#[test]
+fn a_curve_press_released_before_its_sample_adds_nothing() {
+    let (mut w, _a) = open_photo();
+    let before = curves(&w);
+    let at = mid_pixel(&w, CurveChannel::Red);
+    let mut hand = Hand::new();
+    w.jobs.hold(JobKind::Sample);
+    hand.press(&mut w, CurveChannel::Red, at, 300.0);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    // The button is let go: the press ends, with its drag.
+    hand.frame(&mut w, false, 300.0, CurveChannel::Red);
+    assert!(open_drag(&w).is_none());
+    assert!(uses(&w).is_empty());
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 1);
+    let taken = hand.take(&mut w);
+    assert!(taken.made.is_empty() && taken.selected.is_none());
+    assert_eq!(curves(&w), before, "no point");
+    w.act(Action::Undo);
+    assert_eq!(levels(&w), Levels::default(), "and no step was added");
+}
+
+#[test]
+fn a_curve_sample_after_a_channel_change_makes_no_edit() {
+    let (mut w, _a) = open_photo();
+    let before = curves(&w);
+    let at = mid_pixel(&w, CurveChannel::Red);
+    let mut hand = Hand::new();
+    w.jobs.hold(JobKind::Sample);
+    hand.press(&mut w, CurveChannel::Red, at, 300.0);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    // The button is still down, but the panel has picked another channel.
+    hand.frame(&mut w, true, 300.0, CurveChannel::Green);
+    assert!(uses(&w).is_empty(), "the press ended");
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 1);
+    let taken = hand.take(&mut w);
+    assert!(taken.made.is_empty() && taken.selected.is_none());
+    assert_eq!(curves(&w), before, "no point on either channel");
+    w.act(Action::Undo);
+    assert_eq!(levels(&w), Levels::default(), "and no step was added");
+}
+
+#[test]
+fn a_curve_eyedropper_sample_after_esc_makes_no_edit() {
+    let (mut w, _a) = open_photo();
+    let before = curves(&w);
+    let purpose = SamplePurpose::Eyedropper(ToolKind::Curves, Eyedropper::Grey);
+    let tool = begin(&mut w, purpose);
+    w.jobs.hold(JobKind::Sample);
+    ask(&mut w, tool, purpose);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    w.act(Action::EndImageTools); // Esc
+    assert!(uses(&w).is_empty());
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 1);
+    assert_eq!(take_samples(&mut w), 0);
+    assert_eq!(curves(&w), before, "no edit");
+    w.act(Action::Undo);
+    assert_eq!(levels(&w), Levels::default(), "and no step was added");
+}
+
+#[test]
+fn a_curves_eyedropper_click_completes_after_release() {
+    let (mut w, _a) = open_photo();
+    let before = curves(&w);
+    let purpose = SamplePurpose::Eyedropper(ToolKind::Curves, Eyedropper::Black);
+    let tool = begin(&mut w, purpose);
+    // The click is complete at the press: its sample is held back past the
+    // release of the button, which is nothing to an eyedropper (S2-M3-R1).
+    w.jobs.hold(JobKind::Sample);
+    ask(&mut w, tool, purpose);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    // A frame with the button up, as the window runs one after the release.
+    let mut hand = Hand::new();
+    hand.frame(&mut w, false, 300.0, CurveChannel::Master);
+    assert_eq!(curves(&w), before, "nothing yet");
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 1);
+    // Exactly one edit: black on each of R, G and B.
+    assert_eq!(take_samples(&mut w), 1);
+    let after = curves(&w);
+    for curve in [&after.red, &after.green, &after.blue] {
+        assert_eq!(curve.points[0][1], 0.0);
+        assert!(curve.points[0][0] > 0.0);
+    }
+    assert_eq!(after.master, before.master);
+    w.act(Action::Undo);
+    assert_eq!(curves(&w), before, "one Undo is back to before the click");
+    w.act(Action::Undo);
+    assert_eq!(levels(&w), Levels::default(), "and the click was one step");
+}
+
+#[test]
+fn the_button_of_the_eyedropper_in_use_ends_only_that_use() {
+    // With the marker and a curve point live as well, `EndToolUse` of the
+    // eyedropper leaves them (the window used to send `EndImageTools`).
+    let (mut w, _a) = open_photo();
+    let marker = begin(&mut w, MARKER);
+    let purpose = SamplePurpose::Eyedropper(ToolKind::Curves, Eyedropper::Black);
+    let eyedropper = begin(&mut w, purpose);
+    assert_eq!(uses(&w).len(), 2);
+    w.act(Action::EndToolUse(eyedropper));
+    let left: Vec<ToolUse> = uses(&w).iter().map(|used| used.id).collect();
+    assert_eq!(left, [marker]);
 }

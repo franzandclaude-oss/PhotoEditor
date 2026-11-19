@@ -4,17 +4,22 @@
 use super::review_input_order::common::World;
 use super::*;
 
-struct Window {
-    ctx: egui::Context,
-    app: PhotoEditorApp,
+pub(super) struct Window {
+    pub(super) ctx: egui::Context,
+    pub(super) app: PhotoEditorApp,
     frame: eframe::Frame,
     a: PathBuf,
     b: PathBuf,
+    /// Holds back the worker's jobs, for the tests that choose when a
+    /// sample comes.
+    pub(super) jobs: std::sync::Arc<super::review_input_order::common::JobControl>,
+    /// Last: the folders go after the session has stopped.
+    _root: tempfile::TempDir,
 }
 
 impl Window {
     /// A window with two scans in one folder, the first open.
-    fn new() -> Window {
+    pub(super) fn new() -> Window {
         let mut w = World::new();
         let a = w.scan("a.tif", 40, 30);
         let b = w.scan("b.tif", 40, 30);
@@ -42,6 +47,7 @@ impl Window {
             drag: DragDriver::default(),
             clip: ClippingControl::default(),
             eyedropper_note: None,
+            curve_tools: CurveTools::default(),
         };
         let mut window = Window {
             ctx,
@@ -49,6 +55,8 @@ impl Window {
             frame: eframe::Frame::_new_kittest(),
             a,
             b,
+            jobs: w.jobs,
+            _root: w.root,
         };
         // The first frame draws the plot and lists the folder.
         window.run(Vec::new());
@@ -56,7 +64,7 @@ impl Window {
         window
     }
 
-    fn run(&mut self, events: Vec<egui::Event>) {
+    pub(super) fn run(&mut self, events: Vec<egui::Event>) {
         let mut input = egui::RawInput::default();
         input.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,

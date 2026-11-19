@@ -70,6 +70,18 @@ impl DragDriver {
         None
     }
 
+    /// A drag begins at a press that is not a step yet (a press on the
+    /// photo, whose first edit waits for a reply): the drag is open from
+    /// now, so the button's release ends it. The actions to take, `StartDrag`
+    /// first; none when the pointer is being ignored.
+    pub fn begin(&mut self, token: DragToken) -> Vec<Action> {
+        if self.ignoring {
+            return Vec::new();
+        }
+        self.open = Some(token);
+        vec![Action::StartDrag(token)]
+    }
+
     /// The panel reports one step of a drag. `new_token` asks the session
     /// for a token, called only when a drag has to be opened. The actions
     /// to take, in order: `StartDrag` first for a new drag.
