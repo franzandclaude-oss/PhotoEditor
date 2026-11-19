@@ -196,6 +196,7 @@ Read this first on either machine. Started 15 November 2026 with Task 1, on bran
   - *Seen on the way:* (a) a point stays selected only while the plot has the keyboard (decision 110), so when another window takes the keyboard and the editor gets it back, nothing is selected; expected, noted because it looks like a lost selection. (b) Once, on the grey scan, a press on the line dragged in one go added the point but did not move it; not seen again in two later tries (a drag of that point and a fresh press-and-drag both worked).
 
 17. **The typed-number fix, on the PC** (decision 115). `git pull`. The gates as in step 2. Expected: **853 passed, 0 failed, 4 ignored** (step 16's 850 plus the three new `curve_keys` tests, which run on both; the Mac has 860/0/8), worked out, not run. `cargo test -p pe-app --lib curve_keys` (10 pass). No pixels change (the fix is in the panel's focus rule only). **By hand:** step 5 of "Task 13: your hand check" again: click *Input* with a point selected, type a number, Enter: the point moves; then Tab from the plot (point selected): the *Input* field takes the keyboard. Record the results here and in the plain version.
+   *On the Mac first (19 November, release build at `5473a24`):* Ste's hand check of step 5 passes: a click on *Input* kept the point selected and entered editing, a typed number and Enter moved it, and Tab from the plot reached *Input* and the number typed there moved the point.
 
 ## Where things stand
 
