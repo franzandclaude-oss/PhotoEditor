@@ -368,6 +368,11 @@ fn grey_point(curve: &mut Curve, x: f32, y: f32) {
     if n < 2 {
         return;
     }
+    // Beyond the end points there is no curve to put a point on: that
+    // channel is left as it is (decision 119).
+    if x < curve.points[0][0] - CURVE_STEP || x > curve.points[n - 1][0] + CURVE_STEP {
+        return;
+    }
     // An end point that near keeps its input and takes the output.
     for end in [0, n - 1] {
         if (curve.points[end][0] - x).abs() <= CURVE_STEP {
@@ -604,6 +609,7 @@ pub struct CurveTools {
     press: Option<Press>,
     asked: Option<MarkerAsk>,
     reading: Option<(CurveChannel, f32)>,
+    armed_for: Option<(crate::worker::PhotoId, usize)>,
 }
 
 /// A press on the photo that is still down: what was fixed at the press
@@ -645,6 +651,20 @@ impl CurveTools {
         self.reading
             .filter(|&(channel, _)| channel == picked)
             .map(|(_, input)| input)
+    }
+
+    /// *On image* stays pressed in only while Curves is on and for the photo
+    /// and version it was pressed for (`photo`: its id and version).
+    pub fn keep_armed(&mut self, photo: (crate::worker::PhotoId, usize), curves_on: bool) {
+        if !self.on_image || !curves_on {
+            self.on_image = false;
+            self.armed_for = None;
+        } else if self.armed_for.is_none() {
+            self.armed_for = Some(photo);
+        } else if self.armed_for != Some(photo) {
+            self.on_image = false;
+            self.armed_for = None;
+        }
     }
 
     /// Whether a press on the photo is down.
@@ -1593,15 +1613,20 @@ mod tests {
         // And the grey point on a full curve takes a place by moving the
         // nearest inner point.
         let mut c = Curves::default();
-        c.red.points = full;
+        c.red.points = full.clone();
         curves_eyedropper(
             &mut c,
             false,
             Eyedropper::Grey,
             &curves_trace([0.3, 0.3, 0.3]),
         );
+        // Exactly 16, one of them at the sample, and every other point of
+        // the full curve still there (`make_valid` would cut a 17th by
+        // dropping one of them).
         assert_eq!(c.red.points.len(), 16);
         assert!(c.red.points.iter().any(|p| (p[0] - 0.3).abs() < 1e-6));
+        let kept = full.iter().filter(|p| c.red.points.contains(p)).count();
+        assert_eq!(kept, 15, "{:?}", c.red.points);
     }
 
     #[test]
@@ -1620,5 +1645,55 @@ mod tests {
             handle_sample(&doc, false, purpose, good),
             SampleOutcome::Edit(_)
         ));
+    }
+
+    #[test]
+    fn curve_grey_point_leaves_a_channel_alone_beyond_its_end_points() {
+        // Black moved red's first point to 0.30; a grey sample whose red is
+        // 0.20 is left of it: red is unchanged (no dip), green and blue,
+        // whose curves reach there, take their points.
+        let mut curves = Curves::default();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::Black,
+            &curves_trace([0.30; 3]),
+        );
+        let before = curves.clone();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::Grey,
+            &curves_trace([0.20, 0.5, 0.5]),
+        );
+        assert_eq!(curves.red, before.red);
+        assert_eq!(curves.green.points.len(), 3);
+        // The same beyond the last point, and on a full curve.
+        let mut curves = Curves::default();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::White,
+            &curves_trace([0.6; 3]),
+        );
+        let before = curves.clone();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::Grey,
+            &curves_trace([0.9, 0.3, 0.3]),
+        );
+        assert_eq!(curves.red, before.red);
+        let mut full: Vec<[f32; 2]> = (0..16).map(|i| [0.3 + i as f32 * 0.04, 0.5]).collect();
+        full[0][0] = 0.3;
+        let mut curves = Curves::default();
+        curves.red.points = full.clone();
+        curves_eyedropper(
+            &mut curves,
+            false,
+            Eyedropper::Grey,
+            &curves_trace([0.1, 0.5, 0.5]),
+        );
+        assert_eq!(curves.red.points, full);
     }
 }

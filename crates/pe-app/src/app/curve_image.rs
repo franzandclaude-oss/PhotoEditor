@@ -166,3 +166,89 @@ fn escape_in_the_reply_frame_cancels_a_curves_sample_before_editing() {
     assert_eq!(curves.master.points, before);
     assert!(curves.red.is_identity() && curves.green.is_identity() && curves.blue.is_identity());
 }
+
+fn doc(w: &Window) -> EditDoc {
+    (*w.app.session.view().photo.unwrap().state.doc().clone()).clone()
+}
+
+#[test]
+fn a_release_in_the_frame_the_reply_is_pumped_adds_no_point() {
+    let mut w = Window::new();
+    let before = doc(&w);
+    w.app.curve_tools.on_image = true;
+    w.run(vec![moved(ON_PHOTO)]);
+    w.jobs.hold(JobKind::Sample);
+    w.run(vec![button(ON_PHOTO, true)]);
+    wait_until("the sample to reach the gate", || {
+        w.jobs.waiting(JobKind::Sample) > 0
+    });
+    w.jobs.release(JobKind::Sample);
+    // Not pumped: the window pumps the reply in the frame of the release.
+    wait_until("the reply to be queued", || {
+        w.app.session.worker().results_waiting() > 0
+    });
+    w.run(vec![button(ON_PHOTO, false)]);
+    w.run(Vec::new());
+    assert_eq!(doc(&w), before, "no point, no step");
+    assert!(w.app.session.view().photo.unwrap().drag.is_none());
+    assert_eq!(w.app.curves.editor.selected, None);
+}
+
+#[test]
+fn the_eyedropper_buttons_end_only_their_own_use_and_put_on_image_down() {
+    let mut w = Window::new();
+    // The marker is live under the pointer.
+    w.run(vec![moved(ON_PHOTO)]);
+    w.run(Vec::new());
+    let marker = |w: &Window| {
+        uses(w)
+            .iter()
+            .any(|used| used.purpose.kind() == crate::tools::PurposeKind::CurveMarker)
+    };
+    assert!(marker(&w));
+    let mut effects = Vec::new();
+    for panel in [ToolKind::Levels, ToolKind::Curves] {
+        w.app.curve_tools.on_image = true;
+        let in_use = |w: &Window| crate::tools::eyedropper_in_use(&uses(w));
+        w.app
+            .eyedropper_button(panel, Eyedropper::Black, in_use(&w), &mut effects);
+        assert_eq!(in_use(&w).map(|(_, p, _)| p), Some(panel));
+        assert!(
+            !w.app.curve_tools.on_image,
+            "taking one up puts On image down"
+        );
+        // Its own button again: only it ends.
+        w.app
+            .eyedropper_button(panel, Eyedropper::Black, in_use(&w), &mut effects);
+        assert_eq!(in_use(&w), None);
+        assert!(marker(&w), "the marker is left alone ({panel:?})");
+    }
+}
+
+#[test]
+fn on_image_goes_down_with_curves_off_and_with_a_version_switch() {
+    let mut w = Window::new();
+    let now = Instant::now();
+    w.app.curve_tools.on_image = true;
+    w.run(Vec::new());
+    assert!(w.app.curve_tools.on_image, "armed");
+    // Curves switched off (an Undo of switching it on would do the same).
+    w.app.session.act(
+        Action::Edit(Box::new(|d: &mut EditDoc| d.tone.curves.on = false)),
+        now,
+    );
+    w.run(Vec::new());
+    assert!(!w.app.curve_tools.on_image);
+    w.app.session.act(
+        Action::Edit(Box::new(|d: &mut EditDoc| d.tone.curves.on = true)),
+        now,
+    );
+    w.run(Vec::new());
+    assert!(!w.app.curve_tools.on_image, "and it stays down");
+    // Another version.
+    w.app.curve_tools.on_image = true;
+    w.run(Vec::new());
+    w.app.session.act(Action::AddVersion("two".into()), now);
+    w.run(Vec::new());
+    assert!(!w.app.curve_tools.on_image);
+}

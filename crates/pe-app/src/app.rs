@@ -494,6 +494,12 @@ impl PhotoEditorApp {
             let levels_graph = levels_shown.map(|now| now.histogram);
             let levels_graph_current = levels_shown.is_none_or(|now| now.current);
             eyedropper_use = eyedropper_in_use(&photo.tool_uses);
+            // *On image* goes down, as the eyedroppers do, with Curves
+            // switched off (an Undo, say) or another photo or version.
+            self.curve_tools.keep_armed(
+                (photo.state.photo, photo.state.current_version()),
+                doc.tone.curves.on,
+            );
             // Each panel draws its own eyedropper pressed in.
             let eyedropper_of = |kind: ToolKind| {
                 eyedropper_use
@@ -613,16 +619,7 @@ impl PhotoEditorApp {
             // The button of the eyedropper in use puts it down; another
             // takes it up in its place (the session ends the old use).
             Some(LevelsChange::Eyedropper(which)) => {
-                self.eyedropper_note = None;
-                let action = match eyedropper_use {
-                    // Only this eyedropper's use ends: the Curves marker and
-                    // a curve point are not touched.
-                    Some((used, ToolKind::Levels, current)) if current == which => {
-                        Action::EndToolUse(used)
-                    }
-                    _ => Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Levels, which)),
-                };
-                self.act(action, effects);
+                self.eyedropper_button(ToolKind::Levels, which, eyedropper_use, effects)
             }
         }
         let action = match film_change {
@@ -692,21 +689,12 @@ impl PhotoEditorApp {
             // takes it up in its place. The eyedroppers and *On image* are
             // one choice: taking one up puts the other down.
             Some(CurvesChange::Eyedropper(which)) => {
-                let action = match eyedropper_use {
-                    Some((used, ToolKind::Curves, current)) if current == which => {
-                        Action::EndToolUse(used)
-                    }
-                    _ => {
-                        self.curve_tools.on_image = false;
-                        Action::BeginToolUse(SamplePurpose::Eyedropper(ToolKind::Curves, which))
-                    }
-                };
-                self.act(action, effects);
+                self.eyedropper_button(ToolKind::Curves, which, eyedropper_use, effects)
             }
             Some(CurvesChange::OnImage) => {
                 self.curve_tools.on_image = !self.curve_tools.on_image;
                 if self.curve_tools.on_image
-                    && let Some((used, ToolKind::Curves, _)) = eyedropper_use
+                    && let Some((used, _, _)) = eyedropper_use
                 {
                     self.act(Action::EndToolUse(used), effects);
                 }
@@ -720,6 +708,24 @@ impl PhotoEditorApp {
                 }
             }
         }
+    }
+
+    /// Ends a press on the photo that is over, before this frame's replies.
+    fn end_curve_press(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        if !self.curve_tools.pressed() {
+            return;
+        }
+        let down = ctx.input(|i| i.pointer.primary_down());
+        let channel = self.curves.editor.channel;
+        self.curve_tools.frame(
+            &mut self.session,
+            &mut self.drag,
+            down,
+            None,
+            channel,
+            Instant::now(),
+            effects,
+        );
     }
 
     /// The Curves tools on the image, once the photo has been drawn (Task
@@ -782,6 +788,31 @@ impl PhotoEditorApp {
         if !made.is_empty() || self.curve_tools.pressed() {
             ctx.request_repaint();
         }
+    }
+
+    /// The button of an eyedropper: the one in use puts itself down, and
+    /// only itself (`EndToolUse`, so the marker and a press are not touched,
+    /// decision 123); another takes it up in its place (the session ends the
+    /// old use). The eyedroppers and *On image* are one choice, so taking
+    /// one up puts *On image* down.
+    fn eyedropper_button(
+        &mut self,
+        panel: ToolKind,
+        which: Eyedropper,
+        in_use: Option<(ToolUse, ToolKind, Eyedropper)>,
+        effects: &mut Vec<Effect>,
+    ) {
+        self.eyedropper_note = None;
+        let action = match in_use {
+            Some((used, kind, current)) if kind == panel && current == which => {
+                Action::EndToolUse(used)
+            }
+            _ => {
+                self.curve_tools.on_image = false;
+                Action::BeginToolUse(SamplePurpose::Eyedropper(panel, which))
+            }
+        };
+        self.act(action, effects);
     }
 
     /// The samples the session has found still wanted, each turned into an
@@ -1362,6 +1393,10 @@ impl eframe::App for PhotoEditorApp {
         // frame is gone when its sample arrives, so the session's checks
         // turn the sample away instead of making it an edit.
         self.escape(&ctx, &mut effects);
+        // And a press on the photo that has ended (the button is up, or the
+        // channel was changed) before the replies are taken in, for the
+        // same reason: its reply must not become a point (S2-M3).
+        self.end_curve_press(&ctx, &mut effects);
         effects.extend(self.session.pump(Instant::now()));
         // Samples that have come, before anything else this frame can
         // change the document they are turned into an edit of.
