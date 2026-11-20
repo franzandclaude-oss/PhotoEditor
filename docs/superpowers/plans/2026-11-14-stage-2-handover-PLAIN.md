@@ -259,6 +259,36 @@ How it behaves, the choices Billy made:
 - **Step 7:** Billy checked it from the saved edits: your *Grey* clicks put points on the red, green and blue curves that make the clicked spot equal in all three (plain grey), and no point was doubled.
 - **Two ideas you might want later, not built:** the panel titles fold away but don't look clickable; and a faint outline of the red, green and blue curves on the *Master* view, so the eyedroppers' change shows there too.
 
+## The fifteenth job: colour balance, saturation and vibrance
+
+Built on the Mac (20 November). Two new panels on the right:
+
+- **Colour balance:** *Temperature* (its track runs blue to yellow) and *Tint* (green to magenta), each with a number box beside it.
+- **Saturation and vibrance:** two sliders, *Saturation* and *Vibrance*, each with a number box.
+
+Each slider goes from −100 to +100, 0 changes nothing. Each panel has its own on/off tick and *Reset*. Both start folded away. Black-and-white scans don't show them at all.
+
+How it behaves, the choices Billy made:
+
+- **The order down the right side is now the plan's:** histogram, Levels, Film setup, Colour balance, Curves, Saturation and vibrance. Film setup moved up from the bottom.
+- **A handle moves only when you drag the handle itself,** and it keeps the same distance from the mouse as you drag, like the Levels handles. Clicking on the track doesn't make it jump. That keeps a double-click clean.
+- **A double-click on a slider puts that one slider back to 0,** in one *Undo*.
+- **One drag is one *Undo*; a typed number is one *Undo*.** A number past 100 stops at 100.
+
+**Checked by Billy's Opus checker first.** It found the first version let a press anywhere on the track move the handle (and snap it to the mouse); fixed, with tests. Four small things too, all fixed. All the automatic tests pass on the Mac (896 pass, none fail, 8 skipped). The check pictures haven't changed.
+
+**Task 15: your hand check on the Mac.**
+1. The order down the right side is as above.
+2. Temperature's track runs blue to yellow; Tint's green to magenta.
+3. Drag a handle: the photo changes as you drag. One *Undo* takes the whole drag back.
+4. Press on the track away from the handle and drag: nothing moves.
+5. Double-click a slider: only that slider goes back to 0; one *Undo* brings it back.
+6. Type 150 in a number box: it stops at 100.
+7. Switch each panel off and on: the photo changes back and forth. *Reset* puts both its sliders back to 0.
+8. Open a black-and-white scan: neither new panel is there.
+
+**Checked on the Mac (20 November): all eight pass.**
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -295,6 +325,8 @@ How it behaves, the choices Billy made:
    **Checked on the Mac (19 November): all pass.** You clicked *Input*, typed, pressed Enter and the point moved; Tab from the curve landed in *Input* and a typed number moved the point.
 
 17. **Curves on the image on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **878 to pass and 4 to be skipped** (worked out from the Mac's 885, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 14: your hand check" above, on Windows. He writes down what he sees.
+
+18. **Colour balance, saturation and vibrance on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **889 to pass and 4 to be skipped** (worked out from the Mac's 896, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 15: your hand check" above, on Windows. He writes down what he sees.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
