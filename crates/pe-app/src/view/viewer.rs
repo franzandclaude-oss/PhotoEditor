@@ -1089,6 +1089,20 @@ mod tests {
         let release = key_from(Key::Backslash, back, false, Modifiers::NONE);
         assert!(!held_after(&ctx, &mut key, vec![release], false));
 
+        // On a layout where `\` is AltGr+a key (logical Backslash, physical
+        // Minus), the release may be reported as anything: the physical key
+        // that started the hold lets go of it.
+        let press = key_from(Key::Backslash, Some(Key::Minus), true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let release = key_from(Key::Num0, Some(Key::Minus), false, Modifiers::NONE);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+        // Another key's release changes nothing.
+        let press = key_from(Key::Backslash, Some(Key::Minus), true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let other = key_from(Key::A, Some(Key::A), false, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![other], false));
+        held_after(&ctx, &mut key, vec![Event::WindowFocused(false)], false);
+
         // The window losing focus lets go too.
         assert!(held_after(
             &ctx,

@@ -180,6 +180,11 @@ impl Compare {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HeldKey {
     held: bool,
+    /// The key that started the hold: its physical key, or its logical key
+    /// when there is none. On a layout where `\` is AltGr and another key,
+    /// the release may be reported as something else, but from the same
+    /// physical key.
+    started_by: Option<Key>,
 }
 
 impl HeldKey {
@@ -201,8 +206,12 @@ impl HeldKey {
                     if *pressed {
                         if backslash && !modifiers.shift && !typing {
                             self.held = true;
+                            self.started_by = Some(physical_key.unwrap_or(*key));
                         }
-                    } else if backslash || *key == Key::Pipe {
+                    } else if backslash
+                        || *key == Key::Pipe
+                        || self.started_by == Some(physical_key.unwrap_or(*key))
+                    {
                         // Whichever key the release is reported as.
                         self.held = false;
                     }

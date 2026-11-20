@@ -192,6 +192,14 @@ impl Default for PacingTimes {
     }
 }
 
+/// What the before stream did at the start of a frame.
+struct BeforeStep {
+    /// Finished tiles may still be waiting to be taken.
+    more: bool,
+    /// It is shown: its request and paint list are made at the end.
+    shown: bool,
+}
+
 /// What the before stream's generation is drawn for. A tone change is not
 /// part of it: the before document is the same through a whole drag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,6 +568,11 @@ impl<A: TextureAlloc> TileView<A> {
         let taken = source.take_tiles(Stream::After, after_share);
         let more = after_share > 0 && taken.len() == after_share;
         let uploads_left = input.uploads - taken.len();
+        // The before stream's side of the budget, and its uploads, come
+        // first: they can free after textures (trimming to its half, or a
+        // tile landing under least-recently-used), and the after side
+        // works out what is missing from what is really there.
+        let before = self.before_prepare(input, source, alloc, uploads_left);
         for (made_for, tile) in taken {
             if made_for == self.generation {
                 let id = tile.id;
@@ -699,7 +712,10 @@ impl<A: TextureAlloc> TileView<A> {
         if more {
             outcome.repaint_after = Some(Duration::ZERO);
         }
-        if self.before_frame(input, source, alloc, &fine, uploads_left, &mut outcome) {
+        if before.shown {
+            self.before_finish(input, source, &fine, &mut outcome);
+        }
+        if before.more {
             outcome.repaint_after = Some(Duration::ZERO);
         }
         // After the before stream's uploads and trimming, so that nothing
@@ -745,28 +761,27 @@ impl<A: TextureAlloc> TileView<A> {
         more
     }
 
-    /// The before stream's part of a frame: the same steps as the after
-    /// stream's, without its pacing, and with what is left of the frame's
-    /// uploads (`budget`). Returns whether finished tiles are still
-    /// waiting to be taken.
+    /// The first part of the before stream's frame: whether it is shown,
+    /// kept or put down, its generation and document, the split of the
+    /// texture budget, and its uploads with what is left of the frame's
+    /// (`budget`). Done before the after stream's own pacing.
     ///
     /// Once used, the stream is kept while it is not shown (`\` let go),
     /// so the next press draws from what is there; it is put down when the
     /// view says so (`Off`), or when the photo or its layout changes.
-    fn before_frame(
+    fn before_prepare(
         &mut self,
         input: &FrameInput<'_>,
         source: &impl TileSource,
         alloc: &mut A,
-        fine: &[TileId],
         budget: usize,
-        outcome: &mut FrameOutcome,
-    ) -> bool {
+    ) -> BeforeStep {
         let key = &input.key;
+        let hidden = |more| BeforeStep { more, shown: false };
         if input.before != BeforeUse::Shown {
             self.before.failures.clear();
             if !self.before.on {
-                return false;
+                return hidden(false);
             }
             let moved_on = input.new_layout
                 || self
@@ -781,7 +796,7 @@ impl<A: TextureAlloc> TileView<A> {
                 self.gpu.forget_stream(Stream::Before);
                 self.gpu.set_both_streams(false);
                 source.stop_stream(Stream::Before);
-                return false;
+                return hidden(false);
             }
             // Kept: no reserve is held for it; the one budget is shared,
             // least recently used out first, and the kept tiles are used
@@ -799,7 +814,7 @@ impl<A: TextureAlloc> TileView<A> {
                     &[],
                 );
             }
-            return self.take_before(source, alloc, budget, key.linear);
+            return hidden(self.take_before(source, alloc, budget, key.linear));
         }
         self.before.on = true;
         // Shown: half of the budget is the before side's own again.
@@ -823,11 +838,32 @@ impl<A: TextureAlloc> TileView<A> {
                 self.gpu
                     .forget_older_than(Stream::Before, self.before.generation);
             }
-            self.before.drawn_for = Some((drawn_for, Arc::clone(&doc)));
+            self.before.drawn_for = Some((drawn_for, doc));
         }
-        let generation = self.before.generation;
+        BeforeStep {
+            more: self.take_before(source, alloc, budget, key.linear),
+            shown: true,
+        }
+    }
 
-        let more = self.take_before(source, alloc, budget, key.linear);
+    /// The rest of a shown before stream's frame: its failures, asking for
+    /// the tiles it lacks, and what to paint.
+    fn before_finish(
+        &mut self,
+        input: &FrameInput<'_>,
+        source: &impl TileSource,
+        fine: &[TileId],
+        outcome: &mut FrameOutcome,
+    ) {
+        let generation = self.before.generation;
+        let Some(doc) = self
+            .before
+            .drawn_for
+            .as_ref()
+            .map(|(_, doc)| Arc::clone(doc))
+        else {
+            return;
+        };
         self.before.failures = source
             .tile_failures(Stream::Before)
             .into_iter()
@@ -844,7 +880,6 @@ impl<A: TextureAlloc> TileView<A> {
         source.want_tiles(&Self::before_request(input, generation, &doc), &missing);
         self.before.queued = true;
         outcome.draw_before = self.paint_order(Stream::Before, generation, input, fine);
-        more
     }
 
     /// The tiles to paint. Each place on screen (a visible tile at the
@@ -963,6 +998,8 @@ mod tests {
         woke: bool,
         /// Every level tiles were asked for at.
         asked: HashSet<u8>,
+        /// How many tiles each request asked for, in order.
+        wants: Vec<usize>,
     }
 
     /// The before stream of the stand-in: every tile is drawn at once.
@@ -1072,6 +1109,7 @@ mod tests {
             }
             let generation = st.generation;
             st.asked.extend(ids.iter().map(|id| id.level));
+            st.wants.push(ids.len());
             let wanted = ids
                 .iter()
                 .copied()
@@ -2536,5 +2574,27 @@ mod tests {
         run.before = BeforeUse::Shown;
         run.frame(at + Duration::from_millis(500), false);
         assert_eq!(run.view.before_generation(), generation);
+    }
+
+    /// The before stream's start of use (or a return from Kept) trims the
+    /// after side to its half of the budget. That is done before the after
+    /// side works out what is missing, so a trimmed on-screen tile is
+    /// reported missing and asked for again in that very frame, not
+    /// counted as present and then found gone.
+    #[test]
+    fn trimming_for_the_before_stream_is_seen_by_the_after_pacing() {
+        let side = u64::from(1 + 2 * pe_engine::GUTTER);
+        let one = side * side * 4;
+        let mut run = Run::new(4, |_| 5 * MS);
+        // Room for ten: the six on-screen after tiles are more than half.
+        run.view = TileView::new(10 * one);
+        run.settle();
+        assert!(run.view.sharp());
+        run.before = BeforeUse::Shown;
+        run.frame(Duration::from_millis(600), false);
+        assert!(!run.view.sharp(), "a tile was trimmed, so it is missing");
+        assert_eq!(run.worker.state.borrow().wants.last(), Some(&1));
+        let drawn = run.frames.last().unwrap().outcome.draw.len();
+        assert!(drawn < VISIBLE, "it can't be painted either: {drawn}");
     }
 }

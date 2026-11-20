@@ -1210,8 +1210,6 @@ impl Worker {
         }
     }
 
-    /// While paused no tile is started. For tests.
-    #[doc(hidden)]
     /// The thumbnails the strip wants, most wanted first: those in view,
     /// then a screenful either side. Replaces the last list.
     pub fn want_thumbs(&self, paths: &[PathBuf]) {
@@ -1251,6 +1249,8 @@ impl Worker {
         }
     }
 
+    /// While paused no tile is started. For tests.
+    #[doc(hidden)]
     pub fn pause_tiles(&self, paused: bool) {
         lock(&self.shared.tiles).paused = paused;
         if !paused {
