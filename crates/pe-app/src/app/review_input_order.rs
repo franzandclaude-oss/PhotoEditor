@@ -51,6 +51,14 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
             title: "Levels",
             open: true,
         },
+        balance_panel: ToolPanel {
+            title: "Colour balance",
+            open: false,
+        },
+        saturation_panel: ToolPanel {
+            title: "Saturation and vibrance",
+            open: false,
+        },
         levels_pick: LevelsChannelPick::Master,
         curves: CurvesPanel::default(),
         drag: DragDriver::default(),

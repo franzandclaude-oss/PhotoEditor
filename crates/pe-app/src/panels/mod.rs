@@ -1,9 +1,12 @@
 //! The parts of the window around the photo (plan, Task 14).
 
+pub mod balance;
 pub mod banners;
 pub mod curves;
 pub mod film_setup;
 pub mod histogram;
 pub mod levels;
+pub mod saturation;
+pub mod slider;
 pub mod tool_panel;
 pub mod versions;

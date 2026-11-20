@@ -12,6 +12,9 @@ use crate::display_profile::{
 use crate::drag::DragDriver;
 use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
 use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
+use crate::panels::balance::{
+    BalanceChange, BalanceView, balance_change_actions, balance_header_edit, balance_panel,
+};
 use crate::panels::banners::{Answer, answers};
 use crate::panels::curves::{
     CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
@@ -20,6 +23,10 @@ use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
 use crate::panels::histogram::{HistogramChange, HistogramView, histogram_ui};
 use crate::panels::levels::{
     Eyedropper, LevelsChange, LevelsChannelPick, LevelsView, ToolKind, effective_pick, levels_ui,
+};
+use crate::panels::saturation::{
+    SaturationChange, SaturationView, saturation_change_actions, saturation_header_edit,
+    saturation_panel,
 };
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::panels::versions::{default_version_name, usable};
@@ -77,6 +84,9 @@ pub struct PhotoEditorApp {
     debug: Option<Readout>,
     /// The Levels panel: open at the start (design 11.1).
     levels_panel: ToolPanel,
+    /// The Colour balance and Saturation panels: closed at the start.
+    balance_panel: ToolPanel,
+    saturation_panel: ToolPanel,
     /// The Levels channel picked.
     levels_pick: LevelsChannelPick,
     /// The Curves panel and its editor (Task 13).
@@ -191,6 +201,14 @@ impl PhotoEditorApp {
             levels_panel: ToolPanel {
                 title: "Levels",
                 open: true,
+            },
+            balance_panel: ToolPanel {
+                title: "Colour balance",
+                open: false,
+            },
+            saturation_panel: ToolPanel {
+                title: "Saturation and vibrance",
+                open: false,
             },
             levels_pick: LevelsChannelPick::Master,
             curves: CurvesPanel::default(),
@@ -468,6 +486,10 @@ impl PhotoEditorApp {
         let mut curves_header = None;
         let mut panel_change = None;
         let mut film_change = None;
+        let mut balance_header: Option<PanelChange> = None;
+        let mut balance_change: Option<BalanceChange> = None;
+        let mut saturation_header: Option<PanelChange> = None;
+        let mut saturation_change: Option<SaturationChange> = None;
         let mut histogram_change = None;
         let eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>;
         {
@@ -527,6 +549,8 @@ impl PhotoEditorApp {
             );
             let levels_panel = &mut self.levels_panel;
             let curves = &mut self.curves;
+            let balance_open = &mut self.balance_panel;
+            let saturation_open = &mut self.saturation_panel;
             let curve_tools = &self.curve_tools;
             egui::Panel::right("tool_panels")
                 .resizable(false)
@@ -561,7 +585,21 @@ impl PhotoEditorApp {
                             panel_change = changed;
                             levels_change = body.flatten();
                         });
+                        ui.separator();
+                        egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
+                            .default_open(false)
+                            .show(ui, |ui| film_change = film_setup_ui(ui, &film));
                         ui.add_space(6.0);
+                        ui.add_enabled_ui(editable, |ui| {
+                            let view = BalanceView {
+                                balance: &doc.tone.balance,
+                            };
+                            (balance_header, balance_change) =
+                                balance_panel(ui, balance_open, &view, gray);
+                        });
+                        if !gray {
+                            ui.add_space(6.0);
+                        }
                         ui.add_enabled_ui(editable, |ui| {
                             let view = CurvesView {
                                 curves: &doc.tone.curves,
@@ -582,10 +620,16 @@ impl PhotoEditorApp {
                             curves_header = changed;
                             curves_change = body.flatten();
                         });
-                        ui.separator();
-                        egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
-                            .default_open(false)
-                            .show(ui, |ui| film_change = film_setup_ui(ui, &film));
+                        if !gray {
+                            ui.add_space(6.0);
+                        }
+                        ui.add_enabled_ui(editable, |ui| {
+                            let view = SaturationView {
+                                saturation: &doc.tone.saturation,
+                            };
+                            (saturation_header, saturation_change) =
+                                saturation_panel(ui, saturation_open, &view, gray);
+                        });
                     });
                 });
         }
@@ -609,6 +653,26 @@ impl PhotoEditorApp {
                 }),
             };
             self.act(Action::Edit(edit), effects);
+        }
+        if let Some(change) = balance_header {
+            self.act(Action::Edit(balance_header_edit(change)), effects);
+        }
+        if let Some(change) = balance_change {
+            let actions =
+                balance_change_actions(change, &mut self.drag, || self.session.drag_token());
+            for action in actions {
+                self.act(action, effects);
+            }
+        }
+        if let Some(change) = saturation_header {
+            self.act(Action::Edit(saturation_header_edit(change)), effects);
+        }
+        if let Some(change) = saturation_change {
+            let actions =
+                saturation_change_actions(change, &mut self.drag, || self.session.drag_token());
+            for action in actions {
+                self.act(action, effects);
+            }
         }
         self.curves_actions(curves_header, curves_change, eyedropper_use, effects);
         match levels_change {
