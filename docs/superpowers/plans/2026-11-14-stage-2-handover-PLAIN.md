@@ -312,6 +312,30 @@ How it behaves: one drag is one *Undo*; a typed number, a preset or a double-cli
 
 **Checked on the Mac (20 November): all eight pass.**
 
+## The seventeenth job: before and after
+
+Built on the Mac (20 November). Two ways to see the photo as it was before your tone changes (Levels, Curves, colour balance, saturation, black-and-white and toning all off; the film setup, colour profile and turns stay as they are):
+
+- **Hold `\`.** The whole picture shows "before", with a *Before* label in the corner. Let go and your edit is back at once. It does nothing while you're typing in a number box.
+- **Split view.** Shift+`\`, or the *Before | After* button in the top bar. Before on the left, after on the right, with a divider you can drag. Zoom and pan move both sides together. While you drag a slider only the right side is redrawn: the left is drawn once and kept.
+
+How it behaves: the eyedroppers and clicking on the photo for Curves work only on the right-hand side. The before side never shows the clipping warning colours. After you've looked once, "before" is kept ready, so the next press of `\` shows it straight away. Each tool's own tick still gives before and after for that one tool.
+
+**Checked by Billy's two Opus checkers, then once more after the fixes.** The first check (does it do what the plan says) found that the app could briefly use more memory for the picture than its allowance when the split opened, a grey flash each time `\` was pressed, and three smaller things; all fixed. The second (is the code sound) found a test that would have failed on a bigger or busy computer, and that `\` could get stuck on "before" if you let go of it while holding Shift; both fixed, with small tidy-ups. The re-check approved, and its two small points (a one-frame gap when the split opens with memory full, and `\` on keyboards where it needs AltGr) were fixed too. All the automatic tests pass on the Mac (940 pass, none fail, 8 skipped). The check pictures haven't changed.
+
+**Task 17: your hand check on the Mac.** First switch on a couple of tools (Levels, Saturation) so before and after look different.
+1. Hold `\`: the photo without your tone changes, and a *Before* label. Let go: your edit is back at once.
+2. Press `\` a few more times: "before" appears at once each time, with no grey flash.
+3. Shift+`\`: split, before on the left, after on the right, divider in the middle, labels at the top.
+4. Drag the divider left and right: smooth, and it stops short of either edge.
+5. Drag a slider in the split view: only the right side changes. Note roughly what "edits drawn" says.
+6. Zoom and pan in the split view: both sides stay lined up as one picture.
+7. The eyedropper or Curves on the left side: nothing happens. On the right: as usual.
+8. Hold `\`, press Shift, let go of `\`, let go of Shift: you end on "after" (or the split), not stuck on "before".
+Also: the *Before | After* button opens and closes the split.
+
+**Checked on the Mac (20 November): all eight pass.**
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -352,6 +376,8 @@ How it behaves: one drag is one *Undo*; a typed number, a preset or a double-cli
 18. **Colour balance, saturation and vibrance on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **889 to pass and 4 to be skipped** (worked out from the Mac's 896, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 15: your hand check" above, on Windows. He writes down what he sees.
 
 19. **Black-and-white and toning on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **903 to pass and 4 to be skipped** (worked out from the Mac's 910, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 16: your hand check" above, on Windows, on a colour and a black-and-white scan. He writes down what he sees.
+
+20. **Before and after on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **933 to pass and 4 to be skipped** (worked out from the Mac's 940, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 17: your hand check" above, on Windows, noting what "edits drawn" says while you drag a slider in the split view. He writes down what he sees.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
