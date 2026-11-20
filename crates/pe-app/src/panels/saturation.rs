@@ -50,7 +50,7 @@ pub fn saturation_ui(ui: &mut Ui, view: &SaturationView) -> Option<SaturationCha
             view.saturation.vibrance,
         ),
     ] {
-        match slider_row(ui, "saturation", label, &PERCENT, value, &[]) {
+        match slider_row(ui, "saturation", label, &PERCENT, value, &[], None) {
             Some(SliderEvent::Set { value, dragging }) => {
                 change = Some(SaturationChange::Set {
                     which,

@@ -39,6 +39,20 @@ pub fn tool_panel<R>(
     on: bool,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> (Option<PanelChange>, Option<R>) {
+    tool_panel_with(ui, panel, on, None, body)
+}
+
+/// As [`tool_panel`], for a tool that may be unavailable: with a message
+/// in `unavailable`, the switch, Reset and body are greyed and the message
+/// sits under the header line (folded or not). The title still folds.
+pub fn tool_panel_with<R>(
+    ui: &mut Ui,
+    panel: &mut ToolPanel,
+    on: bool,
+    unavailable: Option<&str>,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (Option<PanelChange>, Option<R>) {
+    let usable = unavailable.is_none();
     let mut change = None;
     ui.horizontal(|ui| {
         let arrow = match panel.open {
@@ -53,6 +67,9 @@ pub fn tool_panel<R>(
             panel.open = !panel.open;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !usable {
+                ui.disable();
+            }
             if ui
                 .small_button("Reset")
                 .on_hover_text("Put this tool back to its defaults")
@@ -70,8 +87,11 @@ pub fn tool_panel<R>(
             }
         });
     });
+    if let Some(message) = unavailable {
+        ui.weak(message);
+    }
     let shown = match panel.open {
-        true => Some(ui.add_enabled_ui(on, body).inner),
+        true => Some(ui.add_enabled_ui(on && usable, body).inner),
         false => None,
     };
     (change, shown)

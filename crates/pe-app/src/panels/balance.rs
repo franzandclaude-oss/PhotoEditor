@@ -58,7 +58,7 @@ pub fn balance_ui(ui: &mut Ui, view: &BalanceView) -> Option<BalanceChange> {
         ),
         (BalanceSlider::Tint, "Tint", &TINT, view.balance.tint),
     ] {
-        match slider_row(ui, "balance", label, &PERCENT, value, stops) {
+        match slider_row(ui, "balance", label, &PERCENT, value, stops, None) {
             Some(SliderEvent::Set { value, dragging }) => {
                 change = Some(BalanceChange::Set {
                     which,

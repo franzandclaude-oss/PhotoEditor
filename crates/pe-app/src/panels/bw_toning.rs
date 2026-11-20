@@ -13,7 +13,7 @@ use crate::drag::{DragDriver, DragToken};
 use crate::panels::slider::{
     HUE, MIX, PERCENT, Range, STRENGTH, SliderEvent, clamp_value, set_actions, slider_row,
 };
-use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
+use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel, tool_panel_with};
 use crate::session::Action;
 use eframe::egui::{Color32, RichText, Ui};
 use pe_engine::{BwMix, EditDoc, Tint, Toning, hue_colour};
@@ -133,7 +133,15 @@ pub fn bw_ui(ui: &mut Ui, view: &BwView) -> Option<BwChange> {
     let mut change = None;
     for which in BwChannel::ALL {
         let range = which.range();
-        match slider_row(ui, "bw", which.label(), &range, which.of(view.bw), &[]) {
+        match slider_row(
+            ui,
+            "bw",
+            which.label(),
+            &range,
+            which.of(view.bw),
+            &[],
+            None,
+        ) {
             Some(SliderEvent::Set { value, dragging }) => {
                 change = Some(BwChange::Set {
                     which,
@@ -146,7 +154,7 @@ pub fn bw_ui(ui: &mut Ui, view: &BwView) -> Option<BwChange> {
         }
     }
     let total = view.bw.red + view.bw.green + view.bw.blue;
-    let text = format!("Total {total} %");
+    let text = format!("Total {total:.0} %");
     if (total - 100.0).abs() < 0.5 {
         ui.label(text);
     } else {
@@ -332,11 +340,14 @@ pub struct ToningView<'a> {
 /// colours (as the hue is defined, not through egui's linear HSV). The
 /// track runs hue 0..=359, so its colours do too.
 fn hue_stops() -> [Color32; 7] {
-    std::array::from_fn(|i| {
-        let rgb = hue_colour(i as f32 * 359.0 / 6.0);
-        let byte = |c: f32| (c * 255.0).round().clamp(0.0, 255.0) as u8;
-        Color32::from_rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
-    })
+    std::array::from_fn(|i| hue_swatch(i as f32 * 359.0 / 6.0))
+}
+
+/// The colour of a hue, as the track and the swatch both show it.
+fn hue_swatch(hue: f32) -> Color32 {
+    let rgb = hue_colour(hue);
+    let byte = |c: f32| (c * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
 }
 
 fn slider_change(which: ToningSlider, event: Option<SliderEvent>) -> Option<ToningChange> {
@@ -360,10 +371,26 @@ fn tint_rows(
 ) {
     let stops = hue_stops();
     let hue = ToningSlider::Hue(slot);
-    let event = slider_row(ui, salt, "Hue", &hue.range(), tint.hue, &stops);
+    let event = slider_row(
+        ui,
+        salt,
+        "Hue",
+        &hue.range(),
+        tint.hue,
+        &stops,
+        Some(hue_swatch(tint.hue)),
+    );
     *change = slider_change(hue, event).or(*change);
     let strength = ToningSlider::Strength(slot);
-    let event = slider_row(ui, salt, "Strength", &strength.range(), tint.strength, &[]);
+    let event = slider_row(
+        ui,
+        salt,
+        "Strength",
+        &strength.range(),
+        tint.strength,
+        &[],
+        None,
+    );
     *change = slider_change(strength, event).or(*change);
 }
 
@@ -404,7 +431,7 @@ pub fn toning_ui(ui: &mut Ui, view: &ToningView) -> Option<ToningChange> {
             &toning.shadows,
             &mut change,
         );
-        let event = slider_row(ui, "toning", "Balance", &PERCENT, toning.balance, &[]);
+        let event = slider_row(ui, "toning", "Balance", &PERCENT, toning.balance, &[], None);
         change = slider_change(ToningSlider::Balance, event).or(change);
     }
     ui.horizontal_wrapped(|ui| {
@@ -425,14 +452,10 @@ pub fn toning_panel(
     view: &ToningView,
     offered: bool,
 ) -> (Option<PanelChange>, Option<ToningChange>) {
-    let (header, body) = ui
-        .add_enabled_ui(offered, |ui| {
-            tool_panel(ui, panel, view.toning.on, |ui| toning_ui(ui, view))
-        })
-        .inner;
-    if !offered {
-        ui.weak(NOT_OFFERED);
-    }
+    let unavailable = (!offered).then_some(NOT_OFFERED);
+    let (header, body) = tool_panel_with(ui, panel, view.toning.on, unavailable, |ui| {
+        toning_ui(ui, view)
+    });
     (header, body.flatten())
 }
 
@@ -935,6 +958,20 @@ mod tests {
             let not_offered = click_header(x, |ui| toning_panel(ui, &mut panel, &view, false));
             assert!(not_offered.iter().all(|(h, b)| h.is_none() && b.is_none()));
         }
+    }
+
+    #[test]
+    fn the_title_of_a_panel_that_is_not_offered_still_opens_it() {
+        let toning = Toning::default();
+        let view = ToningView { toning: &toning };
+        let mut panel = ToolPanel {
+            title: "Toning",
+            open: false,
+        };
+        click_header(20.0, |ui| toning_panel(ui, &mut panel, &view, false));
+        assert!(panel.open);
+        click_header(20.0, |ui| toning_panel(ui, &mut panel, &view, false));
+        assert!(!panel.open);
     }
 
     #[test]

@@ -31,11 +31,6 @@ impl Range {
     pub const fn resetting_to(self, reset: f32) -> Range {
         Range { reset, ..self }
     }
-
-    /// The same range with no centre mark.
-    pub const fn unmarked(self) -> Range {
-        Range { mark: None, ..self }
-    }
 }
 
 /// −100..=100, back to 0, marked at 0: Colour balance, Saturation, the
@@ -138,6 +133,13 @@ fn sample(stops: &[Color32], t: f32) -> Color32 {
     stops[i].lerp_to_gamma(stops[i + 1], scaled - i as f32)
 }
 
+/// Where along the gradient (0 to 1) the x of a track's point is: the
+/// gradient runs over the handle's travel, so the colour under the handle
+/// is the colour of its value; each end is flat beyond it.
+fn track_t(x: f32, left: f32, width: f32) -> f32 {
+    ((x - left - HANDLE) / (width - 2.0 * HANDLE)).clamp(0.0, 1.0)
+}
+
 fn paint_track(ui: &Ui, rect: Rect, stops: &[Color32]) {
     let track = rect.shrink2(Vec2::new(0.0, 5.0));
     let enabled = ui.is_enabled();
@@ -151,15 +153,20 @@ fn paint_track(ui: &Ui, rect: Rect, stops: &[Color32]) {
         return;
     }
     const SEGMENTS: u32 = 32;
-    let mut mesh = Mesh::default();
-    for i in 0..=SEGMENTS {
+    // The two ends, then the handle's travel in segments.
+    let mut xs = vec![track.left()];
+    xs.extend((0..=SEGMENTS).map(|i| {
         let t = i as f32 / SEGMENTS as f32;
-        let x = track.left() + t * track.width();
-        let colour = dim(sample(stops, t));
-        mesh.colored_vertex(Pos2::new(x, track.top()), colour);
-        mesh.colored_vertex(Pos2::new(x, track.bottom()), colour);
+        track.left() + HANDLE + t * (track.width() - 2.0 * HANDLE)
+    }));
+    xs.push(track.right());
+    let mut mesh = Mesh::default();
+    for (i, x) in xs.iter().enumerate() {
+        let colour = dim(sample(stops, track_t(*x, track.left(), track.width())));
+        mesh.colored_vertex(Pos2::new(*x, track.top()), colour);
+        mesh.colored_vertex(Pos2::new(*x, track.bottom()), colour);
         if i > 0 {
-            let base = 2 * (i - 1);
+            let base = 2 * (i as u32 - 1);
             mesh.add_triangle(base, base + 1, base + 2);
             mesh.add_triangle(base + 1, base + 3, base + 2);
         }
@@ -175,7 +182,7 @@ pub fn track_width(ui: &Ui) -> f32 {
 /// One row: the label, then the track and the number. `salt` keeps two
 /// rows with the same label (two "Hue"s) apart: their ids and grabs never
 /// meet. `stops`: the track's colours from the left (none for a plain
-/// track).
+/// track). `swatch`: a small square of a colour beside the label.
 pub fn slider_row(
     ui: &mut Ui,
     salt: &str,
@@ -183,9 +190,21 @@ pub fn slider_row(
     range: &Range,
     value: f32,
     stops: &[Color32],
+    swatch: Option<Color32>,
 ) -> Option<SliderEvent> {
     let mut event = None;
-    ui.label(label);
+    match swatch {
+        None => {
+            ui.label(label);
+        }
+        Some(colour) => {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, colour);
+                ui.label(label);
+            });
+        }
+    }
     ui.horizontal(|ui| {
         let width = track_width(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TRACK_HEIGHT), Sense::hover());
@@ -332,6 +351,31 @@ mod tests {
         assert_eq!(clamp_value(&PERCENT, f32::NAN), 0.0);
         assert_eq!(clamp_value(&PERCENT, f32::INFINITY), 100.0);
         assert_eq!(clamp_value(&PERCENT, 12.6), 13.0);
+    }
+
+    #[test]
+    fn the_colour_under_the_handle_is_the_colour_of_its_value() {
+        let stops = [
+            Color32::from_rgb(255, 0, 0),
+            Color32::from_rgb(0, 255, 0),
+            Color32::from_rgb(0, 0, 255),
+        ];
+        let (left, width) = (10.0, 190.0);
+        for range in [PERCENT, super::HUE] {
+            for v in [range.min, 35.0_f32.clamp(range.min, range.max), range.max] {
+                let t = track_t(handle_x(&range, v, left, width), left, width);
+                let want = (v - range.min) / (range.max - range.min);
+                assert!((t - want).abs() < 1e-5, "{v}: {t} vs {want}");
+                assert_eq!(
+                    sample(&stops, t),
+                    sample(&stops, want.clamp(0.0, 1.0)),
+                    "{v}"
+                );
+            }
+        }
+        // Flat at each end, beyond the handle's travel.
+        assert_eq!(track_t(left, left, width), 0.0);
+        assert_eq!(track_t(left + width, left, width), 1.0);
     }
 
     #[test]
