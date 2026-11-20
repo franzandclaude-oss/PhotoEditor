@@ -856,3 +856,13 @@ fn bw_weights_match_bw_mix() {
         }
     }
 }
+
+#[test]
+fn hue_colour_is_the_full_colour_of_the_hue() {
+    assert_eq!(hue_colour(0.0), [1.0, 0.0, 0.0]);
+    assert_eq!(hue_colour(120.0), [0.0, 1.0, 0.0]);
+    assert_eq!(hue_colour(240.0), [0.0, 0.0, 1.0]);
+    assert_eq!(hue_colour(60.0), [1.0, 1.0, 0.0]);
+    // The circle closes.
+    assert_eq!(hue_colour(360.0), hue_colour(0.0));
+}

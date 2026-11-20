@@ -298,6 +298,14 @@ fn full_colour(hue: f64) -> [f64; 3] {
     }
 }
 
+/// The colour of an sRGB hue (degrees) at full saturation and value, for
+/// drawing a hue track: the same colour the toning maths starts from
+/// (A8), as red, green, blue from 0 to 1. The panels show these values
+/// as they are, the way an sRGB hue is defined.
+pub fn hue_colour(hue: f32) -> [f32; 3] {
+    full_colour(f64::from(hue)).map(|c| c as f32)
+}
+
 /// Toning's tint direction for an sRGB hue (A7, A8): the hue's colour at
 /// full saturation and value, taken as linear sRGB, through
 /// [`SRGB_TO_ROMM`], minus its own `Y`, scaled to length 1. It has no

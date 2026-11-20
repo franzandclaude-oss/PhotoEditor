@@ -2,7 +2,7 @@
 //! and Tint (green to magenta), −100..=100. Not drawn for a grey scan.
 
 use crate::drag::{DragDriver, DragToken};
-use crate::panels::slider::{SliderEvent, clamp_value, set_actions, slider_row};
+use crate::panels::slider::{PERCENT, SliderEvent, clamp_value, set_actions, slider_row};
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::session::Action;
 use eframe::egui::{Color32, Ui};
@@ -58,7 +58,7 @@ pub fn balance_ui(ui: &mut Ui, view: &BalanceView) -> Option<BalanceChange> {
         ),
         (BalanceSlider::Tint, "Tint", &TINT, view.balance.tint),
     ] {
-        match slider_row(ui, label, value, stops) {
+        match slider_row(ui, "balance", label, &PERCENT, value, stops) {
             Some(SliderEvent::Set { value, dragging }) => {
                 change = Some(BalanceChange::Set {
                     which,
@@ -103,7 +103,7 @@ pub fn balance_change_actions(
                 BalanceSlider::Temperature => "temperature",
                 BalanceSlider::Tint => "tint",
             };
-            let value = clamp_value(value);
+            let value = clamp_value(&PERCENT, value);
             let edit = move |doc: &mut EditDoc| *field(&mut doc.tone.balance, which) = value;
             set_actions(dragging, drag, tag, new_token, edit)
         }
@@ -218,14 +218,14 @@ mod tests {
     /// The first row's handle (temperature 40) and the track's x extent,
     /// found by drawing one frame.
     fn handle_and_track() -> (f32, f32, f32) {
-        use crate::panels::slider::{handle_x, track_width};
+        use crate::panels::slider::{PERCENT, handle_x, track_width};
         let balance = Balance::default();
         let view = BalanceView { balance: &balance };
         Frames::new().run(vec![], |ui| {
             let left = ui.cursor().min.x;
             let width = track_width(ui);
             balance_ui(ui, &view);
-            (handle_x(40.0, left, width), left, width)
+            (handle_x(&PERCENT, 40.0, left, width), left, width)
         })
     }
 

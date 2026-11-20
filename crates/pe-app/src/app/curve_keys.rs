@@ -50,6 +50,14 @@ impl Window {
                 title: "Saturation and vibrance",
                 open: false,
             },
+            bw_panel: ToolPanel {
+                title: "Black-and-white",
+                open: false,
+            },
+            toning_panel: ToolPanel {
+                title: "Toning",
+                open: false,
+            },
             levels_pick: LevelsChannelPick::Master,
             curves: CurvesPanel::default(),
             drag: DragDriver::default(),

@@ -2,7 +2,7 @@
 //! −100..=100. Not drawn for a grey scan.
 
 use crate::drag::{DragDriver, DragToken};
-use crate::panels::slider::{SliderEvent, clamp_value, set_actions, slider_row};
+use crate::panels::slider::{PERCENT, SliderEvent, clamp_value, set_actions, slider_row};
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::session::Action;
 use eframe::egui::Ui;
@@ -50,7 +50,7 @@ pub fn saturation_ui(ui: &mut Ui, view: &SaturationView) -> Option<SaturationCha
             view.saturation.vibrance,
         ),
     ] {
-        match slider_row(ui, label, value, &[]) {
+        match slider_row(ui, "saturation", label, &PERCENT, value, &[]) {
             Some(SliderEvent::Set { value, dragging }) => {
                 change = Some(SaturationChange::Set {
                     which,
@@ -95,7 +95,7 @@ pub fn saturation_change_actions(
                 SaturationSlider::Saturation => "saturation",
                 SaturationSlider::Vibrance => "vibrance",
             };
-            let value = clamp_value(value);
+            let value = clamp_value(&PERCENT, value);
             let edit = move |doc: &mut EditDoc| *field(&mut doc.tone.saturation, which) = value;
             set_actions(dragging, drag, tag, new_token, edit)
         }

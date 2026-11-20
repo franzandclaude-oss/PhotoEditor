@@ -63,6 +63,6 @@ pub use tone::encode;
 pub use tone::{
     Balance, BwMix, Curve, Curves, Levels, LevelsChannel, MAX_CURVE_POINTS, Saturation,
     SaturationPlan, Spline, Tint, Tone, ToneError, ToneStage, ToneTrace, Toning, ToningPlan,
-    balance_gains, bw_mix, bw_weights, levels, levels_f64, reference_levels_curves, reference_tone,
-    saturate, srgb_hue, tone_grey,
+    balance_gains, bw_mix, bw_weights, hue_colour, levels, levels_f64, reference_levels_curves,
+    reference_tone, saturate, srgb_hue, tone_grey,
 };

@@ -19,7 +19,9 @@ mod reference;
 mod stage;
 
 pub use balance::balance_gains;
-pub use colour::{SaturationPlan, ToningPlan, bw_mix, bw_weights, saturate, srgb_hue, tone_grey};
+pub use colour::{
+    SaturationPlan, ToningPlan, bw_mix, bw_weights, hue_colour, saturate, srgb_hue, tone_grey,
+};
 pub use curve::{Curve, MAX_CURVE_POINTS, Spline};
 pub use levels::{levels, levels_f64};
 pub use reference::{reference_levels_curves, reference_tone};

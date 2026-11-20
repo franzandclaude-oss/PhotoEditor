@@ -1,9 +1,9 @@
-//! The slider row the Colour balance and Saturation panels share (plan,
-//! Task 15): a label, a track with a round handle (a colour gradient, if
-//! given), and a number beside it. Every value is whole, −100..=100.
+//! The slider row the tone panels share (plan, Tasks 15 and 16): a label, a
+//! track with a round handle (a colour gradient, if given), and a number
+//! beside it. Every value is whole, within the row's [`Range`].
 //!
 //! A click on the track does not move the handle, so that a double-click
-//! (back to 0) is never preceded by a step of its own. Only a press on the
+//! (back to the reset value) is never preceded by a step of its own. Only a press on the
 //! handle starts a drag, and the handle then moves by as much as the
 //! pointer does (as in Levels), so an off-centre press changes nothing.
 //! A drag is one undo step.
@@ -13,8 +13,67 @@ use crate::session::Action;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use pe_engine::EditDoc;
 
-pub const MIN: f32 = -100.0;
-pub const MAX: f32 = 100.0;
+/// What a row's values may be, where double-click puts them back, and
+/// where the track has its centre mark (none for no mark).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub min: f32,
+    pub max: f32,
+    pub reset: f32,
+    pub mark: Option<f32>,
+    /// A value past either end wraps round (a hue: 360 is 0) rather than
+    /// being held at the end. The track itself still runs `min..=max`.
+    pub wraps: bool,
+}
+
+impl Range {
+    /// The same range with another reset value.
+    pub const fn resetting_to(self, reset: f32) -> Range {
+        Range { reset, ..self }
+    }
+
+    /// The same range with no centre mark.
+    pub const fn unmarked(self) -> Range {
+        Range { mark: None, ..self }
+    }
+}
+
+/// −100..=100, back to 0, marked at 0: Colour balance, Saturation, the
+/// toning balance.
+pub const PERCENT: Range = Range {
+    min: -100.0,
+    max: 100.0,
+    reset: 0.0,
+    mark: Some(0.0),
+    wraps: false,
+};
+
+/// The black-and-white mix: −200..=300 %. The reset is each channel's own.
+pub const MIX: Range = Range {
+    min: -200.0,
+    max: 300.0,
+    reset: 0.0,
+    mark: Some(0.0),
+    wraps: false,
+};
+
+/// A toning strength, 0..=100.
+pub const STRENGTH: Range = Range {
+    min: 0.0,
+    max: 100.0,
+    reset: 0.0,
+    mark: None,
+    wraps: false,
+};
+
+/// A toning hue in whole degrees, 0..=359; 360 and more wrap round.
+pub const HUE: Range = Range {
+    min: 0.0,
+    max: 359.0,
+    reset: 0.0,
+    mark: None,
+    wraps: true,
+};
 
 const TRACK_HEIGHT: f32 = 18.0;
 const HANDLE: f32 = 7.0;
@@ -37,28 +96,40 @@ pub enum SliderEvent {
     /// the number, so the steps are one undo step; a typed number is one
     /// edit.
     Set { value: f32, dragging: bool },
-    /// Double-click: back to 0.
+    /// Double-click: back to the range's reset value.
     Reset,
 }
 
-/// Whole numbers within the range, whatever is given (never NaN).
-pub fn clamp_value(value: f32) -> f32 {
-    match value.is_nan() {
-        true => 0.0,
-        false => value.round().clamp(MIN, MAX),
+/// Whole numbers within the range, whatever is given (never NaN). NaN is
+/// the reset value. Past the ends a value is held there, or, for a range
+/// that wraps, taken round the circle (a hue of 360 is 0, −10 is 350).
+pub fn clamp_value(range: &Range, value: f32) -> f32 {
+    if value.is_nan() {
+        return range.reset;
+    }
+    match range.wraps {
+        false => value.round().clamp(range.min, range.max),
+        true if value.is_finite() => {
+            let period = range.max - range.min + 1.0;
+            range.min + (value.round() - range.min).rem_euclid(period)
+        }
+        true => range.reset,
     }
 }
 
 /// Where the handle sits along a track of this width, from its left edge.
-pub fn handle_x(value: f32, left: f32, width: f32) -> f32 {
-    let t = (clamp_value(value) - MIN) / (MAX - MIN);
+pub fn handle_x(range: &Range, value: f32, left: f32, width: f32) -> f32 {
+    let t = (clamp_value(range, value) - range.min) / (range.max - range.min);
     left + HANDLE + t * (width - 2.0 * HANDLE)
 }
 
-/// The value for a pointer at `x` along a track.
-pub fn value_at(x: f32, left: f32, width: f32) -> f32 {
+/// The value for a pointer at `x` along a track: held at the ends, even
+/// for a range that wraps.
+pub fn value_at(range: &Range, x: f32, left: f32, width: f32) -> f32 {
     let t = (x - left - HANDLE) / (width - 2.0 * HANDLE);
-    clamp_value(MIN + t * (MAX - MIN))
+    (range.min + t * (range.max - range.min))
+        .clamp(range.min, range.max)
+        .round()
 }
 
 fn sample(stops: &[Color32], t: f32) -> Color32 {
@@ -101,27 +172,41 @@ pub fn track_width(ui: &Ui) -> f32 {
     (ui.available_width() - NUMBER_WIDTH - ui.spacing().item_spacing.x).max(60.0)
 }
 
-/// One row: the label, then the track and the number. `stops`: the track's
-/// colours from the left (none for a plain track).
-pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Option<SliderEvent> {
+/// One row: the label, then the track and the number. `salt` keeps two
+/// rows with the same label (two "Hue"s) apart: their ids and grabs never
+/// meet. `stops`: the track's colours from the left (none for a plain
+/// track).
+pub fn slider_row(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    range: &Range,
+    value: f32,
+    stops: &[Color32],
+) -> Option<SliderEvent> {
     let mut event = None;
     ui.label(label);
     ui.horizontal(|ui| {
         let width = track_width(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TRACK_HEIGHT), Sense::hover());
-        let id = ui.make_persistent_id(("slider", label));
+        let id = ui.make_persistent_id(("slider", salt, label));
         let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         paint_track(ui, rect, stops);
         let painter = ui.painter();
-        let centre = Pos2::new(handle_x(0.0, rect.left(), rect.width()), rect.center().y);
-        painter.line_segment(
-            [
-                Pos2::new(centre.x, rect.top() + 2.0),
-                Pos2::new(centre.x, rect.bottom() - 2.0),
-            ],
-            Stroke::new(1.0, Color32::from_gray(150)),
+        if let Some(mark) = range.mark {
+            let x = handle_x(range, mark, rect.left(), rect.width());
+            painter.line_segment(
+                [
+                    Pos2::new(x, rect.top() + 2.0),
+                    Pos2::new(x, rect.bottom() - 2.0),
+                ],
+                Stroke::new(1.0, Color32::from_gray(150)),
+            );
+        }
+        let at = Pos2::new(
+            handle_x(range, value, rect.left(), rect.width()),
+            rect.center().y,
         );
-        let at = Pos2::new(handle_x(value, rect.left(), rect.width()), rect.center().y);
         let (fill, edge) = match (ui.is_enabled(), response.hovered() || response.dragged()) {
             (false, _) => (Color32::from_gray(120), Color32::from_gray(70)),
             (true, true) => (Color32::WHITE, Color32::BLACK),
@@ -129,7 +214,7 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Op
         };
         painter.circle(at, HANDLE - 1.0, fill, Stroke::new(1.5, edge));
         if response.double_clicked() {
-            if value != 0.0 {
+            if value != range.reset {
                 event = Some(SliderEvent::Reset);
             }
         } else if response.dragged() {
@@ -149,8 +234,8 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Op
                 Some(pointer),
             ) = (grab, response.interact_pointer_pos())
             {
-                let new = value_at(pointer.x + offset, rect.left(), rect.width());
-                if new != clamp_value(value) {
+                let new = value_at(range, pointer.x + offset, rect.left(), rect.width());
+                if new != clamp_value(range, value) {
                     event = Some(SliderEvent::Set {
                         value: new,
                         dragging: true,
@@ -158,16 +243,19 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Op
                 }
             }
         }
-        let mut number = clamp_value(value) as i32;
-        let field = ui.add(
-            egui::DragValue::new(&mut number)
-                .range(MIN as i32..=MAX as i32)
-                .speed(0.5)
-                .update_while_editing(false),
-        );
+        let mut number = clamp_value(range, value) as i32;
+        let drag_value = egui::DragValue::new(&mut number)
+            .speed(0.5)
+            .update_while_editing(false);
+        // A number that wraps may be typed past the ends: the row wraps it.
+        let drag_value = match range.wraps {
+            true => drag_value,
+            false => drag_value.range(range.min as i32..=range.max as i32),
+        };
+        let field = ui.add(drag_value);
         if field.changed() {
             event = Some(SliderEvent::Set {
-                value: clamp_value(number as f32),
+                value: clamp_value(range, number as f32),
                 dragging: field.dragged(),
             });
         }
@@ -239,20 +327,21 @@ mod tests {
 
     #[test]
     fn values_are_whole_and_held_in_range() {
-        assert_eq!(clamp_value(250.0), 100.0);
-        assert_eq!(clamp_value(-250.0), -100.0);
-        assert_eq!(clamp_value(f32::NAN), 0.0);
-        assert_eq!(clamp_value(f32::INFINITY), 100.0);
-        assert_eq!(clamp_value(12.6), 13.0);
+        assert_eq!(clamp_value(&PERCENT, 250.0), 100.0);
+        assert_eq!(clamp_value(&PERCENT, -250.0), -100.0);
+        assert_eq!(clamp_value(&PERCENT, f32::NAN), 0.0);
+        assert_eq!(clamp_value(&PERCENT, f32::INFINITY), 100.0);
+        assert_eq!(clamp_value(&PERCENT, 12.6), 13.0);
     }
 
     #[test]
     fn the_handle_and_the_pointer_agree() {
         for v in [-100.0, -37.0, 0.0, 64.0, 100.0] {
-            assert_eq!(value_at(handle_x(v, 10.0, 200.0), 10.0, 200.0), v);
+            let x = handle_x(&PERCENT, v, 10.0, 200.0);
+            assert_eq!(value_at(&PERCENT, x, 10.0, 200.0), v);
         }
         // Past either end of the track: held at the end.
-        assert_eq!(value_at(-500.0, 10.0, 200.0), MIN);
-        assert_eq!(value_at(900.0, 10.0, 200.0), MAX);
+        assert_eq!(value_at(&PERCENT, -500.0, 10.0, 200.0), PERCENT.min);
+        assert_eq!(value_at(&PERCENT, 900.0, 10.0, 200.0), PERCENT.max);
     }
 }

@@ -16,6 +16,10 @@ use crate::panels::balance::{
     BalanceChange, BalanceView, balance_change_actions, balance_header_edit, balance_panel,
 };
 use crate::panels::banners::{Answer, answers};
+use crate::panels::bw_toning::{
+    BwChange, BwView, ToningChange, ToningView, bw_change_actions, bw_header_edit, bw_panel,
+    toning_change_actions, toning_header_edit, toning_offered, toning_panel,
+};
 use crate::panels::curves::{
     CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
 };
@@ -84,9 +88,12 @@ pub struct PhotoEditorApp {
     debug: Option<Readout>,
     /// The Levels panel: open at the start (design 11.1).
     levels_panel: ToolPanel,
-    /// The Colour balance and Saturation panels: closed at the start.
+    /// The Colour balance, Saturation, Black-and-white and Toning panels:
+    /// closed at the start.
     balance_panel: ToolPanel,
     saturation_panel: ToolPanel,
+    bw_panel: ToolPanel,
+    toning_panel: ToolPanel,
     /// The Levels channel picked.
     levels_pick: LevelsChannelPick,
     /// The Curves panel and its editor (Task 13).
@@ -208,6 +215,14 @@ impl PhotoEditorApp {
             },
             saturation_panel: ToolPanel {
                 title: "Saturation and vibrance",
+                open: false,
+            },
+            bw_panel: ToolPanel {
+                title: "Black-and-white",
+                open: false,
+            },
+            toning_panel: ToolPanel {
+                title: "Toning",
                 open: false,
             },
             levels_pick: LevelsChannelPick::Master,
@@ -460,9 +475,10 @@ impl PhotoEditorApp {
 
     /// The tool panels down the right side, while a photo is open (design
     /// 11.1): the histogram; Levels, open; then, closed, Film setup, Colour
-    /// balance, Curves, Saturation and vibrance. Colour balance and
-    /// Saturation are not drawn for a grey scan. (Black-and-white comes in
-    /// Task 16.) Versions stay in the top bar.
+    /// balance, Curves, Saturation and vibrance, Black-and-white, Toning.
+    /// Colour balance, Saturation and Black-and-white are not drawn for a
+    /// grey scan; Toning is greyed unless the scan is grey or
+    /// black-and-white is on. Versions stay in the top bar.
     fn tool_panels(
         &mut self,
         ui: &mut egui::Ui,
@@ -491,6 +507,10 @@ impl PhotoEditorApp {
         let mut balance_change: Option<BalanceChange> = None;
         let mut saturation_header: Option<PanelChange> = None;
         let mut saturation_change: Option<SaturationChange> = None;
+        let mut bw_header: Option<PanelChange> = None;
+        let mut bw_change: Option<BwChange> = None;
+        let mut toning_header: Option<PanelChange> = None;
+        let mut toning_change: Option<ToningChange> = None;
         let mut histogram_change = None;
         let eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>;
         {
@@ -552,6 +572,8 @@ impl PhotoEditorApp {
             let curves = &mut self.curves;
             let balance_open = &mut self.balance_panel;
             let saturation_open = &mut self.saturation_panel;
+            let bw_open = &mut self.bw_panel;
+            let toning_open = &mut self.toning_panel;
             let curve_tools = &self.curve_tools;
             egui::Panel::right("tool_panels")
                 .resizable(false)
@@ -631,6 +653,24 @@ impl PhotoEditorApp {
                             (saturation_header, saturation_change) =
                                 saturation_panel(ui, saturation_open, &view, gray);
                         });
+                        if !gray {
+                            ui.add_space(6.0);
+                        }
+                        ui.add_enabled_ui(editable, |ui| {
+                            let view = BwView { bw: &doc.tone.bw };
+                            (bw_header, bw_change) = bw_panel(ui, bw_open, &view, gray);
+                        });
+                        if !gray {
+                            ui.add_space(6.0);
+                        }
+                        ui.add_enabled_ui(editable, |ui| {
+                            let view = ToningView {
+                                toning: &doc.tone.toning,
+                            };
+                            let offered = toning_offered(gray, doc.tone.bw.on);
+                            (toning_header, toning_change) =
+                                toning_panel(ui, toning_open, &view, offered);
+                        });
                     });
                 });
         }
@@ -671,6 +711,25 @@ impl PhotoEditorApp {
         if let Some(change) = saturation_change {
             let actions =
                 saturation_change_actions(change, &mut self.drag, || self.session.drag_token());
+            for action in actions {
+                self.act(action, effects);
+            }
+        }
+        if let Some(change) = bw_header {
+            self.act(Action::Edit(bw_header_edit(change)), effects);
+        }
+        if let Some(change) = bw_change {
+            let actions = bw_change_actions(change, &mut self.drag, || self.session.drag_token());
+            for action in actions {
+                self.act(action, effects);
+            }
+        }
+        if let Some(change) = toning_header {
+            self.act(Action::Edit(toning_header_edit(change)), effects);
+        }
+        if let Some(change) = toning_change {
+            let actions =
+                toning_change_actions(change, &mut self.drag, || self.session.drag_token());
             for action in actions {
                 self.act(action, effects);
             }

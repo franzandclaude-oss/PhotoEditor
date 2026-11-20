@@ -2,6 +2,7 @@
 
 pub mod balance;
 pub mod banners;
+pub mod bw_toning;
 pub mod curves;
 pub mod film_setup;
 pub mod histogram;
