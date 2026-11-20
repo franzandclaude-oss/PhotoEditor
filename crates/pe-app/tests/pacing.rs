@@ -3,6 +3,7 @@
 //! these use the worker itself.
 #![allow(clippy::unwrap_used)]
 
+use pe_app::before_after::BeforeUse;
 use pe_app::dirs::AppDirs;
 use pe_app::photo_state::DiskStore;
 use pe_app::test_support::{Gate, NoTextures};
@@ -154,7 +155,7 @@ struct Viewing {
     gamma: f32,
     frames: Vec<FrameOutcome>,
     /// The before picture is wanted too (Task 17).
-    before: bool,
+    before: BeforeUse,
 }
 
 impl Viewing {
@@ -176,7 +177,7 @@ impl Viewing {
             doc: Arc::clone(photo.state.doc()),
             gamma: 1.0,
             frames: Vec::new(),
-            before: false,
+            before: BeforeUse::Off,
         }
     }
 
@@ -273,7 +274,7 @@ fn a_tone_drag_in_the_split_view_never_redraws_the_before_side() {
     let photo = h.open(&path);
     let tiles = level0_tiles(&photo).len();
     let mut v = Viewing::never_coarser(&photo);
-    v.before = true;
+    v.before = BeforeUse::Shown;
 
     v.until(&h, &photo, "both sides to be drawn", |v| {
         v.view.sharp() && h.worker.stats().before_tiles_rendered == tiles as u64
@@ -308,7 +309,7 @@ fn a_tone_drag_in_the_split_view_never_redraws_the_before_side() {
     assert_eq!(v.last().draw_before.len(), tiles);
 
     // Closing the split puts the stream down.
-    v.before = false;
+    v.before = BeforeUse::Off;
     v.frame(&h, &photo);
     assert!(v.last().draw_before.is_empty());
     assert_eq!(
@@ -536,7 +537,7 @@ fn the_overlay_is_part_of_the_tile_request_so_tiles_redraw_when_it_toggles() {
                 levels: photo.scan.level_count(),
                 visible: &visible,
                 uploads: 8,
-                before: false,
+                before: BeforeUse::Off,
             },
             &h.worker,
             &mut Pixels,

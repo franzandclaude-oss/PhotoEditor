@@ -5,7 +5,7 @@
 //! the tests and the redraw bench drive it headlessly, with the time passed
 //! in.
 
-use crate::before_after::{BeforeCache, Stream};
+use crate::before_after::{BeforeCache, BeforeUse, Stream};
 use crate::debug::FrameRate;
 use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
 use crate::view::viewer::coarser;
@@ -87,10 +87,10 @@ pub struct FrameInput<'a> {
     pub visible: &'a dyn Fn(u8) -> Vec<TileId>,
     /// At most this many finished tiles are uploaded this frame.
     pub uploads: usize,
-    /// The before picture is wanted too (Task 17): `\` is held, or the
-    /// view is split. Off, the before stream is put down and its textures
-    /// freed.
-    pub before: bool,
+    /// What is wanted of the before picture (Task 17): shown (`\` is held,
+    /// or the view is split), kept while not shown, or put down, which
+    /// frees its textures.
+    pub before: BeforeUse,
 }
 
 /// What a frame did.
@@ -212,6 +212,18 @@ struct BeforeSide {
     generation: u64,
     /// What the current generation is drawn for, and its document.
     drawn_for: Option<(BeforeKey, Arc<EditDoc>)>,
+    /// The tiles of the current generation that couldn't be drawn.
+    failures: Vec<TileFailure>,
+}
+
+impl BeforeSide {
+    /// Drops everything it holds: it is no longer used.
+    fn forget(&mut self) {
+        self.on = false;
+        self.drawn_for = None;
+        self.failures.clear();
+        self.cache.clear();
+    }
 }
 
 /// The generation being drawn.
@@ -329,7 +341,10 @@ impl<A: TextureAlloc> TileView<A> {
             false => &self.failures,
             true => &self.carried,
         };
+        // The before side's too (Task 17): the top bar says so, instead of
+        // a hole in the picture.
         list.iter()
+            .chain(&self.before.failures)
             .map(|f| TileFailure {
                 generation: self.generation,
                 ..f.clone()
@@ -387,13 +402,15 @@ impl<A: TextureAlloc> TileView<A> {
     }
 
     /// No photo is open: frees every texture.
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, source: &impl TileSource) {
         self.gpu.forget_older_than(Stream::After, u64::MAX);
-        // The before stream's textures go too. It stays in use until a
-        // frame says it is not wanted, so the worker is told to stop it.
-        self.gpu.forget_older_than(Stream::Before, u64::MAX);
-        self.before.drawn_for = None;
-        self.before.cache.clear();
+        // The before stream goes too, and the worker is told at once.
+        if self.before.on {
+            source.stop_stream(Stream::Before);
+            self.gpu.set_both_streams(false);
+        }
+        self.gpu.forget_stream(Stream::Before);
+        self.before.forget();
         self.current = None;
         self.waiting = None;
         self.latest = None;
@@ -514,6 +531,8 @@ impl<A: TextureAlloc> TileView<A> {
         // waiting, and the worker won't wake the window for those.
         let taken = source.take_tiles(Stream::After, input.uploads);
         let more = input.uploads > 0 && taken.len() == input.uploads;
+        // The before stream has what is left of the frame's uploads.
+        let uploads_left = input.uploads - taken.len();
         for (made_for, tile) in taken {
             if made_for == self.generation {
                 let id = tile.id;
@@ -654,41 +673,82 @@ impl<A: TextureAlloc> TileView<A> {
             outcome.repaint_after = Some(Duration::ZERO);
         }
         outcome.draw = self.paint_order(Stream::After, self.generation, input, &fine);
-        if self.before_frame(input, source, alloc, &fine, &mut outcome) {
+        if self.before_frame(input, source, alloc, &fine, uploads_left, &mut outcome) {
             outcome.repaint_after = Some(Duration::ZERO);
         }
         outcome
     }
 
+    /// Takes up to `budget` finished tiles of the before stream and uploads
+    /// those of `generation`. Returns whether the whole budget was used,
+    /// so that more may be waiting.
+    fn take_before(
+        &mut self,
+        source: &impl TileSource,
+        alloc: &mut A,
+        budget: usize,
+        linear: bool,
+    ) -> bool {
+        let generation = self.before.generation;
+        let taken = source.take_tiles(Stream::Before, budget);
+        let more = budget > 0 && taken.len() == budget;
+        for (made_for, tile) in taken {
+            if made_for == generation {
+                let id = tile.id;
+                self.gpu
+                    .insert(Stream::Before, generation, tile, alloc, linear);
+                self.gpu.retire_older_than(Stream::Before, generation, id);
+            }
+        }
+        more
+    }
+
     /// The before stream's part of a frame: the same steps as the after
-    /// stream's, without its pacing. Returns whether finished tiles are
-    /// still waiting to be taken.
+    /// stream's, without its pacing, and with what is left of the frame's
+    /// uploads (`budget`). Returns whether finished tiles are still
+    /// waiting to be taken.
+    ///
+    /// Once used, the stream is kept while it is not shown (`\` let go),
+    /// so the next press draws from what is there; it is put down when the
+    /// view says so (`Off`), or when the photo or its layout changes.
     fn before_frame(
         &mut self,
         input: &FrameInput<'_>,
         source: &impl TileSource,
         alloc: &mut A,
         fine: &[TileId],
+        budget: usize,
         outcome: &mut FrameOutcome,
     ) -> bool {
-        if !input.before {
-            if self.before.on {
+        let key = &input.key;
+        if input.before != BeforeUse::Shown {
+            self.before.failures.clear();
+            if !self.before.on {
+                return false;
+            }
+            let moved_on = input.new_layout
+                || self
+                    .before
+                    .drawn_for
+                    .as_ref()
+                    .is_some_and(|(k, _)| k.photo != key.photo || k.version != key.version);
+            if input.before == BeforeUse::Off || moved_on {
                 // Put down: nothing more is asked for, and what it holds
                 // is freed. The after side has the whole budget again.
-                self.before.on = false;
-                self.before.drawn_for = None;
-                self.before.cache.clear();
+                self.before.forget();
                 self.gpu.forget_stream(Stream::Before);
                 self.gpu.set_both_streams(false);
                 source.stop_stream(Stream::Before);
+                return false;
             }
-            return false;
+            // Kept: what is in flight still lands, and nothing new is
+            // asked for.
+            return self.take_before(source, alloc, budget, key.linear);
         }
         if !self.before.on {
             self.before.on = true;
             self.gpu.set_both_streams(true);
         }
-        let key = &input.key;
         let doc = Arc::clone(self.before.cache.get(key.photo, key.version, input.doc));
         let drawn_for = BeforeKey {
             photo: key.photo,
@@ -712,22 +772,13 @@ impl<A: TextureAlloc> TileView<A> {
         }
         let generation = self.before.generation;
 
-        let taken = source.take_tiles(Stream::Before, input.uploads);
-        let more = input.uploads > 0 && taken.len() == input.uploads;
-        for (made_for, tile) in taken {
-            if made_for == generation {
-                let id = tile.id;
-                self.gpu
-                    .insert(Stream::Before, generation, tile, alloc, key.linear);
-                self.gpu.retire_older_than(Stream::Before, generation, id);
-            }
-        }
-        let failed: HashSet<TileId> = source
+        let more = self.take_before(source, alloc, budget, key.linear);
+        self.before.failures = source
             .tile_failures(Stream::Before)
             .into_iter()
             .filter(|f| f.generation == generation)
-            .map(|f| f.id)
             .collect();
+        let failed: HashSet<TileId> = self.before.failures.iter().map(|f| f.id).collect();
         let missing: Vec<TileId> = fine
             .iter()
             .copied()
@@ -856,6 +907,8 @@ mod tests {
         /// their generation had moved on.
         dropped: usize,
         attempts: HashMap<(u64, TileId), usize>,
+        /// Tiles handed over to the viewer.
+        taken: usize,
         /// A tile has finished since the last frame: the worker asks the
         /// window for a frame.
         woke: bool,
@@ -874,6 +927,12 @@ mod tests {
         stopped: usize,
         /// Requests, as (generation, whether its overlay was on).
         asked: Vec<(u64, bool)>,
+        /// Tiles that failed in the current generation.
+        failed: Vec<TileId>,
+        /// Tiles that fail when drawn.
+        breaks: Vec<TileId>,
+        /// Tiles handed over to the viewer, by stream.
+        taken: usize,
     }
 
     /// The worker, standing in: `threads` tiles at a time.
@@ -933,11 +992,19 @@ mod tests {
         fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
             if request.stream == Stream::Before {
                 let mut b = self.before.borrow_mut();
+                if b.generation != request.generation {
+                    b.failed.clear();
+                }
                 b.generation = request.generation;
                 b.asked.push((request.generation, request.overlay.clipping));
                 let generation = b.generation;
                 for id in ids {
-                    if !b.finished.iter().any(|f| f.1 == *id) {
+                    if b.failed.contains(id) {
+                        continue;
+                    }
+                    if b.breaks.contains(id) {
+                        b.failed.push(*id);
+                    } else if !b.finished.iter().any(|f| f.1 == *id) {
                         b.finished.push((generation, *id));
                         b.rendered.push((generation, *id));
                     }
@@ -972,6 +1039,7 @@ mod tests {
                 let current = b.generation;
                 b.finished.retain(|f| f.0 == current);
                 let count = max.min(b.finished.len());
+                b.taken += count;
                 return b
                     .finished
                     .drain(..count)
@@ -991,6 +1059,7 @@ mod tests {
             }
             let mut st = self.state.borrow_mut();
             let count = max.min(st.finished.len());
+            st.taken += count;
             st.finished
                 .drain(..count)
                 .map(|(generation, id)| {
@@ -1018,7 +1087,18 @@ mod tests {
 
         fn tile_failures(&self, stream: Stream) -> Vec<TileFailure> {
             if stream == Stream::Before {
-                return Vec::new();
+                let b = self.before.borrow();
+                return b
+                    .failed
+                    .iter()
+                    .map(|id| TileFailure {
+                        stream,
+                        generation: b.generation,
+                        id: *id,
+                        kind: TileFailureKind::Deterministic,
+                        message: Arc::from("The before picture's tile doesn't exist."),
+                    })
+                    .collect();
             }
             let st = self.state.borrow();
             st.failed
@@ -1084,8 +1164,8 @@ mod tests {
         /// When the view asked to be looked at again.
         repaint_at: Option<Duration>,
         frames: Vec<Seen>,
-        /// The before picture is wanted too (Task 17).
-        before: bool,
+        /// What is wanted of the before picture (Task 17).
+        before: BeforeUse,
     }
 
     impl Run {
@@ -1097,7 +1177,7 @@ mod tests {
         fn by_generation(threads: usize, cost: impl Fn(u64, TileId) -> Duration + 'static) -> Self {
             Run {
                 view: TileView::new(1 << 30),
-                before: false,
+                before: BeforeUse::Off,
                 worker: FakeWorker {
                     before: RefCell::default(),
                     now: Cell::new(Duration::ZERO),
@@ -2020,7 +2100,7 @@ mod tests {
     /// A run with the before picture wanted, settled.
     fn run_with_before() -> Run {
         let mut run = Run::new(4, |_| 5 * MS);
-        run.before = true;
+        run.before = BeforeUse::Shown;
         run.settle();
         run
     }
@@ -2170,7 +2250,7 @@ mod tests {
         let mut run = run_with_before();
         let started = run.started().len();
         let drawn = run.frames.last().unwrap().outcome.draw.clone();
-        run.before = false;
+        run.before = BeforeUse::Off;
         run.frame(Duration::from_millis(700), false);
         let last = run.frames.last().unwrap();
         assert_eq!(run.worker.before.borrow().stopped, 1);
@@ -2189,11 +2269,123 @@ mod tests {
     #[test]
     fn the_before_stream_never_has_the_clipping_overlay() {
         let mut run = Run::new(4, |_| 5 * MS);
-        run.before = true;
+        run.before = BeforeUse::Shown;
         run.key.clipping = true;
         run.settle();
         let asked = run.worker.before.borrow().asked.clone();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|(_, clipping)| !clipping), "{asked:?}");
+    }
+
+    /// A before tile that can't be drawn is reported through the top bar's
+    /// line, like an after one, and is gone with the before view.
+    #[test]
+    fn a_failed_before_tile_is_reported_in_the_top_bar() {
+        let mut run = Run::new(4, |_| 5 * MS);
+        run.worker.before.borrow_mut().breaks.push(id(1, 1, 0));
+        run.before = BeforeUse::Shown;
+        run.settle();
+        assert!(
+            run.view
+                .failures_shown()
+                .iter()
+                .all(|f| f.stream == Stream::Before)
+        );
+        let shown = run.view.failures_shown();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].id, id(1, 1, 0));
+        assert_eq!(shown[0].generation, run.view.generation());
+        // The picture without it was still drawn.
+        assert_eq!(
+            run.frames.last().unwrap().outcome.draw_before.len(),
+            VISIBLE - 1
+        );
+        // Closing the before view clears it.
+        run.before = BeforeUse::Off;
+        run.frame(Duration::from_millis(700), false);
+        assert!(run.view.failures_shown().is_empty());
+    }
+
+    /// Letting go of the key keeps the before side: its tiles, its request
+    /// and its document. Pressing again, after a few tone edits, shows it
+    /// at once, with no new generation and no tile drawn again. It goes
+    /// when the split is closed (not held), when the photo changes, or
+    /// when the photo is closed.
+    #[test]
+    fn letting_go_of_the_key_keeps_the_before_side() {
+        let mut run = run_with_before();
+        let doc = Arc::clone(run.view.before_doc().unwrap());
+        let generation = run.view.before_generation();
+        let drawn = run.frames.last().unwrap().outcome.draw_before.clone();
+        assert_eq!(before_drawn(&run), VISIBLE);
+
+        // Let go: nothing is dropped.
+        run.before = BeforeUse::Kept;
+        let mut at = Duration::from_millis(700);
+        run.frame(at, false);
+        assert_eq!(run.worker.before.borrow().stopped, 0);
+        assert!(run.view.texture_of(Stream::Before, drawn[0]).is_some());
+        // A few tone edits in between.
+        for gamma in [1.2, 1.4, 1.6] {
+            let mut edited = (*run.doc).clone();
+            edited.tone.levels.master.gamma = gamma;
+            run.doc = Arc::new(edited);
+            at += FRAME;
+            run.frame(at, false);
+        }
+        // Press again: shown in that very frame, from the same generation.
+        run.before = BeforeUse::Shown;
+        at += FRAME;
+        run.frame(at, false);
+        assert_eq!(run.frames.last().unwrap().outcome.draw_before, drawn);
+        assert!(Arc::ptr_eq(run.view.before_doc().unwrap(), &doc));
+        assert_eq!(run.view.before_generation(), generation);
+        assert_eq!(before_drawn(&run), VISIBLE, "no before tile drawn again");
+        assert_eq!(run.worker.before.borrow().stopped, 0);
+
+        // Another photo while it is kept: dropped, as is its request.
+        run.before = BeforeUse::Kept;
+        run.key.photo = 2;
+        at += FRAME;
+        run.frame(at, true);
+        assert_eq!(run.worker.before.borrow().stopped, 1);
+        assert!(run.view.texture_of(Stream::Before, drawn[0]).is_none());
+    }
+
+    /// Closing the split (the view says Off) drops it even though the key
+    /// was used; and closing the photo stops the stream at once.
+    #[test]
+    fn closing_the_photo_stops_the_before_stream_at_once() {
+        let mut run = run_with_before();
+        run.view.clear(&run.worker);
+        assert_eq!(run.worker.before.borrow().stopped, 1);
+        assert!(run.view.before_doc().is_none());
+        let first = run.frames.last().unwrap().outcome.draw_before[0];
+        assert!(run.view.texture_of(Stream::Before, first).is_none());
+        // Not stopped again by the next frame that doesn't want it.
+        run.before = BeforeUse::Off;
+        run.frame(Duration::from_millis(800), true);
+        assert_eq!(run.worker.before.borrow().stopped, 1);
+    }
+
+    /// One upload budget a frame is shared by the two streams: the after
+    /// stream takes first, the before stream what is left; a frame that
+    /// used it all asks for another at once.
+    #[test]
+    fn the_two_streams_share_one_upload_budget() {
+        let mut run = Run::new(8, |_| Duration::ZERO);
+        run.before = BeforeUse::Shown;
+        run.frame(Duration::ZERO, false);
+        // Both streams now have all six visible tiles finished.
+        run.frame(FRAME, false);
+        let taken = |run: &Run| run.worker.state.borrow().taken + run.worker.before.borrow().taken;
+        assert_eq!(taken(&run), 8, "six after tiles and two before ones");
+        assert_eq!(run.worker.before.borrow().taken, 2);
+        assert_eq!(
+            run.frames.last().unwrap().outcome.repaint_after,
+            Some(Duration::ZERO)
+        );
+        run.frame(2 * FRAME, false);
+        assert_eq!(taken(&run), 12);
     }
 }

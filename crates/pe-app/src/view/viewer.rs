@@ -3,7 +3,7 @@
 //! 13b). The arithmetic is in small functions at the top, tested without a
 //! window.
 
-use crate::before_after::{Compare, Shown, Stream, sides};
+use crate::before_after::{Compare, Shown, Stream, before_use, sides};
 use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
 use crate::tools::ImageTool;
@@ -306,6 +306,10 @@ pub struct Viewer {
     histograms: HistogramAsk,
     /// The split view (Task 17).
     compare: Compare,
+    /// The before picture has been shown on this photo and is kept, even
+    /// when `\` is let go, until the split view is closed with the key up,
+    /// or the photo changes or closes.
+    before_kept: bool,
 }
 
 impl Viewer {
@@ -320,6 +324,7 @@ impl Viewer {
             fit_level: 0,
             histograms: HistogramAsk::default(),
             compare: Compare::default(),
+            before_kept: false,
         }
     }
 
@@ -373,9 +378,10 @@ impl Viewer {
         self.display = profile;
     }
 
-    /// No photo is open: frees every texture.
-    pub fn clear(&mut self) {
-        self.tiles.clear();
+    /// No photo is open: frees every texture, and tells the worker the
+    /// before picture is not wanted.
+    pub fn clear(&mut self, worker: &Worker) {
+        self.tiles.clear(worker);
         self.placement = Placement::default();
         self.layout = None;
         self.last_view = None;
@@ -384,6 +390,7 @@ impl Viewer {
         // The split view closes with the photo; the divider stays where it
         // was put.
         self.compare.split = false;
+        self.before_kept = false;
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
@@ -460,7 +467,11 @@ impl Viewer {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
                     moved = true;
                 }
-                Command::ToggleSplit => self.compare.split = !self.compare.split,
+                Command::ToggleSplit => {
+                    if self.compare.toggle_split(held) {
+                        self.before_kept = false;
+                    }
+                }
                 // The window acts on these; a turn re-fits through the layout.
                 Command::Open
                 | Command::RotateCw
@@ -512,6 +523,7 @@ impl Viewer {
         let view_moved = self.last_view != Some((t, viewport));
         self.last_view = Some((t, viewport));
         let shown = self.compare.shown(held);
+        let before = before_use(shown, &mut self.before_kept);
         let outcome = self.tiles.frame(
             &FrameInput {
                 now: Instant::now(),
@@ -531,7 +543,7 @@ impl Viewer {
                 levels,
                 visible: &visible,
                 uploads: UPLOADS_PER_FRAME,
-                before: shown != Shown::After,
+                before,
             },
             worker,
             &mut self.textures,

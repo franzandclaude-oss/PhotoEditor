@@ -1608,7 +1608,7 @@ impl eframe::App for PhotoEditorApp {
                         photo_open = true;
                     }
                     None => {
-                        self.viewer.clear();
+                        self.viewer.clear(self.session.worker());
                         ui.centered_and_justified(|ui| {
                             ui.label(
                                 RichText::new("No photo open. Open a scan, or drop a TIFF here.")

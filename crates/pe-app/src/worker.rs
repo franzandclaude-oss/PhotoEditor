@@ -578,14 +578,16 @@ impl Streams {
     }
 
     /// How many tiles `stream` may have in flight: the whole of
-    /// [`MAX_TILES_IN_FLIGHT`], or half while the other stream is in use
-    /// too.
+    /// [`MAX_TILES_IN_FLIGHT`], or half while the other stream has work
+    /// (tiles wanted, being drawn, or drawn and not yet taken). A stream
+    /// that is wanted but has nothing to do takes nothing from the other.
     fn cap(&self, stream: Stream) -> usize {
         let other = self.get(match stream {
             Stream::After => Stream::Before,
             Stream::Before => Stream::After,
         });
-        match other.in_use() {
+        let busy = other.in_use() && (!other.wanted.is_empty() || other.in_flight() > 0);
+        match busy {
             true => MAX_TILES_IN_FLIGHT / 2,
             false => MAX_TILES_IN_FLIGHT,
         }
@@ -2235,6 +2237,29 @@ mod tests {
         h.worker.stop_stream(Stream::Before);
         h.worker.want_tiles(&request(&photo, 2), &ids);
         h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
+    /// The cap is halved only while the other stream has work: once the
+    /// before side is drawn and taken, the after side has all of it.
+    #[test]
+    fn an_idle_stream_does_not_halve_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&before_request(&photo, 1), &ids[..4]);
+        h.wait_for_tiles_to_settle(4);
+        assert_eq!(h.worker.take_tiles_of(Stream::Before, usize::MAX).len(), 4);
+        // The before stream is still wanted (its request stands) but idle.
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
         assert_eq!(
             h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
             MAX_TILES_IN_FLIGHT

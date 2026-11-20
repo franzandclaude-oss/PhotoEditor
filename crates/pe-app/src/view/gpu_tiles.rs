@@ -87,10 +87,16 @@ impl<A: TextureAlloc> GpuTiles<A> {
     }
 
     /// Whether both streams are in use: each then holds at most half the
-    /// budget. Going back to one does not free anything by itself: the
+    /// budget, and is trimmed to it now. Going back to one does not free anything by itself: the
     /// caller forgets the stream it has stopped using.
     pub fn set_both_streams(&mut self, both: bool) {
         self.both = both;
+        // Each stream is cut back to its half at once, not at its next
+        // upload: an idle split view holds no more than the budget.
+        if both {
+            self.trim(Stream::After, None);
+            self.trim(Stream::Before, None);
+        }
     }
 
     /// Frees every texture of `stream`.
@@ -124,11 +130,17 @@ impl<A: TextureAlloc> GpuTiles<A> {
             },
         );
         self.held += bytes;
+        self.trim(stream, Some(key));
+    }
+
+    /// Frees the least recently drawn textures until `stream` is within
+    /// its budget, never the one `keep`.
+    fn trim(&mut self, stream: Stream, keep: Option<Key>) {
         while self.over_budget(stream) {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(k, _)| **k != key && (!self.both || k.0 == stream))
+                .filter(|(k, _)| Some(**k) != keep && (!self.both || k.0 == stream))
                 .min_by_key(|(_, entry)| entry.used.get())
                 .map(|(k, _)| *k);
             match oldest {
@@ -449,5 +461,22 @@ mod tests {
             tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
         }
         assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn starting_the_split_trims_each_stream_to_half_at_once() {
+        let one = texture_bytes(&tile(1, id(0)));
+        let mut alloc = Fake::default();
+        let mut tiles = GpuTiles::new(4 * one);
+        for tx in 0..4 {
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
+        }
+        assert_eq!(tiles.held_bytes(), 4 * one);
+        tiles.set_both_streams(true);
+        assert!(tiles.held_bytes() <= 2 * one, "{}", tiles.held_bytes());
+        assert_eq!(alloc.alive.get(), 2);
+        // Setting it again changes nothing more.
+        tiles.set_both_streams(true);
+        assert_eq!(tiles.len(), 2);
     }
 }

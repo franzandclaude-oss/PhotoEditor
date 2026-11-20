@@ -14,6 +14,33 @@ pub enum Stream {
     Before,
 }
 
+/// What a frame wants of the before stream (Task 17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BeforeUse {
+    /// Not in use, or put down: nothing is kept.
+    #[default]
+    Off,
+    /// Not shown now (`\` has been let go), but used on this photo: its
+    /// tiles, its request and its document are kept, so the next press
+    /// shows them at once.
+    Kept,
+    /// Shown: `\` is held, or the view is split.
+    Shown,
+}
+
+/// What the before stream is wanted for, given what the view shows and
+/// whether it has been shown on this photo (`kept`, which this sets).
+pub fn before_use(shown: Shown, kept: &mut bool) -> BeforeUse {
+    if shown != Shown::After {
+        *kept = true;
+    }
+    match (shown, *kept) {
+        (Shown::After, false) => BeforeUse::Off,
+        (Shown::After, true) => BeforeUse::Kept,
+        _ => BeforeUse::Shown,
+    }
+}
+
 /// The document the before side shows: `doc` with every tone group off.
 /// The film setup, the input profile and the turns are kept, so the
 /// picture differs from the after side only by the tone.
@@ -130,6 +157,13 @@ impl Compare {
         view.min.x + (self.divider * view.width()).clamp(low, high)
     }
 
+    /// The split view is opened or closed. Returns whether the before side
+    /// is let go: closed with `\` not held.
+    pub fn toggle_split(&mut self, held: bool) -> bool {
+        self.split = !self.split;
+        !self.split && !held
+    }
+
     /// The divider is dragged to `x`.
     pub fn drag_to(&mut self, x: f32, view: Rect) {
         let (low, high) = Self::limits(view);
@@ -186,5 +220,25 @@ mod tests {
         assert_eq!(before.geometry, Geometry { quarter_turns: 3 });
         assert_eq!(before.tone, pe_engine::Tone::default());
         assert!(before.tone.is_identity(false), "every tone group is off");
+    }
+
+    /// The before side, once shown, is kept when `\` is let go; closing
+    /// the split with the key up lets it go; closing it with the key held
+    /// does not.
+    #[test]
+    fn the_before_side_is_kept_until_the_split_is_closed_with_the_key_up() {
+        let mut kept = false;
+        assert_eq!(before_use(Shown::After, &mut kept), BeforeUse::Off);
+        assert_eq!(before_use(Shown::Before, &mut kept), BeforeUse::Shown);
+        assert_eq!(before_use(Shown::After, &mut kept), BeforeUse::Kept);
+        assert_eq!(before_use(Shown::Split, &mut kept), BeforeUse::Shown);
+
+        let mut compare = Compare::default();
+        assert!(!compare.toggle_split(false), "opening lets nothing go");
+        assert!(compare.split);
+        assert!(compare.toggle_split(false), "closed, key up");
+        assert!(!compare.split);
+        compare.toggle_split(false);
+        assert!(!compare.toggle_split(true), "closed with the key held");
     }
 }

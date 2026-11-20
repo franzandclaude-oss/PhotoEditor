@@ -38,6 +38,7 @@
 //! `--no-histogram` leaves the histogram out, to see what it
 //! costs the drag.
 
+use pe_app::before_after::BeforeUse;
 use pe_app::dirs::AppDirs;
 use pe_app::photo_state::DiskStore;
 use pe_app::test_support::NoTextures;
@@ -236,7 +237,7 @@ impl Viewing<'_> {
                 levels: fit.levels,
                 visible: &visible,
                 uploads: UPLOADS_PER_FRAME,
-                before: false,
+                before: BeforeUse::Off,
             },
             self.worker,
             &mut NoTextures,
