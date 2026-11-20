@@ -20,13 +20,15 @@ pub enum Command {
     Redo,
     /// The export window.
     Export,
+    /// Opens or closes the before-and-after split view (Task 17).
+    ToggleSplit,
 }
 
 /// Every shortcut and what it does. `+` is also accepted as `=`, the same
 /// key without Shift on most layouts. A press is given the first shortcut
 /// here that it matches, and Shift is ignored unless a shortcut asks for
 /// it, so Redo (Shift+Z) must come before Undo (Z).
-pub const SHORTCUTS: [(KeyboardShortcut, Command); 11] = [
+pub const SHORTCUTS: [(KeyboardShortcut, Command); 12] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
         Command::Open,
@@ -71,10 +73,18 @@ pub const SHORTCUTS: [(KeyboardShortcut, Command); 11] = [
         KeyboardShortcut::new(Modifiers::COMMAND, Key::E),
         Command::Export,
     ),
+    // Shift+\ is the pipe key to egui. The bare backslash is not here:
+    // holding it shows the before picture, read as a key held.
+    (
+        KeyboardShortcut::new(Modifiers::SHIFT, Key::Pipe),
+        Command::ToggleSplit,
+    ),
 ];
 
-/// What a key press asks for, if anything.
-fn command_for(event: &Event) -> Option<Command> {
+/// What a key press asks for, if anything. `typing`: a text field has the
+/// keyboard, so a shortcut that is only Shift and a key, which would type,
+/// is not one.
+fn command_for(event: &Event, typing: bool) -> Option<Command> {
     let Event::Key {
         key,
         modifiers,
@@ -86,6 +96,7 @@ fn command_for(event: &Event) -> Option<Command> {
     };
     SHORTCUTS
         .iter()
+        .filter(|(shortcut, _)| !typing || shortcut.modifiers.command)
         .find(|(shortcut, _)| {
             shortcut.logical_key == *key && modifiers.matches_logically(shortcut.modifiers)
         })
@@ -96,14 +107,23 @@ fn command_for(event: &Event) -> Option<Command> {
 /// press that is a shortcut is consumed, so nothing else sees it; every
 /// repeat counts.
 pub fn take_commands(input: &mut InputState) -> Vec<Command> {
+    take_commands_while(input, false)
+}
+
+/// [`take_commands`], where `typing` says a text field has the keyboard:
+/// a shortcut without Ctrl/Cmd (Shift+\) is then the field's own key, and
+/// is left alone.
+pub fn take_commands_while(input: &mut InputState, typing: bool) -> Vec<Command> {
     let mut commands = Vec::new();
-    input.events.retain(|event| match command_for(event) {
-        Some(command) => {
-            commands.push(command);
-            false
-        }
-        None => true,
-    });
+    input
+        .events
+        .retain(|event| match command_for(event, typing) {
+            Some(command) => {
+                commands.push(command);
+                false
+            }
+            None => true,
+        });
     commands
 }
 
@@ -198,6 +218,55 @@ mod tests {
         assert_eq!(
             commands_for(vec![press(Key::Plus, c), press(Key::Plus, c)]),
             [Command::ZoomIn, Command::ZoomIn]
+        );
+    }
+
+    fn commands_while(events: Vec<Event>, typing: bool) -> (Vec<Command>, usize) {
+        let ctx = Context::default();
+        ctx.begin_pass(RawInput {
+            events,
+            ..RawInput::default()
+        });
+        let commands = ctx.input_mut(|i| take_commands_while(i, typing));
+        let left = ctx.input(|i| i.events.len());
+        ctx.end_pass().textures_delta.clear();
+        (commands, left)
+    }
+
+    /// Shift+\ (which egui reports as the pipe key) opens and closes the
+    /// split view. The bare key is not a command: holding it is read as a
+    /// key held.
+    #[test]
+    fn shift_backslash_toggles_the_split_view() {
+        let shift = Modifiers::SHIFT;
+        assert_eq!(
+            commands_for(vec![press(Key::Pipe, shift)]),
+            [Command::ToggleSplit]
+        );
+        assert!(commands_for(vec![press(Key::Backslash, Modifiers::NONE)]).is_empty());
+        assert!(commands_for(vec![press(Key::Pipe, Modifiers::NONE)]).is_empty());
+        // Redo is still Shift+Cmd+Z, not this.
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(commands_for(vec![press(Key::Z, cs)]), [Command::Redo]);
+    }
+
+    /// While a text field has the keyboard, Shift+\ is the field's: no
+    /// command, and the press is left for it. The Ctrl/Cmd shortcuts still
+    /// work.
+    #[test]
+    fn shift_backslash_is_ignored_while_typing() {
+        let shift = Modifiers::SHIFT;
+        assert_eq!(
+            commands_while(vec![press(Key::Pipe, shift)], true),
+            (vec![], 1)
+        );
+        assert_eq!(
+            commands_while(vec![press(Key::Pipe, shift)], false),
+            (vec![Command::ToggleSplit], 0)
+        );
+        assert_eq!(
+            commands_while(vec![press(Key::Z, Modifiers::COMMAND)], true),
+            (vec![Command::Undo], 0)
         );
     }
 }

@@ -3,6 +3,7 @@
 //! pumps the session every frame, and draws what the session's view says,
 //! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
 
+use crate::before_after::key_held;
 use crate::debug::{Readout, edits_lines, screen_line};
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
@@ -37,7 +38,7 @@ use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
 use crate::session::{Action, CloseStep, Effect, Refusal, Session};
-use crate::shortcuts::{Command, take_commands};
+use crate::shortcuts::{Command, take_commands_while};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
 use crate::tools::{
@@ -45,7 +46,7 @@ use crate::tools::{
     eyedropper_in_use, image_tool, levels_change_actions,
 };
 use crate::view::gpu_tiles::texture_budget;
-use crate::view::viewer::{BACKGROUND, Viewer};
+use crate::view::viewer::{BACKGROUND, ViewOptions, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
 use pe_engine::{
@@ -172,7 +173,8 @@ fn action_for(command: Command) -> Option<Action> {
         | Command::Fit
         | Command::ActualPixels
         | Command::ZoomIn
-        | Command::ZoomOut => None,
+        | Command::ZoomOut
+        | Command::ToggleSplit => None,
     }
 }
 
@@ -1124,6 +1126,17 @@ impl PhotoEditorApp {
                 if ui.add_enabled(has_photo, egui::Button::new("+")).clicked() {
                     pressed.push(Command::ZoomIn);
                 }
+                // The before-and-after split view (Task 17).
+                if ui
+                    .add_enabled(
+                        has_photo,
+                        egui::Button::new("Before | After").selected(self.viewer.split()),
+                    )
+                    .on_hover_text("Split the view: before on the left, after on the right (Shift+\\). Hold \\ to see the whole picture as it was before.")
+                    .clicked()
+                {
+                    pressed.push(Command::ToggleSplit);
+                }
                 ui.separator();
                 let button = |ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str| {
                     ui.add_enabled(enabled, egui::Button::new(text))
@@ -1510,11 +1523,17 @@ impl eframe::App for PhotoEditorApp {
         }
 
         // While a name is being typed, the keys belong to the text box.
-        let mut commands = if self.version_dialog.is_some() || self.export_window.is_some() {
+        let dialog = self.version_dialog.is_some() || self.export_window.is_some();
+        // A text field that has the keyboard keeps Shift+\ and `\` too.
+        let typing = dialog || ctx.text_edit_focused();
+        let mut commands = if dialog {
             Vec::new()
         } else {
-            ctx.input_mut(take_commands)
+            ctx.input_mut(|input| take_commands_while(input, typing))
         };
+        // Holding `\` shows the before picture: a key held, read each
+        // frame, not a command.
+        let before_held = ctx.input(|input| key_held(input, typing));
         commands.extend(self.toolbar(ui, &mut effects));
         if commands.contains(&Command::Open) {
             self.open_dialog(&mut effects);
@@ -1572,7 +1591,10 @@ impl eframe::App for PhotoEditorApp {
                             self.session.worker(),
                             &commands,
                             image_tool(&photo.tool_uses, on_image),
-                            overlay,
+                            ViewOptions {
+                                clipping: overlay,
+                                held: before_held,
+                            },
                         );
                         histogram_wanted = out.wanted;
                         let eyedropper = eyedropper_in_use(&photo.tool_uses);
@@ -1755,6 +1777,7 @@ mod tests {
             Command::ActualPixels,
             Command::ZoomIn,
             Command::ZoomOut,
+            Command::ToggleSplit,
         ] {
             assert!(action_for(view_only).is_none(), "{view_only:?}");
         }

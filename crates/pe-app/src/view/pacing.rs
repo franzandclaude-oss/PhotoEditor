@@ -5,6 +5,7 @@
 //! the tests and the redraw bench drive it headlessly, with the time passed
 //! in.
 
+use crate::before_after::{BeforeCache, Stream};
 use crate::debug::FrameRate;
 use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
 use crate::view::viewer::coarser;
@@ -20,10 +21,13 @@ use std::time::{Duration, Instant};
 pub trait TileSource {
     /// Replaces the whole wanted list.
     fn want_tiles(&self, request: &TileRequest, ids: &[TileId]);
-    /// Up to `max` finished tiles, with their generation.
-    fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)>;
-    /// The tiles of the current generation that couldn't be drawn.
-    fn tile_failures(&self) -> Vec<TileFailure>;
+    /// Up to `max` finished tiles of `stream`, with their generation.
+    fn take_tiles(&self, stream: Stream, max: usize) -> Vec<(u64, DisplayTile)>;
+    /// The tiles of the current generation of `stream` that couldn't be
+    /// drawn.
+    fn tile_failures(&self, stream: Stream) -> Vec<TileFailure>;
+    /// `stream` is no longer wanted.
+    fn stop_stream(&self, stream: Stream);
 }
 
 impl TileSource for Worker {
@@ -31,12 +35,16 @@ impl TileSource for Worker {
         Worker::want_tiles(self, request, ids);
     }
 
-    fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
-        Worker::take_tiles(self, max)
+    fn take_tiles(&self, stream: Stream, max: usize) -> Vec<(u64, DisplayTile)> {
+        Worker::take_tiles_of(self, stream, max)
     }
 
-    fn tile_failures(&self) -> Vec<TileFailure> {
-        Worker::tile_failures(self)
+    fn tile_failures(&self, stream: Stream) -> Vec<TileFailure> {
+        Worker::tile_failures_of(self, stream)
+    }
+
+    fn stop_stream(&self, stream: Stream) {
+        Worker::stop_stream(self, stream);
     }
 }
 
@@ -79,6 +87,10 @@ pub struct FrameInput<'a> {
     pub visible: &'a dyn Fn(u8) -> Vec<TileId>,
     /// At most this many finished tiles are uploaded this frame.
     pub uploads: usize,
+    /// The before picture is wanted too (Task 17): `\` is held, or the
+    /// view is split. Off, the before stream is put down and its textures
+    /// freed.
+    pub before: bool,
 }
 
 /// What a frame did.
@@ -87,6 +99,9 @@ pub struct FrameOutcome {
     /// The tiles to paint, in order (later ones on top). Each is painted
     /// with [`TileView::texture`].
     pub draw: Vec<TileId>,
+    /// The same for the before stream, painted with
+    /// [`TileView::texture_of`]. Empty unless [`FrameInput::before`].
+    pub draw_before: Vec<TileId>,
     /// The generations started in this frame, oldest first.
     pub started: Vec<Started>,
     /// The generation resolved in this frame, if one was.
@@ -171,6 +186,34 @@ impl Default for PacingTimes {
     }
 }
 
+/// What the before stream's generation is drawn for. A tone change is not
+/// part of it: the before document is the same through a whole drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BeforeKey {
+    photo: u64,
+    version: usize,
+    display: u64,
+    linear: bool,
+    /// The before document's address; it is held alongside, so it cannot
+    /// be reused by another while it is compared.
+    doc: usize,
+}
+
+/// The before stream (Task 17): wanted while `\` is held or the view is
+/// split. It has its own generation, which changes only when its picture
+/// does, so it needs none of the after stream's pacing: it is drawn at the
+/// zoom's level, and not redrawn while an edit is dragged.
+#[derive(Default)]
+struct BeforeSide {
+    cache: BeforeCache,
+    /// The stream is in use: the worker has been asked for its tiles and
+    /// has not yet been told to stop.
+    on: bool,
+    generation: u64,
+    /// What the current generation is drawn for, and its document.
+    drawn_for: Option<(BeforeKey, Arc<EditDoc>)>,
+}
+
 /// The generation being drawn.
 struct Current {
     key: DrawKey,
@@ -220,6 +263,7 @@ struct Current {
 /// drag can go coarser after one slow edit.
 pub struct TileView<A: TextureAlloc> {
     gpu: GpuTiles<A>,
+    before: BeforeSide,
     times: PacingTimes,
     generation: u64,
     current: Option<Current>,
@@ -259,6 +303,7 @@ impl<A: TextureAlloc> TileView<A> {
     pub fn with_times(texture_budget: u64, times: PacingTimes) -> Self {
         TileView {
             gpu: GpuTiles::new(texture_budget),
+            before: BeforeSide::default(),
             times,
             generation: 0,
             current: None,
@@ -314,12 +359,41 @@ impl<A: TextureAlloc> TileView<A> {
 
     /// The texture to paint for `id`.
     pub fn texture(&self, id: TileId) -> Option<&A::Handle> {
-        self.gpu.best_for(self.generation, id)
+        self.texture_of(Stream::After, id)
+    }
+
+    /// The texture to paint for `id` from `stream`.
+    pub fn texture_of(&self, stream: Stream, id: TileId) -> Option<&A::Handle> {
+        let generation = match stream {
+            Stream::After => self.generation,
+            Stream::Before => self.before.generation,
+        };
+        self.gpu.best_for(stream, generation, id)
+    }
+
+    /// The generation of the before stream.
+    pub fn before_generation(&self) -> u64 {
+        self.before.generation
+    }
+
+    /// The before document being drawn, if the before stream is in use.
+    pub fn before_doc(&self) -> Option<&Arc<EditDoc>> {
+        self.before.drawn_for.as_ref().map(|(_, doc)| doc)
+    }
+
+    /// How many before documents have been built.
+    pub fn before_builds(&self) -> u64 {
+        self.before.cache.builds()
     }
 
     /// No photo is open: frees every texture.
     pub fn clear(&mut self) {
-        self.gpu.forget_older_than(u64::MAX);
+        self.gpu.forget_older_than(Stream::After, u64::MAX);
+        // The before stream's textures go too. It stays in use until a
+        // frame says it is not wanted, so the worker is told to stop it.
+        self.gpu.forget_older_than(Stream::Before, u64::MAX);
+        self.before.drawn_for = None;
+        self.before.cache.clear();
         self.current = None;
         self.waiting = None;
         self.latest = None;
@@ -433,19 +507,25 @@ impl<A: TextureAlloc> TileView<A> {
             }
         }
         if input.new_layout {
-            self.gpu.forget_older_than(self.generation);
+            self.gpu.forget_older_than(Stream::After, self.generation);
         }
 
         // Take what has finished. If a frame's worth was taken, more may be
         // waiting, and the worker won't wake the window for those.
-        let taken = source.take_tiles(input.uploads);
+        let taken = source.take_tiles(Stream::After, input.uploads);
         let more = input.uploads > 0 && taken.len() == input.uploads;
         for (made_for, tile) in taken {
             if made_for == self.generation {
                 let id = tile.id;
+                self.gpu.insert(
+                    Stream::After,
+                    self.generation,
+                    tile,
+                    alloc,
+                    input.key.linear,
+                );
                 self.gpu
-                    .insert(self.generation, tile, alloc, input.key.linear);
-                self.gpu.retire_older_than(self.generation, id);
+                    .retire_older_than(Stream::After, self.generation, id);
             }
         }
 
@@ -479,7 +559,7 @@ impl<A: TextureAlloc> TileView<A> {
                     .clone(),
             };
             let failures: Vec<TileFailure> = source
-                .tile_failures()
+                .tile_failures(Stream::After)
                 .into_iter()
                 .filter(|f| f.generation == generation)
                 .collect();
@@ -487,7 +567,7 @@ impl<A: TextureAlloc> TileView<A> {
             let missing: Vec<TileId> = ids
                 .iter()
                 .copied()
-                .filter(|id| !self.gpu.contains(generation, *id))
+                .filter(|id| !self.gpu.contains(Stream::After, generation, *id))
                 .collect();
             let unresolved: Vec<TileId> = missing
                 .iter()
@@ -552,6 +632,7 @@ impl<A: TextureAlloc> TileView<A> {
                     overlay: Overlay {
                         clipping: current.key.clipping,
                     },
+                    stream: Stream::After,
                 },
                 &unresolved,
             );
@@ -572,8 +653,102 @@ impl<A: TextureAlloc> TileView<A> {
         if more {
             outcome.repaint_after = Some(Duration::ZERO);
         }
-        outcome.draw = self.paint_order(input, &fine);
+        outcome.draw = self.paint_order(Stream::After, self.generation, input, &fine);
+        if self.before_frame(input, source, alloc, &fine, &mut outcome) {
+            outcome.repaint_after = Some(Duration::ZERO);
+        }
         outcome
+    }
+
+    /// The before stream's part of a frame: the same steps as the after
+    /// stream's, without its pacing. Returns whether finished tiles are
+    /// still waiting to be taken.
+    fn before_frame(
+        &mut self,
+        input: &FrameInput<'_>,
+        source: &impl TileSource,
+        alloc: &mut A,
+        fine: &[TileId],
+        outcome: &mut FrameOutcome,
+    ) -> bool {
+        if !input.before {
+            if self.before.on {
+                // Put down: nothing more is asked for, and what it holds
+                // is freed. The after side has the whole budget again.
+                self.before.on = false;
+                self.before.drawn_for = None;
+                self.before.cache.clear();
+                self.gpu.forget_stream(Stream::Before);
+                self.gpu.set_both_streams(false);
+                source.stop_stream(Stream::Before);
+            }
+            return false;
+        }
+        if !self.before.on {
+            self.before.on = true;
+            self.gpu.set_both_streams(true);
+        }
+        let key = &input.key;
+        let doc = Arc::clone(self.before.cache.get(key.photo, key.version, input.doc));
+        let drawn_for = BeforeKey {
+            photo: key.photo,
+            version: key.version,
+            display: key.display,
+            linear: key.linear,
+            doc: Arc::as_ptr(&doc) as usize,
+        };
+        let same = self
+            .before
+            .drawn_for
+            .as_ref()
+            .is_some_and(|(k, _)| *k == drawn_for);
+        if !same || input.new_layout {
+            self.before.generation += 1;
+            if input.new_layout {
+                self.gpu
+                    .forget_older_than(Stream::Before, self.before.generation);
+            }
+            self.before.drawn_for = Some((drawn_for, Arc::clone(&doc)));
+        }
+        let generation = self.before.generation;
+
+        let taken = source.take_tiles(Stream::Before, input.uploads);
+        let more = input.uploads > 0 && taken.len() == input.uploads;
+        for (made_for, tile) in taken {
+            if made_for == generation {
+                let id = tile.id;
+                self.gpu
+                    .insert(Stream::Before, generation, tile, alloc, key.linear);
+                self.gpu.retire_older_than(Stream::Before, generation, id);
+            }
+        }
+        let failed: HashSet<TileId> = source
+            .tile_failures(Stream::Before)
+            .into_iter()
+            .filter(|f| f.generation == generation)
+            .map(|f| f.id)
+            .collect();
+        let missing: Vec<TileId> = fine
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self.gpu.contains(Stream::Before, generation, *id) && !failed.contains(id)
+            })
+            .collect();
+        source.want_tiles(
+            &TileRequest {
+                generation,
+                renderer: input.renderer.clone(),
+                doc,
+                display: input.display.clone(),
+                // The plain before picture: no overlay on it.
+                overlay: Overlay::default(),
+                stream: Stream::Before,
+            },
+            &missing,
+        );
+        outcome.draw_before = self.paint_order(Stream::Before, generation, input, fine);
+        more
     }
 
     /// The tiles to paint. Each place on screen (a visible tile at the
@@ -582,12 +757,18 @@ impl<A: TextureAlloc> TileView<A> {
     /// newer generation, the finer if they are alike. They are painted
     /// oldest generation first, and coarser first within one, so the newest
     /// is on top wherever they overlap.
-    fn paint_order(&self, input: &FrameInput<'_>, fine: &[TileId]) -> Vec<TileId> {
+    fn paint_order(
+        &self,
+        stream: Stream,
+        generation: u64,
+        input: &FrameInput<'_>,
+        fine: &[TileId],
+    ) -> Vec<TileId> {
         let mut chosen: Vec<(u64, TileId)> = Vec::new();
         for &place in fine {
             let best = std::iter::once(place)
                 .chain(coarser(place, input.levels))
-                .filter_map(|id| self.gpu.newest(self.generation, id).map(|g| (g, id)))
+                .filter_map(|id| self.gpu.newest(stream, generation, id).map(|g| (g, id)))
                 .max_by_key(|(g, id)| (*g, Reverse(id.level)));
             if let Some(best) = best
                 && !chosen.contains(&best)
@@ -682,8 +863,22 @@ mod tests {
         asked: HashSet<u8>,
     }
 
+    /// The before stream of the stand-in: every tile is drawn at once.
+    #[derive(Default)]
+    struct FakeBefore {
+        generation: u64,
+        finished: Vec<(u64, TileId)>,
+        /// Every tile drawn, with its generation.
+        rendered: Vec<(u64, TileId)>,
+        /// Times the stream was put down.
+        stopped: usize,
+        /// Requests, as (generation, whether its overlay was on).
+        asked: Vec<(u64, bool)>,
+    }
+
     /// The worker, standing in: `threads` tiles at a time.
     struct FakeWorker {
+        before: RefCell<FakeBefore>,
         now: Cell<Duration>,
         threads: usize,
         cost: Cost,
@@ -736,6 +931,19 @@ mod tests {
 
     impl TileSource for FakeWorker {
         fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
+            if request.stream == Stream::Before {
+                let mut b = self.before.borrow_mut();
+                b.generation = request.generation;
+                b.asked.push((request.generation, request.overlay.clipping));
+                let generation = b.generation;
+                for id in ids {
+                    if !b.finished.iter().any(|f| f.1 == *id) {
+                        b.finished.push((generation, *id));
+                        b.rendered.push((generation, *id));
+                    }
+                }
+                return;
+            }
             let mut st = self.state.borrow_mut();
             if st.generation != request.generation {
                 st.generation = request.generation;
@@ -758,7 +966,29 @@ mod tests {
             self.dispatch(&mut st);
         }
 
-        fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
+        fn take_tiles(&self, stream: Stream, max: usize) -> Vec<(u64, DisplayTile)> {
+            if stream == Stream::Before {
+                let mut b = self.before.borrow_mut();
+                let current = b.generation;
+                b.finished.retain(|f| f.0 == current);
+                let count = max.min(b.finished.len());
+                return b
+                    .finished
+                    .drain(..count)
+                    .map(|(generation, id)| {
+                        // Marked apart from the after side's textures.
+                        let mut rgba = vec![0u8; 36];
+                        rgba[0] = 100 + generation as u8;
+                        let tile = DisplayTile {
+                            id,
+                            width: 1,
+                            height: 1,
+                            rgba,
+                        };
+                        (generation, tile)
+                    })
+                    .collect();
+            }
             let mut st = self.state.borrow_mut();
             let count = max.min(st.finished.len());
             st.finished
@@ -779,11 +1009,22 @@ mod tests {
                 .collect()
         }
 
-        fn tile_failures(&self) -> Vec<TileFailure> {
+        fn stop_stream(&self, stream: Stream) {
+            assert_eq!(stream, Stream::Before, "the after stream is never stopped");
+            let mut b = self.before.borrow_mut();
+            b.stopped += 1;
+            b.finished.clear();
+        }
+
+        fn tile_failures(&self, stream: Stream) -> Vec<TileFailure> {
+            if stream == Stream::Before {
+                return Vec::new();
+            }
             let st = self.state.borrow();
             st.failed
                 .iter()
                 .map(|id| TileFailure {
+                    stream: Stream::After,
                     generation: st.generation,
                     id: *id,
                     kind: TileFailureKind::Deterministic,
@@ -843,6 +1084,8 @@ mod tests {
         /// When the view asked to be looked at again.
         repaint_at: Option<Duration>,
         frames: Vec<Seen>,
+        /// The before picture is wanted too (Task 17).
+        before: bool,
     }
 
     impl Run {
@@ -854,7 +1097,9 @@ mod tests {
         fn by_generation(threads: usize, cost: impl Fn(u64, TileId) -> Duration + 'static) -> Self {
             Run {
                 view: TileView::new(1 << 30),
+                before: false,
                 worker: FakeWorker {
+                    before: RefCell::default(),
                     now: Cell::new(Duration::ZERO),
                     threads,
                     cost: Box::new(cost),
@@ -943,6 +1188,7 @@ mod tests {
                     levels: self.levels,
                     visible: &visible,
                     uploads: self.uploads,
+                    before: self.before,
                 },
                 &self.worker,
                 &mut Marked,
@@ -1764,5 +2010,190 @@ mod tests {
             let took = run.took(s.generation).unwrap();
             assert!(took == 48 * MS && took > SLOW_REDRAW, "{took:?}");
         }
+    }
+
+    // ------------------------------------------------- before and after
+
+    /// Every tile of the zoom's level on screen, as it is drawn.
+    const VISIBLE: usize = 6;
+
+    /// A run with the before picture wanted, settled.
+    fn run_with_before() -> Run {
+        let mut run = Run::new(4, |_| 5 * MS);
+        run.before = true;
+        run.settle();
+        run
+    }
+
+    fn before_drawn(run: &Run) -> usize {
+        run.worker.before.borrow().rendered.len()
+    }
+
+    /// A whole tone drag in the split view (100 documents) uses the one
+    /// before document and the one before generation, and draws no before
+    /// tile again after the first full draw: the before side is built
+    /// once, not once per after document.
+    #[test]
+    fn the_before_document_is_built_once() {
+        let mut run = run_with_before();
+        assert_eq!(before_drawn(&run), VISIBLE, "the first full draw");
+        let first = Arc::clone(run.view.before_doc().expect("a before document"));
+        let generation = run.view.before_generation();
+        assert!(generation > 0);
+        let after_generation = run.view.generation();
+        let mut at = Duration::from_millis(600);
+        for _ in 0..100 {
+            run.edit();
+            run.frame(at, false);
+            at += FRAME;
+        }
+        run.idle(at, at + Duration::from_millis(600));
+        // A hundred after documents were made, and drawn.
+        assert!(run.view.generation() > after_generation + 10);
+        // The before side never moved.
+        assert!(Arc::ptr_eq(run.view.before_doc().unwrap(), &first));
+        assert_eq!(run.view.before_generation(), generation);
+        assert_eq!(run.view.before_builds(), 1);
+        assert_eq!(
+            before_drawn(&run),
+            VISIBLE,
+            "no before tile was drawn again"
+        );
+        // The before picture is the document with the tone off.
+        assert_eq!(first.tone, pe_engine::Tone::default());
+    }
+
+    /// A change of anything the before side shows builds a new one and
+    /// draws it again; a tone change doesn't; a change of the screen's
+    /// profile draws both sides again.
+    #[test]
+    fn the_before_document_follows_film_profile_and_turns() {
+        let mut run = run_with_before();
+        let mut at = Duration::from_millis(600);
+        let mut next = |run: &mut Run, new_layout: bool| {
+            at += Duration::from_millis(100);
+            run.frame(at, new_layout);
+            run.idle(at + FRAME, at + Duration::from_millis(100));
+            at += Duration::from_millis(100);
+        };
+        let state = |run: &Run| {
+            (
+                Arc::clone(run.view.before_doc().unwrap()),
+                run.view.before_generation(),
+                run.view.generation(),
+                before_drawn(run),
+            )
+        };
+
+        let (doc0, gen0, _, drawn0) = state(&run);
+        // The film setup.
+        let mut doc = (*run.doc).clone();
+        doc.film.souped = true;
+        run.doc = Arc::new(doc);
+        next(&mut run, false);
+        let (doc1, gen1, _, drawn1) = state(&run);
+        assert!(!Arc::ptr_eq(&doc0, &doc1) && gen1 > gen0);
+        assert!(doc1.film.souped);
+        assert_eq!(drawn1, drawn0 + VISIBLE, "drawn again");
+
+        // The input profile.
+        let mut doc = (*run.doc).clone();
+        doc.input_profile = pe_engine::InputProfileChoice::AdobeRgb;
+        run.doc = Arc::new(doc);
+        next(&mut run, false);
+        let (doc2, gen2, _, drawn2) = state(&run);
+        assert!(!Arc::ptr_eq(&doc1, &doc2) && gen2 > gen1);
+        assert_eq!(doc2.input_profile, pe_engine::InputProfileChoice::AdobeRgb);
+        assert_eq!(drawn2, drawn1 + VISIBLE);
+
+        // A turn (which is a new layout).
+        let mut doc = (*run.doc).clone();
+        doc.geometry = pe_engine::Geometry { quarter_turns: 1 };
+        run.doc = Arc::new(doc);
+        next(&mut run, true);
+        let (doc3, gen3, _, drawn3) = state(&run);
+        assert!(!Arc::ptr_eq(&doc2, &doc3) && gen3 > gen2);
+        assert_eq!(doc3.geometry.quarter_turns, 1);
+        assert_eq!(drawn3, drawn2 + VISIBLE);
+
+        // A tone change leaves the before side alone.
+        let mut doc = (*run.doc).clone();
+        doc.tone.levels.master.gamma = 1.9;
+        run.doc = Arc::new(doc);
+        next(&mut run, false);
+        let (doc4, gen4, _, drawn4) = state(&run);
+        assert!(Arc::ptr_eq(&doc3, &doc4) && gen4 == gen3 && drawn4 == drawn3);
+
+        // Another photo, or version, is a new one too.
+        run.key.version = 1;
+        next(&mut run, false);
+        let (doc5, gen5, _, drawn5) = state(&run);
+        assert!(!Arc::ptr_eq(&doc4, &doc5) && gen5 > gen4);
+        assert_eq!(drawn5, drawn4 + VISIBLE);
+
+        // The screen's profile: both sides are drawn again.
+        let after_gen = run.view.generation();
+        run.key.display += 1;
+        next(&mut run, false);
+        let (doc6, gen6, after6, drawn6) = state(&run);
+        assert!(after6 > after_gen, "the after side starts again");
+        assert!(gen6 > gen5, "and so does the before side");
+        assert!(Arc::ptr_eq(&doc5, &doc6), "from the same document");
+        assert_eq!(drawn6, drawn5 + VISIBLE);
+    }
+
+    /// Each stream paints its own textures, and a before tile that hasn't
+    /// come is not painted from the after side.
+    #[test]
+    fn each_stream_paints_its_own_textures() {
+        let run = run_with_before();
+        let last = run.frames.last().unwrap();
+        assert_eq!(last.outcome.draw.len(), VISIBLE);
+        assert_eq!(last.outcome.draw_before.len(), VISIBLE);
+        for id in &last.outcome.draw {
+            let after = *run.view.texture_of(Stream::After, *id).unwrap();
+            assert!(after < 100, "an after texture: {after}");
+        }
+        for id in &last.outcome.draw_before {
+            let before = *run.view.texture_of(Stream::Before, *id).unwrap();
+            assert!(before >= 100, "a before texture: {before}");
+        }
+        // A tile nobody asked for in either stream has no texture.
+        assert!(run.view.texture_of(Stream::Before, id(0, 9, 9)).is_none());
+    }
+
+    /// Closing the split (or letting go of the key): the before stream is
+    /// put down and its textures freed; the after picture, still all
+    /// there, is shown at once, with nothing asked of the worker.
+    #[test]
+    fn releasing_the_before_view_shows_after_at_once() {
+        let mut run = run_with_before();
+        let started = run.started().len();
+        let drawn = run.frames.last().unwrap().outcome.draw.clone();
+        run.before = false;
+        run.frame(Duration::from_millis(700), false);
+        let last = run.frames.last().unwrap();
+        assert_eq!(run.worker.before.borrow().stopped, 1);
+        assert!(last.outcome.draw_before.is_empty());
+        assert!(run.view.texture_of(Stream::Before, drawn[0]).is_none());
+        assert_eq!(last.outcome.draw, drawn, "the after picture is all there");
+        assert_eq!(run.started().len(), started, "no new generation");
+        assert!(last.painted.iter().all(|(_, g)| *g < 100));
+        // It is put down once, not every frame.
+        run.frame(Duration::from_millis(720), false);
+        assert_eq!(run.worker.before.borrow().stopped, 1);
+    }
+
+    /// The before side has no clipping overlay, whatever the after side
+    /// has.
+    #[test]
+    fn the_before_stream_never_has_the_clipping_overlay() {
+        let mut run = Run::new(4, |_| 5 * MS);
+        run.before = true;
+        run.key.clipping = true;
+        run.settle();
+        let asked = run.worker.before.borrow().asked.clone();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|(_, clipping)| !clipping), "{asked:?}");
     }
 }

@@ -25,6 +25,7 @@
 //! - **Wanting a tile does not keep a photo alive.** Only a tile that is
 //!   being drawn holds the renderer, and only until it has finished.
 
+use crate::before_after::Stream;
 use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
@@ -231,6 +232,9 @@ pub struct TileRequest {
     /// What is drawn over each tile (Task 12). Part of the request, so a
     /// change of it is a new generation and the tiles are drawn again.
     pub overlay: Overlay,
+    /// Which picture it is for (Task 17): the edited one, or the one with
+    /// every tone group off. Each stream has its own generations.
+    pub stream: Stream,
 }
 
 /// Something the background has to report.
@@ -348,6 +352,8 @@ type TileHook = dyn Fn(TileId) -> Result<(), EngineError> + Send + Sync;
 pub struct WorkerStats {
     /// Tiles drawn.
     pub tiles_rendered: u64,
+    /// Of those, the tiles of the before stream (Task 17).
+    pub before_tiles_rendered: u64,
     /// Tiles that couldn't be drawn.
     pub tiles_failed: u64,
     /// Tiles that were started but found stale, and so were not drawn.
@@ -427,6 +433,8 @@ impl TileFailureKind {
 /// asked for (B7). It is not tried again in that generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileFailure {
+    /// The stream it was asked for in (Task 17).
+    pub stream: Stream,
     pub generation: u64,
     pub id: TileId,
     pub kind: TileFailureKind,
@@ -473,13 +481,14 @@ impl Failed {
 
     /// Grouped by reason, in the order the reasons were first seen, so
     /// the top bar's lines keep their places from frame to frame.
-    fn list(&self, generation: u64) -> Vec<TileFailure> {
+    fn list(&self, stream: Stream, generation: u64) -> Vec<TileFailure> {
         let mut ids: Vec<(&TileId, &usize)> = self.ids.iter().collect();
         ids.sort_by_key(|(id, at)| (**at, id.level, id.ty, id.tx));
         ids.into_iter()
             .map(|(id, at)| {
                 let (kind, message) = &self.reasons[*at];
                 TileFailure {
+                    stream,
                     generation,
                     id: *id,
                     kind: *kind,
@@ -528,12 +537,58 @@ struct Tiles {
     finished: Vec<(u64, DisplayTile)>,
     /// Failed in the current generation: not tried again until the next.
     failed: Failed,
-    paused: bool,
 }
 
 impl Tiles {
     fn in_flight(&self) -> usize {
         self.rendering.len() + self.finished.len()
+    }
+
+    /// Something is wanted of this stream: it is in use.
+    fn in_use(&self) -> bool {
+        self.request.is_some()
+    }
+}
+
+/// The tile state of both streams (Task 17), kept under one lock.
+#[derive(Default)]
+struct Streams {
+    after: Tiles,
+    before: Tiles,
+    paused: bool,
+}
+
+impl Streams {
+    fn of(&mut self, stream: Stream) -> &mut Tiles {
+        match stream {
+            Stream::After => &mut self.after,
+            Stream::Before => &mut self.before,
+        }
+    }
+
+    fn get(&self, stream: Stream) -> &Tiles {
+        match stream {
+            Stream::After => &self.after,
+            Stream::Before => &self.before,
+        }
+    }
+
+    fn rendering(&self) -> usize {
+        self.after.rendering.len() + self.before.rendering.len()
+    }
+
+    /// How many tiles `stream` may have in flight: the whole of
+    /// [`MAX_TILES_IN_FLIGHT`], or half while the other stream is in use
+    /// too.
+    fn cap(&self, stream: Stream) -> usize {
+        let other = self.get(match stream {
+            Stream::After => Stream::Before,
+            Stream::Before => Stream::After,
+        });
+        match other.in_use() {
+            true => MAX_TILES_IN_FLIGHT / 2,
+            false => MAX_TILES_IN_FLIGHT,
+        }
     }
 }
 
@@ -627,11 +682,12 @@ struct Shared {
     done: Mutex<Vec<Done>>,
     load: Mutex<LoadSlot>,
     load_wanted: Condvar,
-    tiles: Mutex<Tiles>,
+    tiles: Mutex<Streams>,
     thumbs: Mutex<Thumbs>,
     histograms: Mutex<Histograms>,
     markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
+    before_tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
     /// Which way the last tile drawn went to the screen (Task 9).
@@ -720,11 +776,12 @@ impl Worker {
             done: Mutex::new(Vec::new()),
             load: Mutex::new(LoadSlot::default()),
             load_wanted: Condvar::new(),
-            tiles: Mutex::new(Tiles::default()),
+            tiles: Mutex::new(Streams::default()),
             thumbs: Mutex::new(Thumbs::default()),
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
+            before_tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
             screen_path: Mutex::new(None),
@@ -1028,12 +1085,14 @@ impl Worker {
         slot.pending = None;
     }
 
-    /// Replaces the whole wanted list. Tiles no longer wanted are dropped
-    /// before they run; a tile already being drawn, finished and waiting,
-    /// or failed, for the same generation is not started again.
+    /// Replaces the whole wanted list of the request's stream, and of that
+    /// stream only. Tiles no longer wanted are dropped before they run; a
+    /// tile already being drawn, finished and waiting, or failed, for the
+    /// same generation is not started again.
     pub fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
         {
-            let mut tiles = lock(&self.shared.tiles);
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(request.stream);
             if tiles.request.is_none() || tiles.generation != request.generation {
                 tiles.generation = request.generation;
                 // Finished tiles of an older generation will never be
@@ -1059,11 +1118,18 @@ impl Worker {
         dispatch(&self.shared);
     }
 
-    /// Up to `max` finished tiles, with their generation. Tiles not taken
-    /// stay counted against [`MAX_TILES_IN_FLIGHT`].
+    /// Up to `max` finished tiles of the after stream, with their
+    /// generation. Tiles not taken stay counted against
+    /// [`MAX_TILES_IN_FLIGHT`].
     pub fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
+        self.take_tiles_of(Stream::After, max)
+    }
+
+    /// Up to `max` finished tiles of `stream`, with their generation.
+    pub fn take_tiles_of(&self, stream: Stream, max: usize) -> Vec<(u64, DisplayTile)> {
         let taken: Vec<_> = {
-            let mut tiles = lock(&self.shared.tiles);
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(stream);
             let count = max.min(tiles.finished.len());
             tiles.finished.drain(..count).collect()
         };
@@ -1073,10 +1139,26 @@ impl Worker {
         taken
     }
 
+    /// `stream` is no longer wanted: what it has waiting is dropped, what
+    /// is being drawn for it is thrown away when done, and the other
+    /// stream has the whole of the in-flight cap again.
+    pub fn stop_stream(&self, stream: Stream) {
+        {
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(stream);
+            tiles.wanted.clear();
+            tiles.finished.clear();
+            tiles.failed.clear();
+            tiles.request = None;
+        }
+        dispatch(&self.shared);
+    }
+
     #[doc(hidden)]
     pub fn stats(&self) -> WorkerStats {
         WorkerStats {
             tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
+            before_tiles_rendered: self.shared.before_tiles_rendered.load(Ordering::SeqCst),
             tiles_failed: self.shared.tiles_failed.load(Ordering::SeqCst),
             tiles_skipped: self.shared.tiles_skipped.load(Ordering::SeqCst),
         }
@@ -1086,8 +1168,14 @@ impl Worker {
     /// One entry per failed tile, grouped by reason in the order the
     /// reasons were first seen.
     pub fn tile_failures(&self) -> Vec<TileFailure> {
-        let tiles = lock(&self.shared.tiles);
-        tiles.failed.list(tiles.generation)
+        self.tile_failures_of(Stream::After)
+    }
+
+    /// [`Worker::tile_failures`] for one stream.
+    pub fn tile_failures_of(&self, stream: Stream) -> Vec<TileFailure> {
+        let streams = lock(&self.shared.tiles);
+        let tiles = streams.get(stream);
+        tiles.failed.list(stream, tiles.generation)
     }
 
     /// Which way the last tile drawn went to the screen (Task 9): `None`
@@ -1098,11 +1186,12 @@ impl Worker {
 
     #[doc(hidden)]
     pub fn tile_counts(&self) -> TileCounts {
-        let tiles = lock(&self.shared.tiles);
+        let streams = lock(&self.shared.tiles);
+        let (a, b) = (&streams.after, &streams.before);
         TileCounts {
-            wanted: tiles.wanted.len(),
-            rendering: tiles.rendering.len(),
-            finished: tiles.finished.len(),
+            wanted: a.wanted.len() + b.wanted.len(),
+            rendering: a.rendering.len() + b.rendering.len(),
+            finished: a.finished.len() + b.finished.len(),
         }
     }
 
@@ -1166,9 +1255,12 @@ impl Drop for Worker {
         self.shared.load_wanted.notify_all();
         drop(slot);
         // Nothing more will be wanted.
-        let mut tiles = lock(&self.shared.tiles);
-        tiles.wanted.clear();
-        tiles.request = None;
+        let mut streams = lock(&self.shared.tiles);
+        for stream in [Stream::After, Stream::Before] {
+            let tiles = streams.of(stream);
+            tiles.wanted.clear();
+            tiles.request = None;
+        }
     }
 }
 
@@ -1598,37 +1690,48 @@ fn make_one_thumb(shared: &Arc<Shared>, path: PathBuf) {
 
 fn dispatch(shared: &Arc<Shared>) {
     loop {
-        let (generation, id) = {
-            let mut tiles = lock(&shared.tiles);
+        let (stream, generation, id) = {
+            let mut streams = lock(&shared.tiles);
             // Only when a thread is free for it: see the module's notes.
-            if tiles.paused
-                || tiles.in_flight() >= MAX_TILES_IN_FLIGHT
-                || tiles.rendering.len() >= shared.pool.current_num_threads()
-            {
+            if streams.paused || streams.rendering() >= shared.pool.current_num_threads() {
                 return;
             }
+            // The stream with fewer tiles being drawn goes first, the
+            // after stream when they are level, so neither starves the
+            // other; a stream is skipped when it has nothing wanted or has
+            // reached its share of the cap.
+            let mut order = [Stream::After, Stream::Before];
+            order.sort_by_key(|s| streams.get(*s).rendering.len());
+            let Some(stream) = order.into_iter().find(|s| {
+                let tiles = streams.get(*s);
+                !tiles.wanted.is_empty() && tiles.in_flight() < streams.cap(*s)
+            }) else {
+                return;
+            };
+            let tiles = streams.of(stream);
             let Some(id) = tiles.wanted.pop_front() else {
                 return;
             };
             let generation = tiles.generation;
             tiles.rendering.insert((generation, id));
-            (generation, id)
+            (stream, generation, id)
         };
         let for_tile = Arc::clone(shared);
         shared
             .pool
-            .spawn(move || render_tile(&for_tile, generation, id));
+            .spawn(move || render_tile(&for_tile, stream, generation, id));
     }
 }
 
 /// Draws one tile, unless it has gone stale since it was handed to the
 /// pool: then it returns at once, and is never drawn and thrown away.
-fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
+fn render_tile(shared: &Arc<Shared>, stream: Stream, generation: u64, id: TileId) {
     if let Some(starts) = &shared.hooks.tile_job_starts {
         starts(id);
     }
     let request = {
-        let tiles = lock(&shared.tiles);
+        let mut streams = lock(&shared.tiles);
+        let tiles = streams.of(stream);
         (tiles.generation == generation)
             .then(|| tiles.request.clone())
             .flatten()
@@ -1652,6 +1755,9 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
                         tile
                     }),
             };
+            if drawn.is_ok() && stream == Stream::Before {
+                shared.before_tiles_rendered.fetch_add(1, Ordering::SeqCst);
+            }
             let count = match drawn {
                 Ok(_) => &shared.tiles_rendered,
                 Err(_) => &shared.tiles_failed,
@@ -1665,11 +1771,12 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
         }
     };
     {
-        let mut tiles = lock(&shared.tiles);
+        let mut streams = lock(&shared.tiles);
+        let tiles = streams.of(stream);
         tiles.rendering.remove(&(generation, id));
         // A result for an older generation is nobody's: neither kept nor
-        // reported.
-        if tiles.generation == generation {
+        // reported. Nor is one for a stream that has been put down.
+        if tiles.generation == generation && tiles.in_use() {
             match drawn {
                 Some(Ok(tile)) => tiles.finished.push((generation, tile)),
                 Some(Err(error)) => tiles.failed.insert(id, &error),
@@ -1836,6 +1943,16 @@ mod tests {
             doc: Arc::clone(photo.state.doc()),
             display: IccProfile::srgb(),
             overlay: Overlay::default(),
+            stream: Stream::After,
+        }
+    }
+
+    /// A request for the before picture of `photo`.
+    fn before_request(photo: &LoadedPhoto, generation: u64) -> TileRequest {
+        TileRequest {
+            doc: Arc::new(crate::before_after::before_doc(photo.state.doc())),
+            stream: Stream::Before,
+            ..request(photo, generation)
         }
     }
 
@@ -2044,6 +2161,86 @@ mod tests {
         );
     }
 
+    /// The two streams are kept apart (Task 17): a request for one never
+    /// cancels, clears or renumbers the other's, however they are
+    /// interleaved, and each hands over its own tiles under its own
+    /// generation.
+    #[test]
+    fn two_streams_never_cancel_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.pause_tiles(true);
+        // Both streams ask, turn and turn about, each in its own
+        // generation numbers (both start at 1: they do not meet).
+        h.worker.want_tiles(&request(&photo, 1), &ids[..6]);
+        h.worker
+            .want_tiles(&before_request(&photo, 1), &ids[10..16]);
+        h.worker.want_tiles(&request(&photo, 1), &ids[..6]);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..6]);
+        h.worker
+            .want_tiles(&before_request(&photo, 1), &ids[10..16]);
+        h.worker.want_tiles(&request(&photo, 3), &ids[..6]);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(12);
+
+        let after = h.worker.take_tiles_of(Stream::After, usize::MAX);
+        let before = h.worker.take_tiles_of(Stream::Before, usize::MAX);
+        assert_eq!(after.len(), 6, "after: {after:?}");
+        assert!(after.iter().all(|(generation, _)| *generation == 3));
+        assert_eq!(before.len(), 6, "before: {before:?}");
+        assert!(before.iter().all(|(generation, _)| *generation == 1));
+        let mut got: Vec<_> = before.iter().map(|(_, tile)| tile.id).collect();
+        got.sort_by_key(|id| id.tx);
+        assert_eq!(got, ids[10..16]);
+        // A newer generation of one does not touch the other.
+        h.worker
+            .want_tiles(&before_request(&photo, 2), &ids[10..12]);
+        h.worker.want_tiles(&request(&photo, 4), &ids[..2]);
+        h.wait_for_tiles_to_settle(4);
+        assert_eq!(h.worker.take_tiles_of(Stream::Before, usize::MAX).len(), 2);
+        assert_eq!(h.worker.take_tiles_of(Stream::After, usize::MAX).len(), 2);
+    }
+
+    /// While both streams are wanted each may have half of the in-flight
+    /// cap; with only the after stream wanted it has all of it, as before.
+    #[test]
+    fn the_in_flight_cap_is_split_while_both_streams_are_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.worker.want_tiles(&before_request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(h.worker.stats().tiles_rendered, MAX_TILES_IN_FLIGHT as u64);
+        let half = MAX_TILES_IN_FLIGHT / 2;
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            half
+        );
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::Before, usize::MAX).len(),
+            half
+        );
+
+        // The before stream is put down: the after stream has the whole
+        // cap again.
+        h.worker.stop_stream(Stream::Before);
+        h.worker.want_tiles(&request(&photo, 2), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
     #[test]
     fn dropping_a_photo_frees_its_scan() {
         let dir = tempfile::tempdir().unwrap();
@@ -2191,6 +2388,7 @@ mod tests {
         assert_eq!(
             h.worker.tile_failures(),
             vec![TileFailure {
+                stream: Stream::After,
                 generation: 1,
                 id: ids[1],
                 kind: TileFailureKind::Deterministic,
@@ -2243,7 +2441,7 @@ mod tests {
         failed.insert(id(0), &EngineError::OutOfRange);
         let reasons = |failed: &Failed| {
             let mut seen: Vec<Arc<str>> = Vec::new();
-            for failure in failed.list(1) {
+            for failure in failed.list(Stream::After, 1) {
                 if !seen.contains(&failure.message) {
                     seen.push(failure.message);
                 }
@@ -2299,6 +2497,7 @@ mod tests {
         assert_eq!(
             h.worker.tile_failures(),
             vec![TileFailure {
+                stream: Stream::After,
                 generation: 1,
                 id: past,
                 kind: TileFailureKind::Deterministic,

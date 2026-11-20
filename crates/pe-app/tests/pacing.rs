@@ -153,6 +153,8 @@ struct Viewing {
     doc: Arc<EditDoc>,
     gamma: f32,
     frames: Vec<FrameOutcome>,
+    /// The before picture is wanted too (Task 17).
+    before: bool,
 }
 
 impl Viewing {
@@ -174,6 +176,7 @@ impl Viewing {
             doc: Arc::clone(photo.state.doc()),
             gamma: 1.0,
             frames: Vec::new(),
+            before: false,
         }
     }
 
@@ -205,6 +208,7 @@ impl Viewing {
                 levels: photo.scan.level_count(),
                 visible: &visible,
                 uploads: 8,
+                before: self.before,
             },
             &h.worker,
             &mut NoTextures,
@@ -256,6 +260,62 @@ impl Viewing {
     fn is_resolved(&self, generation: u64) -> bool {
         self.resolved().any(|r| r.generation == generation)
     }
+}
+
+/// In the split view, on the real worker, a tone drag draws the after side
+/// again at every step and the before side not at all: the before tiles
+/// are drawn once, and the before document stays the same.
+#[test]
+fn a_tone_drag_in_the_split_view_never_redraws_the_before_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = strip(dir.path());
+    let h = Harness::new(WorkerHooks::default());
+    let photo = h.open(&path);
+    let tiles = level0_tiles(&photo).len();
+    let mut v = Viewing::never_coarser(&photo);
+    v.before = true;
+
+    v.until(&h, &photo, "both sides to be drawn", |v| {
+        v.view.sharp() && h.worker.stats().before_tiles_rendered == tiles as u64
+    });
+    let first = Arc::clone(v.view.before_doc().unwrap());
+    let generation = v.view.before_generation();
+    let after_generation = v.view.generation();
+
+    for _ in 0..100 {
+        v.edit();
+        v.frame(&h, &photo);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let drawn_for = v.view.generation();
+    v.until(&h, &photo, "the last edit to be drawn", |v| {
+        v.view.sharp() && v.is_resolved(v.view.generation())
+    });
+
+    assert!(
+        v.view.generation() > after_generation,
+        "the after side moved"
+    );
+    assert!(drawn_for > after_generation);
+    assert!(Arc::ptr_eq(v.view.before_doc().unwrap(), &first));
+    assert_eq!(v.view.before_generation(), generation);
+    assert_eq!(
+        h.worker.stats().before_tiles_rendered,
+        tiles as u64,
+        "a before tile was drawn again"
+    );
+    // The before picture is on screen, from its own stream.
+    assert_eq!(v.last().draw_before.len(), tiles);
+
+    // Closing the split puts the stream down.
+    v.before = false;
+    v.frame(&h, &photo);
+    assert!(v.last().draw_before.is_empty());
+    assert_eq!(
+        h.worker
+            .tile_failures_of(pe_app::before_after::Stream::Before),
+        []
+    );
 }
 
 #[test]
@@ -476,6 +536,7 @@ fn the_overlay_is_part_of_the_tile_request_so_tiles_redraw_when_it_toggles() {
                 levels: photo.scan.level_count(),
                 visible: &visible,
                 uploads: 8,
+                before: false,
             },
             &h.worker,
             &mut Pixels,

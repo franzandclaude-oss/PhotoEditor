@@ -236,6 +236,7 @@ impl Viewing<'_> {
                 levels: fit.levels,
                 visible: &visible,
                 uploads: UPLOADS_PER_FRAME,
+                before: false,
             },
             self.worker,
             &mut NoTextures,

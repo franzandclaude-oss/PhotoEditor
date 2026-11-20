@@ -9,6 +9,7 @@ pub mod app;
 #[cfg(test)]
 extern crate self as pe_app;
 pub mod autosave;
+pub mod before_after;
 pub mod debug;
 pub mod dirs;
 pub mod disk_writer;

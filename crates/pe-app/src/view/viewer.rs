@@ -3,6 +3,7 @@
 //! 13b). The arithmetic is in small functions at the top, tested without a
 //! window.
 
+use crate::before_after::{Compare, Shown, Stream, sides};
 use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
 use crate::tools::ImageTool;
@@ -10,7 +11,9 @@ use crate::view::gpu_tiles::TextureAlloc;
 use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
 use crate::worker::{TileFailure, Worker};
-use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Stroke, pos2, vec2,
+};
 use pe_color::IccProfile;
 use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
 use std::sync::Arc;
@@ -28,6 +31,19 @@ pub const ZOOM_STEP: f32 = 1.25;
 /// Behind the photo: a neutral grey, so it does not tint how the photo
 /// looks.
 pub const BACKGROUND: Color32 = Color32::from_gray(38);
+
+/// Half the width, in points, of the split divider's strip that can be
+/// grabbed.
+const DIVIDER_GRAB: f32 = 6.0;
+
+/// A small label on a dark ground, `pos` being its `anchor` corner.
+fn badge(painter: &egui::Painter, pos: egui::Pos2, anchor: Align2, text: &str) {
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), Color32::WHITE);
+    let rect = anchor.anchor_size(pos, galley.size() + vec2(12.0, 6.0));
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
+    painter.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+}
 
 /// Finished tiles uploaded per frame; the rest wait with the worker.
 const UPLOADS_PER_FRAME: usize = 8;
@@ -288,6 +304,8 @@ pub struct Viewer {
     /// The level a fit view of the window uses, as of the last frame.
     fit_level: u8,
     histograms: HistogramAsk,
+    /// The split view (Task 17).
+    compare: Compare,
 }
 
 impl Viewer {
@@ -301,7 +319,13 @@ impl Viewer {
             display: IccProfile::srgb(),
             fit_level: 0,
             histograms: HistogramAsk::default(),
+            compare: Compare::default(),
         }
+    }
+
+    /// Whether the before-and-after split view is open.
+    pub fn split(&self) -> bool {
+        self.compare.split
     }
 
     /// The zoom on screen (physical pixels per photo pixel), once a photo
@@ -357,13 +381,20 @@ impl Viewer {
         self.last_view = None;
         self.fit_level = 0;
         self.histograms = HistogramAsk::default();
+        // The split view closes with the photo; the divider stays where it
+        // was put.
+        self.compare.split = false;
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
     /// mouse. `tool` is what a press on the photo is for now, and
-    /// `clipping` whether the clipping overlay is drawn over the tiles
-    /// (Task 12; the overlay is part of the tile request, so a change of
-    /// it draws the tiles again).
+    /// `options.clipping` whether the clipping overlay is drawn over the
+    /// tiles (Task 12; the overlay is part of the tile request, so a change
+    /// of it draws the tiles again).
+    ///
+    /// `options.held`: `\` is held, so the whole view shows the before picture, and
+    /// the tools on the image do nothing (Task 17). In the split view they
+    /// act on the right (after) side only.
     ///
     /// Returns the histogram wanted, when the visible tiles of the photo's
     /// document have all just arrived (for the session to ask for, Task
@@ -377,8 +408,9 @@ impl Viewer {
         worker: &Worker,
         commands: &[Command],
         tool: ImageTool,
-        clipping: bool,
+        options: ViewOptions,
     ) -> ViewerOutput {
+        let ViewOptions { clipping, held } = options;
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, BACKGROUND);
@@ -428,6 +460,7 @@ impl Viewer {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
                     moved = true;
                 }
+                Command::ToggleSplit => self.compare.split = !self.compare.split,
                 // The window acts on these; a turn re-fits through the layout.
                 Command::Open
                 | Command::RotateCw
@@ -478,6 +511,7 @@ impl Viewer {
         let visible = |level: u8| visible_tiles(renderer, doc, &t, viewport, level);
         let view_moved = self.last_view != Some((t, viewport));
         self.last_view = Some((t, viewport));
+        let shown = self.compare.shown(held);
         let outcome = self.tiles.frame(
             &FrameInput {
                 now: Instant::now(),
@@ -497,6 +531,7 @@ impl Viewer {
                 levels,
                 visible: &visible,
                 uploads: UPLOADS_PER_FRAME,
+                before: shown != Shown::After,
             },
             worker,
             &mut self.textures,
@@ -534,7 +569,7 @@ impl Viewer {
                 pos2(at(rect.min.x, r[2]), at(rect.min.y, r[3])),
             )
         };
-        let draw = |id: TileId, handle: &egui::TextureHandle| {
+        let draw = |painter: &egui::Painter, id: TileId, handle: &egui::TextureHandle| {
             let [tw, th] = tile_size(id, level_size(id.level));
             let screen = t.tile_screen_rect(id.level, id.tx, id.ty, tw, th, false);
             let [u0, v0, u1, v1] = ViewTransform::tile_uv_rect(tw, th);
@@ -546,10 +581,76 @@ impl Viewer {
             );
         };
 
-        for id in outcome.draw {
-            if let Some(handle) = self.tiles.texture(id) {
-                draw(id, handle);
+        // The divider, in the split view: a thin strip that is dragged. It
+        // is on a whole physical pixel, so the two sides meet without a
+        // seam.
+        let mut divider_x = self.compare.divider_x(rect);
+        let mut divider_busy = false;
+        if shown == Shown::Split {
+            let strip = Rect::from_min_max(
+                pos2(divider_x - DIVIDER_GRAB, rect.min.y),
+                pos2(divider_x + DIVIDER_GRAB, rect.max.y),
+            );
+            let handle = ui.interact(strip, ui.scope_id().with("split divider"), Sense::drag());
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
+            if handle.dragged()
+                && let Some(at) = handle.interact_pointer_pos()
+            {
+                self.compare.drag_to(at.x, rect);
+            }
+            divider_busy = handle.hovered() || handle.dragged();
+            divider_x = self.compare.divider_x(rect);
+            divider_x = (divider_x * ppp).round() / ppp;
+        }
+
+        // Each part of the view from its own stream; the before side is
+        // never painted from the after stream, nor the after from the
+        // before.
+        for (stream, clip) in sides(shown, rect, divider_x) {
+            let painter = painter.with_clip_rect(clip);
+            let ids = match stream {
+                Stream::After => &outcome.draw,
+                Stream::Before => &outcome.draw_before,
+            };
+            for id in ids {
+                if let Some(handle) = self.tiles.texture_of(stream, *id) {
+                    draw(&painter, *id, handle);
+                }
+            }
+        }
+        if shown == Shown::Split {
+            let line = Stroke::new(2.0, Color32::from_white_alpha(200));
+            painter.line_segment(
+                [pos2(divider_x, rect.min.y), pos2(divider_x, rect.max.y)],
+                line,
+            );
+            painter.circle(
+                pos2(divider_x, rect.center().y),
+                9.0,
+                Color32::from_black_alpha(160),
+                line,
+            );
+            badge(
+                &painter,
+                pos2(divider_x - 8.0, rect.min.y + 8.0),
+                Align2::RIGHT_TOP,
+                "Before",
+            );
+            badge(
+                &painter,
+                pos2(divider_x + 8.0, rect.min.y + 8.0),
+                Align2::LEFT_TOP,
+                "After",
+            );
+        } else if shown == Shown::Before {
+            badge(
+                &painter,
+                pos2(rect.min.x + 8.0, rect.min.y + 8.0),
+                Align2::LEFT_TOP,
+                "Before",
+            );
         }
         self.placement.transform = Some(t);
 
@@ -559,7 +660,14 @@ impl Viewer {
         // the curve marker (Task 14).
         let mut click = None;
         let mut hover = None;
-        if !space && let Some(at) = response.hover_pos() {
+        // Only the after picture takes them: not while `\` is held, not on
+        // the before side of the split, nor on its divider.
+        let on_after = |at: egui::Pos2| match shown {
+            Shown::After => true,
+            Shown::Before => false,
+            Shown::Split => at.x >= divider_x + DIVIDER_GRAB && !divider_busy,
+        };
+        if !space && let Some(at) = response.hover_pos().filter(|at| on_after(*at)) {
             let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
             let under = click_on_image(&t, screen, image, level_for(t.zoom, levels));
             if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
@@ -582,6 +690,15 @@ impl Viewer {
     }
 }
 
+/// What the window asks of the viewer each frame, besides the tool.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewOptions {
+    /// The clipping overlay is drawn over the tiles (Task 12).
+    pub clipping: bool,
+    /// `\` is held (Task 17).
+    pub held: bool,
+}
+
 /// What a frame of the viewer asks of the window.
 #[derive(Debug, Default)]
 pub struct ViewerOutput {
@@ -600,6 +717,8 @@ pub struct ViewerOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::before_after::{Compare, Shown, Stream, key_held, sides};
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
 
     fn fit_for(viewport: [f32; 2]) -> ViewTransform {
         ViewTransform::fit([2272, 1511], viewport)
@@ -823,5 +942,131 @@ mod tests {
     fn edge_tiles_are_smaller() {
         assert_eq!(tile_size(id(0, 0, 0), [1100, 700]), [TILE, TILE]);
         assert_eq!(tile_size(id(0, 2, 1), [1100, 700]), [76, 188]);
+    }
+
+    // ------------------------------------------ before and after
+
+    fn key_event(key: Key, pressed: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// One real pass with `events`: whether `\` is held after it.
+    fn held_after(ctx: &Context, events: Vec<Event>, typing: bool) -> bool {
+        held_with(ctx, events, typing, Modifiers::NONE)
+    }
+
+    fn held_with(
+        ctx: &Context,
+        mut events: Vec<Event>,
+        typing: bool,
+        modifiers: Modifiers,
+    ) -> bool {
+        events.insert(0, Event::ModifiersChanged(modifiers));
+        ctx.begin_pass(RawInput {
+            events,
+            ..RawInput::default()
+        });
+        let held = ctx.input(|i| key_held(i, typing));
+        ctx.end_pass().textures_delta.clear();
+        held
+    }
+
+    /// Holding `\` shows the before side; letting go shows the after side
+    /// (or the split) in the very same frame, with nothing to wait for. It
+    /// is a key held, not a command, and is ignored while typing.
+    #[test]
+    fn releasing_the_key_shows_after_at_once() {
+        let ctx = Context::default();
+        let plain = Compare::default();
+        let split = Compare {
+            split: true,
+            ..Compare::default()
+        };
+        assert!(!held_after(&ctx, vec![], false));
+        assert_eq!(plain.shown(false), Shown::After);
+
+        let held = held_after(&ctx, vec![key_event(Key::Backslash, true)], false);
+        assert!(held);
+        assert_eq!(plain.shown(held), Shown::Before);
+        assert_eq!(split.shown(held), Shown::Before, "the whole view");
+        // Still down on the next frames.
+        assert!(held_after(&ctx, vec![], false));
+
+        let held = held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+        assert!(!held);
+        assert_eq!(plain.shown(held), Shown::After);
+        assert_eq!(split.shown(held), Shown::Split);
+
+        // A text field has the keyboard: the key is the field's.
+        assert!(!held_after(
+            &ctx,
+            vec![key_event(Key::Backslash, true)],
+            true
+        ));
+        held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+
+        // With Shift it is the split view's key, not this one.
+        let shifted = Event::Key {
+            key: Key::Backslash,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
+        assert!(!held_with(&ctx, vec![shifted], false, Modifiers::SHIFT));
+        held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+    }
+
+    /// The split view draws the left of the divider from the before
+    /// stream and the right from the after stream; a held key draws the
+    /// whole view from the before stream; otherwise the after stream draws
+    /// it all.
+    #[test]
+    fn split_draws_each_side_from_its_own_stream() {
+        let view = Rect::from_min_max(pos2(100.0, 20.0), pos2(1100.0, 620.0));
+        let compare = Compare {
+            split: true,
+            ..Compare::default()
+        };
+        // The divider starts in the middle.
+        let x = compare.divider_x(view);
+        assert_eq!(x, 600.0);
+        assert_eq!(
+            sides(Shown::Split, view, x),
+            [
+                (
+                    Stream::Before,
+                    Rect::from_min_max(pos2(100.0, 20.0), pos2(600.0, 620.0))
+                ),
+                (
+                    Stream::After,
+                    Rect::from_min_max(pos2(600.0, 20.0), pos2(1100.0, 620.0))
+                ),
+            ]
+        );
+        assert_eq!(sides(Shown::Before, view, x), [(Stream::Before, view)]);
+        assert_eq!(sides(Shown::After, view, x), [(Stream::After, view)]);
+
+        // Dragged, the divider follows the pointer, and is kept so that
+        // both sides stay visible.
+        let mut compare = compare;
+        compare.drag_to(400.0, view);
+        assert_eq!(compare.divider_x(view), 400.0);
+        compare.drag_to(-50.0, view);
+        let left = compare.divider_x(view);
+        assert!(left > 100.0 && left < 200.0, "{left}");
+        compare.drag_to(5000.0, view);
+        let right = compare.divider_x(view);
+        assert!(right < 1100.0 && right > 1000.0, "{right}");
+        // A narrow view: still inside it.
+        let narrow = Rect::from_min_max(pos2(0.0, 0.0), pos2(30.0, 30.0));
+        compare.drag_to(-9.0, narrow);
+        assert!((0.0..=30.0).contains(&compare.divider_x(narrow)));
     }
 }

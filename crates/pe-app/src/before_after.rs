@@ -1,0 +1,190 @@
+//! Before and after (plan, Task 17): the document the "before" side shows,
+//! kept while nothing it depends on changes; which side the view shows;
+//! and how the split view is divided.
+
+use eframe::egui::{InputState, Key, Rect, pos2};
+use pe_engine::{EditDoc, Tone};
+use std::sync::Arc;
+
+/// Which picture a tile belongs to: the edited one, or the one with every
+/// tone group off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stream {
+    After,
+    Before,
+}
+
+/// The document the before side shows: `doc` with every tone group off.
+/// The film setup, the input profile and the turns are kept, so the
+/// picture differs from the after side only by the tone.
+pub fn before_doc(doc: &EditDoc) -> EditDoc {
+    EditDoc {
+        film: doc.film.clone(),
+        input_profile: doc.input_profile.clone(),
+        geometry: doc.geometry.clone(),
+        tone: Tone::default(),
+    }
+}
+
+/// The before document, kept as an `Arc` under what it depends on: the
+/// photo and its opening, the version, and the film setup, input profile
+/// and turns of the document. A tone change is none of those, so a whole
+/// tone drag uses the one `Arc` (and the before tiles drawn from it are
+/// never drawn again); a change of any of them builds a new one.
+#[derive(Default)]
+pub struct BeforeCache {
+    built: Option<Built>,
+    builds: u64,
+}
+
+struct Built {
+    photo: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+}
+
+impl BeforeCache {
+    /// The before document for `doc`, the document of `version` of the
+    /// opening `photo`: the one kept if nothing it shows has changed, else
+    /// a new one. (Compared field by field, so a frame clones nothing.)
+    pub fn get(&mut self, photo: u64, version: usize, doc: &EditDoc) -> &Arc<EditDoc> {
+        let kept = self.built.as_ref().is_some_and(|b| {
+            b.photo == photo
+                && b.version == version
+                && b.doc.film == doc.film
+                && b.doc.input_profile == doc.input_profile
+                && b.doc.geometry == doc.geometry
+        });
+        if !kept {
+            self.builds += 1;
+            self.built = Some(Built {
+                photo,
+                version,
+                doc: Arc::new(before_doc(doc)),
+            });
+        }
+        &self.built.as_ref().expect("just built").doc
+    }
+
+    /// How many have been built.
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
+    pub fn clear(&mut self) {
+        self.built = None;
+    }
+}
+
+/// What the whole view shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    After,
+    /// `\` is held: the before picture, all of the view.
+    Before,
+    Split,
+}
+
+/// The least of the view, in points, that each side of the divider keeps.
+const MIN_SIDE: f32 = 48.0;
+
+/// The split view's state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compare {
+    pub split: bool,
+    /// Where the divider is, as a fraction of the view's width.
+    pub divider: f32,
+}
+
+impl Default for Compare {
+    fn default() -> Self {
+        Compare {
+            split: false,
+            divider: 0.5,
+        }
+    }
+}
+
+impl Compare {
+    /// What the view shows: the before picture while the key is held,
+    /// else the split view if it is open, else the after picture.
+    pub fn shown(&self, held: bool) -> Shown {
+        match (held, self.split) {
+            (true, _) => Shown::Before,
+            (false, true) => Shown::Split,
+            (false, false) => Shown::After,
+        }
+    }
+
+    /// The least and most the divider may be from `view`'s left edge, so
+    /// that both sides stay visible (in a view too narrow for that, the
+    /// middle).
+    fn limits(view: Rect) -> (f32, f32) {
+        let margin = MIN_SIDE.min(view.width() / 2.0);
+        (margin, view.width() - margin)
+    }
+
+    /// Where the divider is on screen, in `view`.
+    pub fn divider_x(&self, view: Rect) -> f32 {
+        let (low, high) = Self::limits(view);
+        view.min.x + (self.divider * view.width()).clamp(low, high)
+    }
+
+    /// The divider is dragged to `x`.
+    pub fn drag_to(&mut self, x: f32, view: Rect) {
+        let (low, high) = Self::limits(view);
+        if view.width() > 0.0 {
+            self.divider = (x - view.min.x).clamp(low, high) / view.width();
+        }
+    }
+}
+
+/// Whether `\` is held now, and so the whole view shows the before side.
+/// Read each frame as a key held, not taken as a command. Not while a text
+/// field has the keyboard (`typing`): the key is then the field's.
+pub fn key_held(input: &InputState, typing: bool) -> bool {
+    !typing && !input.modifiers.shift && input.key_down(Key::Backslash)
+}
+
+/// The parts of `view` to draw, each from its own stream: the left of the
+/// divider from the before stream and the right from the after stream in
+/// the split view, else all of it from one.
+pub fn sides(shown: Shown, view: Rect, divider_x: f32) -> Vec<(Stream, Rect)> {
+    match shown {
+        Shown::After => vec![(Stream::After, view)],
+        Shown::Before => vec![(Stream::Before, view)],
+        Shown::Split => vec![
+            (
+                Stream::Before,
+                Rect::from_min_max(view.min, pos2(divider_x, view.max.y)),
+            ),
+            (
+                Stream::After,
+                Rect::from_min_max(pos2(divider_x, view.min.y), view.max),
+            ),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pe_engine::{Geometry, InputProfileChoice, ScanType};
+
+    #[test]
+    fn before_document_keeps_film_profile_and_turns() {
+        let mut doc = EditDoc::default();
+        doc.film.souped = true;
+        doc.film.scan_type = ScanType::RawNegative;
+        doc.input_profile = InputProfileChoice::AdobeRgb;
+        doc.geometry = Geometry { quarter_turns: 3 };
+        doc.tone.levels.master.gamma = 1.7;
+        doc.tone.saturation.saturation = 40.0;
+        let before = before_doc(&doc);
+        assert_eq!(before.film, doc.film);
+        assert_eq!(before.input_profile, InputProfileChoice::AdobeRgb);
+        assert_eq!(before.geometry, Geometry { quarter_turns: 3 });
+        assert_eq!(before.tone, pe_engine::Tone::default());
+        assert!(before.tone.is_identity(false), "every tone group is off");
+    }
+}

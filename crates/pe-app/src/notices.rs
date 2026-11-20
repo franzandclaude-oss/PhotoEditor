@@ -85,6 +85,7 @@ mod tests {
 
     fn failure(generation: u64, tx: u32, message: &str) -> TileFailure {
         TileFailure {
+            stream: crate::before_after::Stream::After,
             generation,
             id: pe_engine::TileId {
                 level: 0,
