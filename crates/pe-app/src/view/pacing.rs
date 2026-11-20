@@ -28,6 +28,8 @@ pub trait TileSource {
     fn tile_failures(&self, stream: Stream) -> Vec<TileFailure>;
     /// `stream` is no longer wanted.
     fn stop_stream(&self, stream: Stream);
+    /// How many finished tiles of `stream` are waiting to be taken.
+    fn finished_waiting(&self, stream: Stream) -> usize;
 }
 
 impl TileSource for Worker {
@@ -45,6 +47,10 @@ impl TileSource for Worker {
 
     fn stop_stream(&self, stream: Stream) {
         Worker::stop_stream(self, stream);
+    }
+
+    fn finished_waiting(&self, stream: Stream) -> usize {
+        Worker::finished_waiting(self, stream)
     }
 }
 
@@ -214,6 +220,8 @@ struct BeforeSide {
     drawn_for: Option<(BeforeKey, Arc<EditDoc>)>,
     /// The tiles of the current generation that couldn't be drawn.
     failures: Vec<TileFailure>,
+    /// The worker may have tiles of it wanted and not yet started.
+    queued: bool,
 }
 
 impl BeforeSide {
@@ -222,6 +230,7 @@ impl BeforeSide {
         self.on = false;
         self.drawn_for = None;
         self.failures.clear();
+        self.queued = false;
         self.cache.clear();
     }
 }
@@ -372,7 +381,9 @@ impl<A: TextureAlloc> TileView<A> {
         self.sharp
     }
 
-    /// The texture to paint for `id`.
+    /// The texture to paint for `id` from the after stream. For tests: the
+    /// app uses [`TileView::texture_of`].
+    #[doc(hidden)]
     pub fn texture(&self, id: TileId) -> Option<&A::Handle> {
         self.texture_of(Stream::After, id)
     }
@@ -384,6 +395,13 @@ impl<A: TextureAlloc> TileView<A> {
             Stream::Before => self.before.generation,
         };
         self.gpu.best_for(stream, generation, id)
+    }
+
+    /// Whether a texture of `id` is held for `stream`, without counting it
+    /// as drawn. For tests.
+    #[doc(hidden)]
+    pub fn holds(&self, stream: Stream, id: TileId) -> bool {
+        self.gpu.newest(stream, u64::MAX, id).is_some()
     }
 
     /// The generation of the before stream.
@@ -529,9 +547,18 @@ impl<A: TextureAlloc> TileView<A> {
 
         // Take what has finished. If a frame's worth was taken, more may be
         // waiting, and the worker won't wake the window for those.
-        let taken = source.take_tiles(Stream::After, input.uploads);
-        let more = input.uploads > 0 && taken.len() == input.uploads;
-        // The before stream has what is left of the frame's uploads.
+        // While the before stream has finished tiles waiting, two uploads
+        // are kept for it; it also has what the after stream leaves.
+        let reserve = match self.before.on {
+            true => source
+                .finished_waiting(Stream::Before)
+                .min(BEFORE_UPLOADS)
+                .min(input.uploads),
+            false => 0,
+        };
+        let after_share = input.uploads - reserve;
+        let taken = source.take_tiles(Stream::After, after_share);
+        let more = after_share > 0 && taken.len() == after_share;
         let uploads_left = input.uploads - taken.len();
         for (made_for, tile) in taken {
             if made_for == self.generation {
@@ -672,11 +699,26 @@ impl<A: TextureAlloc> TileView<A> {
         if more {
             outcome.repaint_after = Some(Duration::ZERO);
         }
-        outcome.draw = self.paint_order(Stream::After, self.generation, input, &fine);
         if self.before_frame(input, source, alloc, &fine, uploads_left, &mut outcome) {
             outcome.repaint_after = Some(Duration::ZERO);
         }
+        // After the before stream's uploads and trimming, so that nothing
+        // listed here has been freed since.
+        outcome.draw = self.paint_order(Stream::After, self.generation, input, &fine);
         outcome
+    }
+
+    /// A request for the before stream: its own generation and document,
+    /// and no overlay on the plain before picture.
+    fn before_request(input: &FrameInput<'_>, generation: u64, doc: &Arc<EditDoc>) -> TileRequest {
+        TileRequest {
+            generation,
+            renderer: input.renderer.clone(),
+            doc: Arc::clone(doc),
+            display: input.display.clone(),
+            overlay: Overlay::default(),
+            stream: Stream::Before,
+        }
     }
 
     /// Takes up to `budget` finished tiles of the before stream and uploads
@@ -741,14 +783,27 @@ impl<A: TextureAlloc> TileView<A> {
                 source.stop_stream(Stream::Before);
                 return false;
             }
-            // Kept: what is in flight still lands, and nothing new is
-            // asked for.
+            // Kept: no reserve is held for it; the one budget is shared,
+            // least recently used out first, and the kept tiles are used
+            // least.
+            self.gpu.set_both_streams(false);
+            // The tiles not yet started are dropped, once, by an empty
+            // wanted list. What is in flight still lands, and the request
+            // stands, so the next press finds what is there.
+            if self.before.queued
+                && let Some((_, doc)) = &self.before.drawn_for
+            {
+                self.before.queued = false;
+                source.want_tiles(
+                    &Self::before_request(input, self.before.generation, doc),
+                    &[],
+                );
+            }
             return self.take_before(source, alloc, budget, key.linear);
         }
-        if !self.before.on {
-            self.before.on = true;
-            self.gpu.set_both_streams(true);
-        }
+        self.before.on = true;
+        // Shown: half of the budget is the before side's own again.
+        self.gpu.set_both_streams(true);
         let doc = Arc::clone(self.before.cache.get(key.photo, key.version, input.doc));
         let drawn_for = BeforeKey {
             photo: key.photo,
@@ -786,18 +841,8 @@ impl<A: TextureAlloc> TileView<A> {
                 !self.gpu.contains(Stream::Before, generation, *id) && !failed.contains(id)
             })
             .collect();
-        source.want_tiles(
-            &TileRequest {
-                generation,
-                renderer: input.renderer.clone(),
-                doc,
-                display: input.display.clone(),
-                // The plain before picture: no overlay on it.
-                overlay: Overlay::default(),
-                stream: Stream::Before,
-            },
-            &missing,
-        );
+        source.want_tiles(&Self::before_request(input, generation, &doc), &missing);
+        self.before.queued = true;
         outcome.draw_before = self.paint_order(Stream::Before, generation, input, fine);
         more
     }
@@ -831,6 +876,10 @@ impl<A: TextureAlloc> TileView<A> {
         chosen.into_iter().map(|(_, id)| id).collect()
     }
 }
+
+/// How many of a frame's uploads are kept for the before stream while it
+/// has finished tiles waiting.
+const BEFORE_UPLOADS: usize = 2;
 
 /// The shortest wait before another look.
 const MIN_WAIT: Duration = Duration::from_millis(1);
@@ -931,8 +980,10 @@ mod tests {
         failed: Vec<TileId>,
         /// Tiles that fail when drawn.
         breaks: Vec<TileId>,
-        /// Tiles handed over to the viewer, by stream.
+        /// Tiles handed over to the viewer.
         taken: usize,
+        /// How many tiles each request asked for, in order.
+        wanted: Vec<usize>,
     }
 
     /// The worker, standing in: `threads` tiles at a time.
@@ -997,6 +1048,7 @@ mod tests {
                 }
                 b.generation = request.generation;
                 b.asked.push((request.generation, request.overlay.clipping));
+                b.wanted.push(ids.len());
                 let generation = b.generation;
                 for id in ids {
                     if b.failed.contains(id) {
@@ -1083,6 +1135,16 @@ mod tests {
             let mut b = self.before.borrow_mut();
             b.stopped += 1;
             b.finished.clear();
+        }
+
+        fn finished_waiting(&self, stream: Stream) -> usize {
+            match stream {
+                Stream::After => self.state.borrow().finished.len(),
+                Stream::Before => {
+                    let b = self.before.borrow();
+                    b.finished.iter().filter(|f| f.0 == b.generation).count()
+                }
+            }
         }
 
         fn tile_failures(&self, stream: Stream) -> Vec<TileFailure> {
@@ -2352,8 +2414,9 @@ mod tests {
         assert!(run.view.texture_of(Stream::Before, drawn[0]).is_none());
     }
 
-    /// Closing the split (the view says Off) drops it even though the key
-    /// was used; and closing the photo stops the stream at once.
+    /// Closing the photo stops the before stream at once, and frees its
+    /// textures; the next frame, which doesn't want it, does not stop it
+    /// again.
     #[test]
     fn closing_the_photo_stops_the_before_stream_at_once() {
         let mut run = run_with_before();
@@ -2387,5 +2450,91 @@ mod tests {
         );
         run.frame(2 * FRAME, false);
         assert_eq!(taken(&run), 12);
+    }
+
+    /// Let go of the key: the tiles not yet started are dropped, once, by
+    /// an empty wanted list; the request stands and the stream is kept.
+    #[test]
+    fn keeping_the_before_side_empties_its_queue_once() {
+        let mut run = run_with_before();
+        let asks = run.worker.before.borrow().wanted.len();
+        run.before = BeforeUse::Kept;
+        run.frame(Duration::from_millis(700), false);
+        run.frame(Duration::from_millis(720), false);
+        let wanted = run.worker.before.borrow().wanted.clone();
+        assert_eq!(wanted.len(), asks + 1, "asked once on letting go");
+        assert_eq!(wanted.last(), Some(&0));
+        assert_eq!(run.worker.before.borrow().stopped, 0);
+    }
+
+    /// While the before stream has finished tiles waiting, two of a
+    /// frame's uploads are kept for it, so a long after backlog can't
+    /// starve it; the after stream has the rest, and what the before
+    /// stream leaves.
+    #[test]
+    fn the_after_backlog_cannot_starve_the_before_stream() {
+        let mut run = Run::new(8, |_| Duration::ZERO);
+        run.uploads = 4;
+        run.before = BeforeUse::Shown;
+        run.frame(Duration::ZERO, false);
+        // Six tiles of each are finished; four uploads a frame.
+        run.frame(FRAME, false);
+        assert_eq!(run.worker.state.borrow().taken, 2, "after: the rest");
+        assert_eq!(run.worker.before.borrow().taken, 2, "before: its two");
+        // With nothing of the before side waiting, the after side has all.
+        let mut run = Run::new(8, |_| Duration::ZERO);
+        run.uploads = 4;
+        run.frame(Duration::ZERO, false);
+        run.frame(FRAME, false);
+        assert_eq!(run.worker.state.borrow().taken, 4);
+    }
+
+    /// While the before side is only kept (the key is up), it holds no
+    /// reserve: one budget is shared, the least recently used out first,
+    /// so what is on screen (drawn every frame) is never trimmed for it.
+    #[test]
+    fn a_kept_before_side_is_the_first_to_go_when_space_runs_short() {
+        let side = u64::from(1 + 2 * pe_engine::GUTTER);
+        let one = side * side * 4;
+        let mut run = Run::new(4, |_| 5 * MS);
+        // Room for twelve tiles: six of each side, exactly, while both
+        // are shown.
+        run.view = TileView::new(12 * one);
+        run.before = BeforeUse::Shown;
+        run.settle();
+        let before_ids = visible_panned(0, LEVEL);
+        let kept = |run: &Run| {
+            before_ids
+                .iter()
+                .filter(|id| run.view.holds(Stream::Before, **id))
+                .count()
+        };
+        assert_eq!(kept(&run), VISIBLE);
+
+        // The key is let go; the after side then pans to six new tiles,
+        // which with its six old ones fill the whole budget.
+        run.before = BeforeUse::Kept;
+        let mut at = Duration::from_millis(600);
+        run.frame(at, false);
+        assert_eq!(kept(&run), VISIBLE, "nothing is trimmed by letting go");
+        run.pan = 3;
+        run.moved = true;
+        at += FRAME;
+        run.frame(at, false);
+        run.idle(at + FRAME, at + Duration::from_millis(400));
+        let new_after = visible_panned(3, LEVEL)
+            .iter()
+            .filter(|id| run.view.texture_of(Stream::After, **id).is_some())
+            .count();
+        assert_eq!(new_after, VISIBLE, "the after side has what it needs");
+        assert_eq!(kept(&run), 0, "the kept before tiles went first");
+        assert!(run.view.texture_of(Stream::After, before_ids[0]).is_some());
+
+        // Pressing again: the worker is asked for what is missing, in the
+        // same before generation.
+        let generation = run.view.before_generation();
+        run.before = BeforeUse::Shown;
+        run.frame(at + Duration::from_millis(500), false);
+        assert_eq!(run.view.before_generation(), generation);
     }
 }

@@ -87,9 +87,14 @@ impl<A: TextureAlloc> GpuTiles<A> {
     }
 
     /// Whether both streams are in use: each then holds at most half the
-    /// budget, and is trimmed to it now. Going back to one does not free anything by itself: the
-    /// caller forgets the stream it has stopped using.
+    /// budget, and is trimmed to it now. Going back to one does not free
+    /// anything by itself: the caller forgets the stream it has stopped
+    /// using, or leaves its textures to be freed, least recently used
+    /// first, as the one budget fills.
     pub fn set_both_streams(&mut self, both: bool) {
+        if self.both == both {
+            return;
+        }
         self.both = both;
         // Each stream is cut back to its half at once, not at its next
         // upload: an idle split view holds no more than the budget.

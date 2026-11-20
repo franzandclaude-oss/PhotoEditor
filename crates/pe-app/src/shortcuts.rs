@@ -119,7 +119,12 @@ pub fn take_commands_while(input: &mut InputState, typing: bool) -> Vec<Command>
         .events
         .retain(|event| match command_for(event, typing) {
             Some(command) => {
-                commands.push(command);
+                // Holding Shift+\ must not flip the split many times a
+                // second: its repeats are consumed and do nothing.
+                let repeat = matches!(event, Event::Key { repeat: true, .. });
+                if !(repeat && command == Command::ToggleSplit) {
+                    commands.push(command);
+                }
                 false
             }
             None => true,
@@ -231,6 +236,29 @@ mod tests {
         let left = ctx.input(|i| i.events.len());
         ctx.end_pass().textures_delta.clear();
         (commands, left)
+    }
+
+    /// A repeat of Shift+\ (the keys held down) toggles the split only
+    /// once.
+    #[test]
+    fn a_repeat_of_shift_backslash_toggles_only_once() {
+        let shift = Modifiers::SHIFT;
+        let repeat = Event::Key {
+            key: Key::Pipe,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: shift,
+        };
+        let (commands, left) =
+            commands_while(vec![press(Key::Pipe, shift), repeat.clone(), repeat], false);
+        assert_eq!(commands, [Command::ToggleSplit]);
+        assert_eq!(left, 0, "the repeats are consumed too");
+        // Zoom and the rest still repeat.
+        assert_eq!(
+            commands_for(vec![press(Key::Plus, Modifiers::COMMAND); 2]).len(),
+            2
+        );
     }
 
     /// Shift+\ (which egui reports as the pipe key) opens and closes the

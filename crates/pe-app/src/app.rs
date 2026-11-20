@@ -3,7 +3,7 @@
 //! pumps the session every frame, and draws what the session's view says,
 //! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
 
-use crate::before_after::key_held;
+use crate::before_after::HeldKey;
 use crate::debug::{Readout, edits_lines, screen_line};
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
@@ -106,6 +106,8 @@ pub struct PhotoEditorApp {
     /// What the last eyedropper click had to say, shown under the buttons
     /// while the eyedropper is in use.
     eyedropper_note: Option<&'static str>,
+    /// Whether `\` is held (Task 17), kept from the key events.
+    held_key: HeldKey,
     /// The Curves tools on the image: the on-image button, the press under
     /// way and the marker (Task 14).
     curve_tools: CurveTools,
@@ -233,6 +235,7 @@ impl PhotoEditorApp {
             clip: ClippingControl::default(),
             eyedropper_note: None,
             curve_tools: CurveTools::default(),
+            held_key: HeldKey::default(),
         }
     }
 
@@ -1533,7 +1536,7 @@ impl eframe::App for PhotoEditorApp {
         };
         // Holding `\` shows the before picture: a key held, read each
         // frame, not a command.
-        let before_held = ctx.input(|input| key_held(input, typing));
+        let before_held = ctx.input(|input| self.held_key.update(input, typing));
         commands.extend(self.toolbar(ui, &mut effects));
         if commands.contains(&Command::Open) {
             self.open_dialog(&mut effects);

@@ -64,6 +64,7 @@ impl Window {
             clip: ClippingControl::default(),
             eyedropper_note: None,
             curve_tools: CurveTools::default(),
+            held_key: crate::before_after::HeldKey::default(),
         };
         let mut window = Window {
             ctx,

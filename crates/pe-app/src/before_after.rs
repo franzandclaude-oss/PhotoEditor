@@ -2,7 +2,7 @@
 //! kept while nothing it depends on changes; which side the view shows;
 //! and how the split view is divided.
 
-use eframe::egui::{InputState, Key, Rect, pos2};
+use eframe::egui::{Event, InputState, Key, Rect, pos2};
 use pe_engine::{EditDoc, Tone};
 use std::sync::Arc;
 
@@ -173,11 +173,49 @@ impl Compare {
     }
 }
 
-/// Whether `\` is held now, and so the whole view shows the before side.
-/// Read each frame as a key held, not taken as a command. Not while a text
-/// field has the keyboard (`typing`): the key is then the field's.
-pub fn key_held(input: &InputState, typing: bool) -> bool {
-    !typing && !input.modifiers.shift && input.key_down(Key::Backslash)
+/// Whether `\` is held, kept from the key events themselves (not from
+/// egui's own list of keys down, which is by logical key: on a Mac a
+/// release with Shift down is reported as the pipe key, and Backslash
+/// would stay down). It is a key held, not a command.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeldKey {
+    held: bool,
+}
+
+impl HeldKey {
+    /// Takes in this frame's events; returns whether `\` is held now. Not
+    /// while a text field has the keyboard (`typing`): the key is then the
+    /// field's. A press with Shift down is the split view's key, and does
+    /// not start a hold.
+    pub fn update(&mut self, input: &InputState, typing: bool) -> bool {
+        for event in &input.events {
+            match event {
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    modifiers,
+                    ..
+                } => {
+                    let backslash = *key == Key::Backslash || *physical_key == Some(Key::Backslash);
+                    if *pressed {
+                        if backslash && !modifiers.shift && !typing {
+                            self.held = true;
+                        }
+                    } else if backslash || *key == Key::Pipe {
+                        // Whichever key the release is reported as.
+                        self.held = false;
+                    }
+                }
+                Event::WindowFocused(false) => self.held = false,
+                _ => {}
+            }
+        }
+        if typing {
+            self.held = false;
+        }
+        self.held
+    }
 }
 
 /// The parts of `view` to draw, each from its own stream: the left of the

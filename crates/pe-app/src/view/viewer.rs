@@ -306,9 +306,11 @@ pub struct Viewer {
     histograms: HistogramAsk,
     /// The split view (Task 17).
     compare: Compare,
-    /// The before picture has been shown on this photo and is kept, even
-    /// when `\` is let go, until the split view is closed with the key up,
-    /// or the photo changes or closes.
+    /// The before picture has been shown and is kept, even when `\` is let
+    /// go. Only closing the split view with the key up
+    /// ([`Compare::toggle_split`]) or closing the photo ([`Viewer::clear`])
+    /// resets it here; another photo, version or layout is dropped by the
+    /// tile view itself when it next sees the kept stream.
     before_kept: bool,
 }
 
@@ -729,7 +731,7 @@ pub struct ViewerOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::before_after::{Compare, Shown, Stream, key_held, sides};
+    use crate::before_after::{Compare, HeldKey, Shown, Stream, sides};
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
 
     fn fit_for(viewport: [f32; 2]) -> ViewTransform {
@@ -969,24 +971,33 @@ mod tests {
     }
 
     /// One real pass with `events`: whether `\` is held after it.
-    fn held_after(ctx: &Context, events: Vec<Event>, typing: bool) -> bool {
-        held_with(ctx, events, typing, Modifiers::NONE)
-    }
-
-    fn held_with(
-        ctx: &Context,
-        mut events: Vec<Event>,
-        typing: bool,
-        modifiers: Modifiers,
-    ) -> bool {
-        events.insert(0, Event::ModifiersChanged(modifiers));
+    fn held_after(ctx: &Context, key: &mut HeldKey, events: Vec<Event>, typing: bool) -> bool {
         ctx.begin_pass(RawInput {
             events,
             ..RawInput::default()
         });
-        let held = ctx.input(|i| key_held(i, typing));
+        let held = ctx.input(|i| key.update(i, typing));
         ctx.end_pass().textures_delta.clear();
         held
+    }
+
+    fn shift(on: bool) -> Event {
+        Event::ModifiersChanged(match on {
+            true => Modifiers::SHIFT,
+            false => Modifiers::NONE,
+        })
+    }
+
+    /// A key event as a Mac reports it: its logical key, and the physical
+    /// key it came from.
+    fn key_from(key: Key, physical: Option<Key>, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: physical,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
     }
 
     /// Holding `\` shows the before side; letting go shows the after side
@@ -995,22 +1006,28 @@ mod tests {
     #[test]
     fn releasing_the_key_shows_after_at_once() {
         let ctx = Context::default();
+        let mut key = HeldKey::default();
         let plain = Compare::default();
         let split = Compare {
             split: true,
             ..Compare::default()
         };
-        assert!(!held_after(&ctx, vec![], false));
+        assert!(!held_after(&ctx, &mut key, vec![], false));
         assert_eq!(plain.shown(false), Shown::After);
 
-        let held = held_after(&ctx, vec![key_event(Key::Backslash, true)], false);
+        let held = held_after(&ctx, &mut key, vec![key_event(Key::Backslash, true)], false);
         assert!(held);
         assert_eq!(plain.shown(held), Shown::Before);
         assert_eq!(split.shown(held), Shown::Before, "the whole view");
         // Still down on the next frames.
-        assert!(held_after(&ctx, vec![], false));
+        assert!(held_after(&ctx, &mut key, vec![], false));
 
-        let held = held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+        let held = held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false)],
+            false,
+        );
         assert!(!held);
         assert_eq!(plain.shown(held), Shown::After);
         assert_eq!(split.shown(held), Shown::Split);
@@ -1018,21 +1035,74 @@ mod tests {
         // A text field has the keyboard: the key is the field's.
         assert!(!held_after(
             &ctx,
+            &mut key,
             vec![key_event(Key::Backslash, true)],
             true
         ));
-        held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+        held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false)],
+            false,
+        );
 
-        // With Shift it is the split view's key, not this one.
-        let shifted = Event::Key {
-            key: Key::Backslash,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::SHIFT,
-        };
-        assert!(!held_with(&ctx, vec![shifted], false, Modifiers::SHIFT));
-        held_after(&ctx, vec![key_event(Key::Backslash, false)], false);
+        // With Shift down it is the split view's key, not this one.
+        let shifted = key_from(Key::Backslash, None, true, Modifiers::SHIFT);
+        assert!(!held_after(
+            &ctx,
+            &mut key,
+            vec![shift(true), shifted],
+            false
+        ));
+        held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false), shift(false)],
+            false,
+        );
+    }
+
+    /// Hold `\`, press Shift, let go of `\` (a Mac reports that release as
+    /// the pipe key, so egui's own list of keys down keeps Backslash), let
+    /// go of Shift: the view is back on the after picture, not stuck.
+    #[test]
+    fn the_key_never_sticks_when_shift_changes_the_release() {
+        let ctx = Context::default();
+        let mut key = HeldKey::default();
+        let back = Some(Key::Backslash);
+        assert!(held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, true)],
+            false
+        ));
+        assert!(held_after(&ctx, &mut key, vec![shift(true)], false));
+        let release = key_from(Key::Pipe, back, false, Modifiers::SHIFT);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+        assert!(!held_after(&ctx, &mut key, vec![shift(false)], false));
+        assert!(!held_after(&ctx, &mut key, vec![], false));
+
+        // A press known only by its physical key still holds, and a release
+        // by the physical key lets go.
+        let press = key_from(Key::Pipe, back, true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let release = key_from(Key::Backslash, back, false, Modifiers::NONE);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+
+        // The window losing focus lets go too.
+        assert!(held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, true)],
+            false
+        ));
+        assert!(!held_after(
+            &ctx,
+            &mut key,
+            vec![Event::WindowFocused(false)],
+            false
+        ));
+        assert!(!held_after(&ctx, &mut key, vec![], false));
     }
 
     /// The split view draws the left of the divider from the before

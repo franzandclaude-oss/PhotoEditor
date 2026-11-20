@@ -581,6 +581,10 @@ impl Streams {
     /// [`MAX_TILES_IN_FLIGHT`], or half while the other stream has work
     /// (tiles wanted, being drawn, or drawn and not yet taken). A stream
     /// that is wanted but has nothing to do takes nothing from the other.
+    ///
+    /// The halved cap only stops new work from starting. Tiles already in
+    /// flight are not recalled, so when the other stream becomes busy the
+    /// total can briefly exceed [`MAX_TILES_IN_FLIGHT`], and then drains.
     fn cap(&self, stream: Stream) -> usize {
         let other = self.get(match stream {
             Stream::After => Stream::Before,
@@ -1121,8 +1125,10 @@ impl Worker {
     }
 
     /// Up to `max` finished tiles of the after stream, with their
-    /// generation. Tiles not taken stay counted against
-    /// [`MAX_TILES_IN_FLIGHT`].
+    /// generation. Tiles not taken stay counted against the after
+    /// stream's share of [`MAX_TILES_IN_FLIGHT`]. The after stream only:
+    /// the app uses [`Worker::take_tiles_of`].
+    #[doc(hidden)]
     pub fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
         self.take_tiles_of(Stream::After, max)
     }
@@ -1139,6 +1145,11 @@ impl Worker {
             dispatch(&self.shared);
         }
         taken
+    }
+
+    /// How many finished tiles of `stream` are waiting to be taken.
+    pub fn finished_waiting(&self, stream: Stream) -> usize {
+        lock(&self.shared.tiles).get(stream).finished.len()
     }
 
     /// `stream` is no longer wanted: what it has waiting is dropped, what
@@ -1168,7 +1179,9 @@ impl Worker {
 
     /// The tiles of the current tile generation that couldn't be drawn.
     /// One entry per failed tile, grouped by reason in the order the
-    /// reasons were first seen.
+    /// reasons were first seen. The after stream only: the app uses
+    /// [`Worker::tile_failures_of`].
+    #[doc(hidden)]
     pub fn tile_failures(&self) -> Vec<TileFailure> {
         self.tile_failures_of(Stream::After)
     }
@@ -1732,8 +1745,8 @@ fn render_tile(shared: &Arc<Shared>, stream: Stream, generation: u64, id: TileId
         starts(id);
     }
     let request = {
-        let mut streams = lock(&shared.tiles);
-        let tiles = streams.of(stream);
+        let streams = lock(&shared.tiles);
+        let tiles = streams.get(stream);
         (tiles.generation == generation)
             .then(|| tiles.request.clone())
             .flatten()
@@ -2207,18 +2220,29 @@ mod tests {
         assert_eq!(h.worker.take_tiles_of(Stream::After, usize::MAX).len(), 2);
     }
 
+    /// Three tile threads, so a test's counts never depend on the cores.
+    fn three_threads() -> WorkerHooks {
+        WorkerHooks {
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        }
+    }
+
     /// While both streams are wanted each may have half of the in-flight
     /// cap; with only the after stream wanted it has all of it, as before.
     #[test]
     fn the_in_flight_cap_is_split_while_both_streams_are_wanted() {
         let dir = tempfile::tempdir().unwrap();
         let path = strip_of_tiles(dir.path(), 64);
-        let mut h = Harness::new(256 * MIB);
+        let mut h = Harness::with_hooks(256 * MIB, three_threads());
         let photo = h.open(1, &path);
         let ids = all_tiles(&photo);
 
+        // Both asked for before either starts, whatever the core count.
+        h.worker.pause_tiles(true);
         h.worker.want_tiles(&request(&photo, 1), &ids);
         h.worker.want_tiles(&before_request(&photo, 1), &ids);
+        h.worker.pause_tiles(false);
         h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.worker.stats().tiles_rendered, MAX_TILES_IN_FLIGHT as u64);
@@ -2249,17 +2273,65 @@ mod tests {
     fn an_idle_stream_does_not_halve_the_cap() {
         let dir = tempfile::tempdir().unwrap();
         let path = strip_of_tiles(dir.path(), 64);
-        let mut h = Harness::new(256 * MIB);
+        let mut h = Harness::with_hooks(256 * MIB, three_threads());
         let photo = h.open(1, &path);
         let ids = all_tiles(&photo);
 
+        h.worker.pause_tiles(true);
         h.worker.want_tiles(&before_request(&photo, 1), &ids[..4]);
+        h.worker.pause_tiles(false);
         h.wait_for_tiles_to_settle(4);
         assert_eq!(h.worker.take_tiles_of(Stream::Before, usize::MAX).len(), 4);
         // The before stream is still wanted (its request stands) but idle.
+        h.worker.pause_tiles(true);
         h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.worker.pause_tiles(false);
         h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
         thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
+    /// A stream put down while one of its tiles is being drawn: that tile
+    /// is thrown away when done, neither finished nor failed, and the
+    /// other stream has the whole cap afterwards. Held at the hook, so
+    /// nothing depends on timing.
+    #[test]
+    fn a_stream_put_down_mid_tile_delivers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_tile: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&before_request(&photo, 1), &ids[..3]);
+        h.wait("three before tiles to be mid-draw", |_| gate.arrived() == 3);
+        h.worker.stop_stream(Stream::Before);
+        gate.open();
+        h.wait("the pool to go idle", |h| {
+            h.worker.tile_counts().rendering == 0
+        });
+        assert_eq!(h.worker.tile_counts().finished, 0);
+        assert!(
+            h.worker
+                .take_tiles_of(Stream::Before, usize::MAX)
+                .is_empty()
+        );
+        assert!(h.worker.tile_failures_of(Stream::Before).is_empty());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
         assert_eq!(
             h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
             MAX_TILES_IN_FLIGHT
