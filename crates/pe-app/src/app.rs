@@ -459,9 +459,10 @@ impl PhotoEditorApp {
     }
 
     /// The tool panels down the right side, while a photo is open (design
-    /// 11.1): the histogram; Levels, open; Curves, open; Film setup, closed.
-    /// (Colour balance, Saturation and Black-and-white come in Tasks 15 and
-    /// 16.) Versions stay in the top bar.
+    /// 11.1): the histogram; Levels, open; then, closed, Film setup, Colour
+    /// balance, Curves, Saturation and vibrance. Colour balance and
+    /// Saturation are not drawn for a grey scan. (Black-and-white comes in
+    /// Task 16.) Versions stay in the top bar.
     fn tool_panels(
         &mut self,
         ui: &mut egui::Ui,

@@ -120,3 +120,113 @@ pub fn saturation_header_edit(change: PanelChange) -> Box<dyn FnOnce(&mut EditDo
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::slider::test_support::{Frames, button};
+    use eframe::egui::{Event, Pos2};
+
+    fn doc_after(actions: Vec<Action>) -> EditDoc {
+        let mut doc = EditDoc::default();
+        doc.tone.saturation.saturation = 40.0;
+        doc.tone.saturation.vibrance = 30.0;
+        for action in actions {
+            match action {
+                Action::Edit(edit) | Action::EditDrag { edit, .. } => edit(&mut doc),
+                _ => {}
+            }
+        }
+        doc
+    }
+
+    #[test]
+    fn sliders_clamp_to_their_range_and_map_to_their_fields() {
+        let token = DragToken {
+            photo: 1,
+            version: 0,
+            id: 1,
+        };
+        for dragging in [false, true] {
+            for (which, value, want) in [
+                (SaturationSlider::Saturation, 9999.0, (100.0, 30.0)),
+                (SaturationSlider::Saturation, -9999.0, (-100.0, 30.0)),
+                (SaturationSlider::Vibrance, 9999.0, (40.0, 100.0)),
+                (SaturationSlider::Vibrance, f32::NAN, (40.0, 0.0)),
+            ] {
+                let actions = saturation_change_actions(
+                    SaturationChange::Set {
+                        which,
+                        value,
+                        dragging,
+                    },
+                    &mut DragDriver::default(),
+                    || Some(token),
+                );
+                let doc = doc_after(actions);
+                assert_eq!(
+                    (doc.tone.saturation.saturation, doc.tone.saturation.vibrance),
+                    want,
+                    "{which:?} {value}"
+                );
+                assert!(doc.tone.validate().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn reset_one_touches_only_its_own_field() {
+        for (which, want) in [
+            (SaturationSlider::Saturation, (0.0, 30.0)),
+            (SaturationSlider::Vibrance, (40.0, 0.0)),
+        ] {
+            let doc = doc_after(saturation_change_actions(
+                SaturationChange::ResetOne(which),
+                &mut DragDriver::default(),
+                || None,
+            ));
+            assert_eq!(
+                (doc.tone.saturation.saturation, doc.tone.saturation.vibrance),
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn double_click_on_the_second_slider_resets_vibrance() {
+        let saturation = Saturation {
+            on: true,
+            saturation: 40.0,
+            vibrance: 30.0,
+        };
+        let view = SaturationView {
+            saturation: &saturation,
+        };
+        let mut frames = Frames::new();
+        // The first row's track is at y about 26; the second is below it.
+        let mut seen = Vec::new();
+        let mut rows = Vec::new();
+        frames.run(vec![], |ui| {
+            let top = ui.cursor().min.y;
+            rows.push(top);
+            saturation_ui(ui, &view);
+        });
+        let on = Pos2::new(30.0, rows[0] + 26.0 + 36.0);
+        let mut step = |frames: &mut Frames, events: Vec<Event>| {
+            if let Some(c) = frames.run(events, |ui| saturation_ui(ui, &view)) {
+                seen.push(c);
+            }
+        };
+        step(&mut frames, vec![Event::PointerMoved(on)]);
+        step(&mut frames, vec![]);
+        for _ in 0..2 {
+            step(&mut frames, vec![button(on, true)]);
+            step(&mut frames, vec![button(on, false)]);
+        }
+        step(&mut frames, vec![]);
+        assert_eq!(
+            seen,
+            [SaturationChange::ResetOne(SaturationSlider::Vibrance)]
+        );
+    }
+}

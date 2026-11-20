@@ -3,8 +3,10 @@
 //! given), and a number beside it. Every value is whole, −100..=100.
 //!
 //! A click on the track does not move the handle, so that a double-click
-//! (back to 0) is never preceded by a step of its own: the handle moves
-//! only when it is dragged, and a drag is one undo step.
+//! (back to 0) is never preceded by a step of its own. Only a press on the
+//! handle starts a drag, and the handle then moves by as much as the
+//! pointer does (as in Levels), so an off-centre press changes nothing.
+//! A drag is one undo step.
 
 use crate::drag::{DragDriver, DragToken};
 use crate::session::Action;
@@ -17,6 +19,16 @@ pub const MAX: f32 = 100.0;
 const TRACK_HEIGHT: f32 = 18.0;
 const HANDLE: f32 = 7.0;
 const NUMBER_WIDTH: f32 = 44.0;
+
+/// How far (in points) from the handle's centre a press still takes it.
+const GRAB: f32 = HANDLE + 2.0;
+
+/// A drag in progress: where the handle is from the press, or none when the
+/// press was not on the handle (the drag then means nothing).
+#[derive(Clone, Copy)]
+struct Grab {
+    offset: Option<f32>,
+}
 
 /// What a slider row reported.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +50,7 @@ pub fn clamp_value(value: f32) -> f32 {
 }
 
 /// Where the handle sits along a track of this width, from its left edge.
-fn handle_x(value: f32, left: f32, width: f32) -> f32 {
+pub fn handle_x(value: f32, left: f32, width: f32) -> f32 {
     let t = (clamp_value(value) - MIN) / (MAX - MIN);
     left + HANDLE + t * (width - 2.0 * HANDLE)
 }
@@ -84,16 +96,21 @@ fn paint_track(ui: &Ui, rect: Rect, stops: &[Color32]) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// The track's width in this row.
+pub fn track_width(ui: &Ui) -> f32 {
+    (ui.available_width() - NUMBER_WIDTH - ui.spacing().item_spacing.x).max(60.0)
+}
+
 /// One row: the label, then the track and the number. `stops`: the track's
 /// colours from the left (none for a plain track).
 pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Option<SliderEvent> {
     let mut event = None;
     ui.label(label);
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - NUMBER_WIDTH - ui.spacing().item_spacing.x).max(60.0);
+        let width = track_width(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TRACK_HEIGHT), Sense::hover());
         let id = ui.make_persistent_id(("slider", label));
-        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         paint_track(ui, rect, stops);
         let painter = ui.painter();
         let centre = Pos2::new(handle_x(0.0, rect.left(), rect.width()), rect.center().y);
@@ -112,18 +129,33 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: f32, stops: &[Color32]) -> Op
         };
         painter.circle(at, HANDLE - 1.0, fill, Stroke::new(1.5, edge));
         if response.double_clicked() {
-            if clamp_value(value) != 0.0 {
+            if value != 0.0 {
                 event = Some(SliderEvent::Reset);
             }
-        } else if response.dragged()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let new = value_at(pointer.x, rect.left(), rect.width());
-            if new != clamp_value(value) {
-                event = Some(SliderEvent::Set {
-                    value: new,
-                    dragging: true,
-                });
+        } else if response.dragged() {
+            let key = id.with("grab");
+            if response.drag_started() {
+                let press = ui.input(|i| i.pointer.press_origin());
+                let offset = press
+                    .filter(|press| (press.x - at.x).abs() <= GRAB)
+                    .map(|press| at.x - press.x);
+                ui.data_mut(|data| data.insert_temp(key, Grab { offset }));
+            }
+            let grab = ui.data(|data| data.get_temp::<Grab>(key));
+            if let (
+                Some(Grab {
+                    offset: Some(offset),
+                }),
+                Some(pointer),
+            ) = (grab, response.interact_pointer_pos())
+            {
+                let new = value_at(pointer.x + offset, rect.left(), rect.width());
+                if new != clamp_value(value) {
+                    event = Some(SliderEvent::Set {
+                        value: new,
+                        dragging: true,
+                    });
+                }
             }
         }
         let mut number = clamp_value(value) as i32;

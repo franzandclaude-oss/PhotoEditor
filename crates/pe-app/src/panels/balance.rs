@@ -215,36 +215,86 @@ mod tests {
         assert_eq!(doc.tone.balance.tint, 30.0, "the other is as it was");
     }
 
-    #[test]
-    fn dragging_the_handle_reports_steps_of_a_drag() {
-        let mut frames = Frames::new();
+    /// The first row's handle (temperature 40) and the track's x extent,
+    /// found by drawing one frame.
+    fn handle_and_track() -> (f32, f32, f32) {
+        use crate::panels::slider::{handle_x, track_width};
         let balance = Balance::default();
         let view = BalanceView { balance: &balance };
+        Frames::new().run(vec![], |ui| {
+            let left = ui.cursor().min.x;
+            let width = track_width(ui);
+            balance_ui(ui, &view);
+            (handle_x(40.0, left, width), left, width)
+        })
+    }
+
+    fn handle_x_now() -> f32 {
+        handle_and_track().0
+    }
+
+    fn drive(events: &[Vec<Event>]) -> Vec<BalanceChange> {
+        let balance = Balance {
+            on: true,
+            temperature: 40.0,
+            tint: 30.0,
+        };
+        let view = BalanceView { balance: &balance };
+        let mut frames = Frames::new();
         let mut seen = Vec::new();
-        let mut step = |frames: &mut Frames, events: Vec<Event>| {
-            if let Some(change) = frames.run(events, |ui| balance_ui(ui, &view)) {
+        for frame in events {
+            if let Some(change) = frames.run(frame.clone(), |ui| balance_ui(ui, &view)) {
                 seen.push(change);
             }
-        };
-        let from = Pos2::new(100.0, 26.0);
-        step(&mut frames, vec![Event::PointerMoved(from)]);
-        step(&mut frames, vec![button(from, true)]);
-        for dx in [10.0, 30.0, 60.0] {
-            step(
-                &mut frames,
-                vec![Event::PointerMoved(from + Vec2::new(dx, 0.0))],
-            );
         }
-        step(&mut frames, vec![button(from, false)]);
-        assert!(!seen.is_empty());
-        assert!(seen.iter().all(|c| matches!(
-            c,
-            BalanceChange::Set {
-                which: BalanceSlider::Temperature,
-                dragging: true,
-                ..
-            }
-        )));
+        seen
+    }
+
+    #[test]
+    fn a_press_off_the_handle_then_a_move_gives_nothing() {
+        let from = Pos2::new(30.0, 26.0);
+        let seen = drive(&[
+            vec![Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![Event::PointerMoved(from + Vec2::new(40.0, 0.0))],
+            vec![Event::PointerMoved(from + Vec2::new(80.0, 0.0))],
+            vec![button(from, false)],
+        ]);
+        assert_eq!(seen, []);
+    }
+
+    #[test]
+    fn an_off_centre_press_on_the_handle_held_still_gives_nothing() {
+        let at = Pos2::new(handle_x_now() + 4.0, 26.0);
+        let mut frames = vec![vec![Event::PointerMoved(at)], vec![button(at, true)]];
+        // Held for well over 0.8 s (frames are 0.05 s apart).
+        frames.extend((0..30).map(|_| vec![]));
+        frames.push(vec![button(at, false)]);
+        assert_eq!(drive(&frames), []);
+    }
+
+    #[test]
+    fn a_drag_from_the_handle_moves_it_by_the_pointers_movement() {
+        let at = Pos2::new(handle_x_now() + 3.0, 26.0);
+        let seen = drive(&[
+            vec![Event::PointerMoved(at)],
+            vec![button(at, true)],
+            vec![Event::PointerMoved(at + Vec2::new(10.0, 0.0))],
+            vec![Event::PointerMoved(at + Vec2::new(40.0, 0.0))],
+            vec![button(at, false)],
+        ]);
+        let Some(BalanceChange::Set {
+            which: BalanceSlider::Temperature,
+            value,
+            dragging: true,
+        }) = seen.last().copied()
+        else {
+            panic!("{seen:?}");
+        };
+        // 200 steps of value over the track less the handle's margins.
+        let (_, _, width) = handle_and_track();
+        let per_point = 200.0 / (width - 14.0);
+        assert!((value - (40.0 + 40.0 * per_point)).abs() <= 1.5, "{value}");
     }
 
     #[test]
