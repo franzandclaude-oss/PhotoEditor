@@ -289,6 +289,29 @@ How it behaves, the choices Billy made:
 
 **Checked on the Mac (20 November): all eight pass.**
 
+## The sixteenth job: black-and-white and toning
+
+Built on the Mac (20 November). Two new panels on the right, after Saturation, both starting folded away:
+
+- **Black-and-white** (colour scans only; a black-and-white scan doesn't show it). Its tick is the conversion itself. Three sliders, *Red*, *Green* and *Blue*, from −200 to +300 %, and under them the total. The total shows in a warning colour when it isn't 100 %, because then the photo gets lighter or darker. Five presets: Neutral, Red filter, Orange filter, Yellow filter and Green filter. A double-click on a slider puts it back to its Neutral value (21, 72 or 7).
+- **Toning.** It works when the photo is black-and-white: a black-and-white scan, or a colour scan with Black-and-white on. Otherwise it's greyed out and says "Turn on black-and-white to tone" (you can still open and fold it). *Hue*, with a rainbow track and a small square showing the colour, and *Strength*. Tick *Split* for separate highlight and shadow colours and a *Balance* between them. Three presets: Sepia, Selenium and Cyanotype blue; a preset turns *Split* off.
+
+How it behaves: one drag is one *Undo*; a typed number, a preset or a double-click is one *Undo*. A hue typed as 360 goes round to 0. If you switch Black-and-white off, the photo goes back to colour with no tint, and the toning settings are kept for when you switch it on again.
+
+**Checked by Billy's Opus checker first.** Nothing serious. Two small things fixed: the colours on the hue track weren't quite under the handle (Sepia looked yellower than it is), and the greyed Toning panel couldn't be opened, with its message far from its title. All the automatic tests pass on the Mac (910 pass, none fail, 8 skipped). The check pictures haven't changed.
+
+**Task 16: your hand check on the Mac.**
+1. On a colour scan, Black-and-white and Toning are after Saturation, both folded away.
+2. Toning is greyed and says "Turn on black-and-white to tone"; it still opens and folds by its title.
+3. Switch Black-and-white on: the photo goes grey and Toning can be used.
+4. *Red filter* on a blue sky: the sky goes clearly darker; the total still reads 100 %.
+5. Drag Green: the total changes and shows the warning colour away from 100. Double-click Green: back to 72. One *Undo* brings the drag back.
+6. Toning on, *Sepia*: warm brown; the square and the colour under the *Hue* handle look orange-brown. *Selenium* and *Cyanotype blue* too.
+7. Tick *Split*: Highlights, Shadows and Balance appear; the shadows' hue changes only the shadows.
+8. Black-and-white off: back to colour, no tint. A black-and-white scan: no Black-and-white panel, and Toning works straight away.
+
+**Checked on the Mac (20 November): all eight pass.**
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -327,6 +350,8 @@ How it behaves, the choices Billy made:
 17. **Curves on the image on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **878 to pass and 4 to be skipped** (worked out from the Mac's 885, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 14: your hand check" above, on Windows. He writes down what he sees.
 
 18. **Colour balance, saturation and vibrance on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **889 to pass and 4 to be skipped** (worked out from the Mac's 896, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 15: your hand check" above, on Windows. He writes down what he sees.
+
+19. **Black-and-white and toning on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **903 to pass and 4 to be skipped** (worked out from the Mac's 910, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 16: your hand check" above, on Windows, on a colour and a black-and-white scan. He writes down what he sees.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
