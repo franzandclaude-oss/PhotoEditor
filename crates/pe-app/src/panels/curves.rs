@@ -489,6 +489,13 @@ pub struct CurvesView<'a> {
     /// over the photo and its sample has come: a vertical line there and a
     /// dot where the curve sends it (Task 14).
     pub marker: Option<f32>,
+    /// A press on the photo with the on-image button ended this frame
+    /// while the plot had the keyboard. Its release is a click on the
+    /// photo, which egui takes for a click away from the plot; the plot
+    /// keeps the keyboard all the same while its point is picked, so the
+    /// arrow keys nudge the point and do not step the photo (Ste's hand
+    /// check of Task 14, step 4; decision 125).
+    pub keep_keyboard: bool,
 }
 
 /// What the user did in the panel.
@@ -652,6 +659,9 @@ fn plot(
     let response = ui.interact(rect, plot_id(), Sense::click_and_drag());
     state.plot_id = Some(response.id);
     state.plot_rect = Some(rect);
+    if view.keep_keyboard && !response.has_focus() && state.editor.selected.is_some() {
+        response.request_focus();
+    }
     let to_curve = |at: Pos2| {
         [
             (at.x - rect.left()) / rect.width(),

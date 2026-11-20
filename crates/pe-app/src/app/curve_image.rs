@@ -78,6 +78,55 @@ fn a_press_with_the_on_image_button_adds_a_point_the_panel_keeps() {
     assert_eq!(master(&w).len(), 2, "the press was one undo step");
 }
 
+fn arrow(key: Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Ste's hand check, step 4: a point added from the photo, the button let
+/// go, then an arrow key. The release is a click on the photo, which egui
+/// takes for a click away from the plot; the plot must keep the keyboard
+/// all the same, so the arrows nudge the point and do not step the photo.
+#[test]
+fn after_the_release_the_arrows_nudge_the_point_not_the_photo() {
+    let mut w = Window::new();
+    w.app.curve_tools.on_image = true;
+    w.run(vec![moved(ON_PHOTO)]);
+    w.run(vec![button(ON_PHOTO, true)]);
+    wait_until("the point", || {
+        w.run(Vec::new());
+        master(&w).len() == 3
+    });
+    w.run(Vec::new());
+    // Let go, quickly, where it was pressed: a click.
+    w.run(vec![button(ON_PHOTO, false)]);
+    w.run(Vec::new());
+    let plot = w.app.curves.plot_id.unwrap();
+    assert_eq!(
+        w.ctx.memory(|m| m.focused()),
+        Some(plot),
+        "the plot keeps the keyboard after the release"
+    );
+    let before = master(&w)[1];
+    w.run(vec![arrow(Key::ArrowRight)]);
+    w.run(vec![arrow(Key::ArrowUp)]);
+    w.run(Vec::new());
+    let view = w.app.session.view();
+    assert!(view.loading.is_none(), "the arrows did not step the photo");
+    drop(view);
+    let after = master(&w)[1];
+    assert!(
+        after[0] > before[0] && after[1] > before[1],
+        "the point was nudged: {before:?} -> {after:?}"
+    );
+    assert_eq!(w.app.curves.editor.selected, Some(1));
+}
+
 #[test]
 fn a_press_without_the_on_image_button_does_nothing() {
     let mut w = Window::new();

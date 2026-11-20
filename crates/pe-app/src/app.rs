@@ -444,7 +444,12 @@ impl PhotoEditorApp {
     /// 11.1): the histogram; Levels, open; Curves, open; Film setup, closed.
     /// (Colour balance, Saturation and Black-and-white come in Tasks 15 and
     /// 16.) Versions stay in the top bar.
-    fn tool_panels(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
+    fn tool_panels(
+        &mut self,
+        ui: &mut egui::Ui,
+        keep_plot_keyboard: bool,
+        effects: &mut Vec<Effect>,
+    ) {
         // A frame with no mouse button down ends any open drag, and one
         // the session closed (an undo) is left alone until the button is up.
         let (button_down, pressed) = ui
@@ -566,6 +571,7 @@ impl PhotoEditorApp {
                                 eyedropper: eyedropper_of(ToolKind::Curves),
                                 on_image: curve_tools.on_image,
                                 marker: curve_tools.marker_input(curves.editor.channel),
+                                keep_keyboard: keep_plot_keyboard,
                             };
                             let mut header = curves.panel;
                             let (changed, body) =
@@ -711,9 +717,10 @@ impl PhotoEditorApp {
     }
 
     /// Ends a press on the photo that is over, before this frame's replies.
-    fn end_curve_press(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+    /// Returns whether one ended.
+    fn end_curve_press(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) -> bool {
         if !self.curve_tools.pressed() {
-            return;
+            return false;
         }
         let down = ctx.input(|i| i.pointer.primary_down());
         let channel = self.curves.editor.channel;
@@ -726,6 +733,14 @@ impl PhotoEditorApp {
             Instant::now(),
             effects,
         );
+        !self.curve_tools.pressed()
+    }
+
+    /// Whether the curve plot has the keyboard.
+    fn plot_has_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.curves
+            .plot_id
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
     /// The Curves tools on the image, once the photo has been drawn (Task
@@ -1396,7 +1411,7 @@ impl eframe::App for PhotoEditorApp {
         // And a press on the photo that has ended (the button is up, or the
         // channel was changed) before the replies are taken in, for the
         // same reason: its reply must not become a point (S2-M3).
-        self.end_curve_press(&ctx, &mut effects);
+        let press_ended = self.end_curve_press(&ctx, &mut effects);
         effects.extend(self.session.pump(Instant::now()));
         // Samples that have come, before anything else this frame can
         // change the document they are turned into an edit of.
@@ -1404,7 +1419,11 @@ impl eframe::App for PhotoEditorApp {
         self.banners(ui, &mut effects);
         self.close_dialog(&ctx, &mut effects);
         self.version_question(&ctx, &mut effects);
-        self.tool_panels(ui, &mut effects);
+        // The release that ends a press with the on-image button is a click
+        // on the photo, and egui takes the keyboard from the plot for a
+        // click anywhere else: the plot keeps it (decision 125).
+        let keep_plot_keyboard = press_ended && self.plot_has_keyboard(&ctx);
+        self.tool_panels(ui, keep_plot_keyboard, &mut effects);
         self.thumbnail_strip(ui, &ctx, &mut effects);
 
         let mut histogram_wanted = None;
