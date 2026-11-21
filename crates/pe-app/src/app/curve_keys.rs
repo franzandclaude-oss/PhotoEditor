@@ -13,6 +13,10 @@ pub(super) struct Window {
     /// Holds back the worker's jobs, for the tests that choose when a
     /// sample comes.
     pub(super) jobs: std::sync::Arc<super::review_input_order::common::JobControl>,
+    /// Holds back or fails the saves.
+    pub(super) disk: std::sync::Arc<super::review_input_order::common::DiskControl>,
+    /// The window's size in points.
+    pub(super) size: egui::Vec2,
     /// Last: the folders go after the session has stopped.
     _root: tempfile::TempDir,
 }
@@ -74,6 +78,8 @@ impl Window {
             a,
             b,
             jobs: w.jobs,
+            disk: w.disk,
+            size: egui::vec2(1280.0, 960.0),
             _root: w.root,
         };
         // The first frame draws the plot and lists the folder.
@@ -84,10 +90,7 @@ impl Window {
 
     pub(super) fn run(&mut self, events: Vec<egui::Event>) {
         let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1280.0, 960.0),
-        ));
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size));
         input.events = events;
         let app = &mut self.app;
         let frame = &mut self.frame;

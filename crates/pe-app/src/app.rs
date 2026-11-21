@@ -128,6 +128,9 @@ mod curve_keys;
 #[cfg(test)]
 #[path = "app/review_input_order.rs"]
 mod review_input_order;
+#[cfg(test)]
+#[path = "app/steady_layout.rs"]
+mod steady_layout;
 
 /// A question about versions, with what has been typed so far.
 enum VersionDialog {
@@ -1242,10 +1245,12 @@ impl PhotoEditorApp {
                 for text in &badges {
                     badge(ui, text);
                 }
-                if saving {
-                    ui.separator();
-                    ui.label(RichText::new("Saving…").weak());
-                }
+                // Its room is always kept, shown or not: if the words came
+                // and went, the bar could wrap onto another line for the
+                // length of each save, and a fitted photo would shrink and
+                // grow back after every edit.
+                ui.separator();
+                ui.add_visible(saving, egui::Label::new(RichText::new("Saving…").weak()));
                 ui.separator();
                 let may_export = self.session.may_export();
                 let tip = may_export
