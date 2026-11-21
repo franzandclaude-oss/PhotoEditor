@@ -60,7 +60,12 @@ fn save(w: &mut World, name: &str, groups: &[Group]) -> Result<PathBuf, String> 
         groups: groups.to_vec(),
     });
     w.settle("the save", |w| !w.session.view().presets.saving);
-    w.session.view().presets.saved.cloned().unwrap()
+    w.session
+        .view()
+        .presets
+        .saved
+        .map(|(_, r)| r.clone())
+        .unwrap()
 }
 
 /// Puts a preset in the folder by hand, as another machine's would be.
@@ -69,6 +74,7 @@ fn put(w: &World, file: &str, groups: GroupValues) {
         name: file.trim_end_matches(".json").into(),
         format: PRESET_FORMAT,
         groups,
+        file_stem: String::new(),
     };
     put_json(w, file, serde_json::to_vec_pretty(&preset).unwrap());
 }
@@ -142,6 +148,7 @@ fn bad_preset_files_are_refused() {
         name: "good".into(),
         format: PRESET_FORMAT,
         groups: GroupValues::from_tone(&busy_tone(), &Group::ALL, false),
+        file_stem: String::new(),
     };
     let json = |edit: &dyn Fn(&mut serde_json::Value)| {
         let mut value = serde_json::to_value(&good).unwrap();
@@ -603,6 +610,7 @@ fn a_presets_reply_for_an_old_token_is_ignored() {
         name: "stray".into(),
         format: PRESET_FORMAT,
         groups: GroupValues::from_tone(&busy_tone(), &[Group::Curves], false),
+        file_stem: String::new(),
     };
     w.session
         .worker()
@@ -628,19 +636,31 @@ fn the_list_is_asked_for_again_after_a_save() {
     });
 }
 
+/// One listing at a time: a menu opened again while a listing is on its
+/// way does not start another (a slow folder, the shared pool); it is made
+/// again when the first lands.
 #[test]
-fn a_listing_held_back_is_still_never_overtaken_by_an_older_one() {
+fn a_listing_is_never_asked_for_while_one_is_on_its_way() {
     let (mut w, _) = open_one();
     w.jobs.hold(JobKind::ListPresets);
-    w.act(Action::ListPresets);
-    w.act(Action::ListPresets);
-    w.settle("both listings to start", |w| {
-        w.jobs.waiting(JobKind::ListPresets) == 2
+    for _ in 0..3 {
+        w.act(Action::ListPresets);
+    }
+    w.settle("the listing to start", |w| {
+        w.jobs.waiting(JobKind::ListPresets) == 1
     });
+    w.pump_for(50);
+    assert_eq!(
+        w.jobs.count(JobKind::ListPresets),
+        1,
+        "more than one at a time"
+    );
     assert!(w.session.view().presets.listing);
     w.jobs.release(JobKind::ListPresets);
-    w.settle("both replies", |w| w.session.preset_replies() == 2);
-    assert!(!w.session.view().presets.listing);
+    w.settle("the listing and the one asked for after it", |w| {
+        w.session.preset_replies() == 2 && !w.session.view().presets.listing
+    });
+    assert_eq!(w.jobs.count(JobKind::ListPresets), 2);
 }
 
 // ------------------------------------------- the check's fixes (Task 18)
@@ -652,6 +672,7 @@ fn small_preset(name: &str) -> SettingsPreset {
         name: name.into(),
         format: PRESET_FORMAT,
         groups: GroupValues::from_tone(&busy_tone(), &[Group::Levels], false),
+        file_stem: String::new(),
     }
 }
 
@@ -778,4 +799,104 @@ fn a_failed_copy_says_the_name_is_taken() {
         msg.contains("Portra") && msg.contains("empty file"),
         "{msg}"
     );
+}
+
+// ---------------------------------------- the code check's fixes
+
+#[test]
+fn a_copy_made_by_hand_is_labelled_by_its_file_and_clashes_by_its_inner_name() {
+    let (mut w, _) = open_one();
+    set_tone(&mut w, busy_tone());
+    save(&mut w, "Portra", &[Group::Levels]).unwrap();
+    fs::copy(
+        folder(&w).join("Portra.json"),
+        folder(&w).join("Portra copy.json"),
+    )
+    .unwrap();
+    let labels: Vec<_> = list(&mut w)
+        .iter()
+        .map(|l| l.clone().unwrap().label())
+        .collect();
+    assert_eq!(labels, ["Portra (Portra copy)", "Portra"]);
+    // Both names are taken: the file's, and the one inside the copy.
+    assert!(save(&mut w, "portra copy", &[Group::Levels]).is_err());
+    assert!(save(&mut w, "PORTRA", &[Group::Levels]).is_err());
+    // A preset whose file has another name than the one inside it.
+    let mut value = serde_json::to_value(small_preset("Inner")).unwrap();
+    value["name"] = serde_json::json!("Inner");
+    put_json(&w, "outer.json", serde_json::to_vec(&value).unwrap());
+    assert_eq!(
+        save(&mut w, "inner", &[Group::Levels]),
+        Err("A preset called inner already exists. Choose another name.".into())
+    );
+}
+
+#[test]
+fn names_that_differ_only_in_how_they_are_composed_clash() {
+    let (mut w, _) = open_one();
+    set_tone(&mut w, busy_tone());
+    // A Mac writes the accent as a second character.
+    let mut value = serde_json::to_value(small_preset("x")).unwrap();
+    value["name"] = serde_json::json!("Cafe\u{301}");
+    put_json(&w, "mac.json", serde_json::to_vec(&value).unwrap());
+    assert!(save(&mut w, "Caf\u{e9}", &[Group::Levels]).is_err());
+    assert!(save(&mut w, "CAF\u{c9}", &[Group::Levels]).is_err());
+    assert!(save(&mut w, "Cafe", &[Group::Levels]).is_ok());
+}
+
+#[test]
+fn a_file_with_a_byte_order_mark_is_read() {
+    let (mut w, _) = open_one();
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend(serde_json::to_vec(&small_preset("bom")).unwrap());
+    put_json(&w, "bom.json", bytes);
+    assert!(list(&mut w)[0].is_ok());
+}
+
+#[test]
+fn a_name_must_fit_a_file_name_in_bytes() {
+    let (mut w, _) = open_one();
+    set_tone(&mut w, busy_tone());
+    // 84 CJK characters are 252 bytes, with ".json" over 255.
+    assert!(save(&mut w, &"\u{5199}".repeat(84), &[Group::Levels]).is_err());
+    assert!(save(&mut w, &"\u{1F39E}".repeat(70), &[Group::Levels]).is_err());
+    assert!(save(&mut w, &"\u{5199}".repeat(80), &[Group::Levels]).is_ok());
+}
+
+/// On a disk that can't move a file without replacing it, the bytes are
+/// copied into a new file instead; nothing there is replaced.
+#[test]
+fn the_copy_or_refuse_way_saves_and_never_replaces() {
+    use pe_app::settings_presets::save_preset_cant_move;
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_preset_cant_move(dir.path(), &small_preset("Copied"), false).unwrap();
+    assert_eq!(path, dir.path().join("Copied.json"));
+    let listed = pe_app::settings_presets::list_presets(dir.path());
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].is_ok());
+    for (name, bytes) in contents(dir.path()) {
+        if name.ends_with(".tmp") {
+            assert!(bytes.is_empty(), "{name} was left full");
+        }
+    }
+    let got = save_preset_cant_move(dir.path(), &small_preset("copied"), false);
+    assert_eq!(
+        got,
+        Err("A preset called copied already exists. Choose another name.".into())
+    );
+}
+
+/// A copy that fails part-way leaves an empty file that holds the name,
+/// and says so. (A folder as the source fails at the first read on Unix.)
+#[cfg(unix)]
+#[test]
+fn a_failed_copy_leaves_an_empty_file_and_says_the_name_is_taken() {
+    use pe_app::settings_presets::save_preset_cant_move;
+    let dir = tempfile::tempdir().unwrap();
+    let got = save_preset_cant_move(dir.path(), &small_preset("Held"), true);
+    let why = got.unwrap_err();
+    assert!(why.contains("Held") && why.contains("empty file"), "{why}");
+    assert_eq!(fs::read(dir.path().join("Held.json")).unwrap(), b"");
+    let again = save_preset_cant_move(dir.path(), &small_preset("Held"), false);
+    assert!(again.unwrap_err().contains("already exists"));
 }

@@ -48,7 +48,7 @@ pub use geometry::Geometry;
 pub use histogram::{CLIP_MARGIN, Clipped, Histogram, Histograms, bin_of, clipped, plain_bin};
 pub use history::History;
 pub use input_profile::{Notice, resolve_effective_input_profile, resolve_input_profile};
-pub use install::move_no_replace;
+pub use install::{Left, NotPlaced, copy_into_new, move_no_replace};
 pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};

@@ -9,6 +9,7 @@
 use crate::session::{PresetsView, PreviousPhoto};
 use crate::settings_presets::{Group, GroupValues, check_name};
 use eframe::egui::{self, Align2, Context, Ui};
+use std::path::{Path, PathBuf};
 
 /// What the user chose.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,18 +55,55 @@ fn index(group: Group) -> usize {
         .unwrap_or_default()
 }
 
-/// The windows the menu opens.
+/// The window the menu has open, if any: one at a time, and only for the
+/// photo it was opened on.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsMenu {
-    window: Option<Window>,
-    /// The *Save curves…* window's name, while it is open.
-    curves_name: Option<NameWindow>,
+    open: Option<Opened>,
+}
+
+#[derive(Clone, Debug)]
+struct Opened {
+    scan: PathBuf,
+    window: Window,
 }
 
 #[derive(Clone, Debug)]
 enum Window {
     Save(NameWindow, Ticks),
     Copy(Ticks),
+    /// *Save curves…*: a name alone.
+    Curves(NameWindow),
+}
+
+impl SettingsMenu {
+    /// A window is open: it has the keys (arrows, Esc).
+    pub fn any_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
+    /// Tests: the *Save settings* window, open for `scan`.
+    #[cfg(test)]
+    pub(crate) fn open_save_for_test(&mut self, scan: &Path) {
+        self.open = Some(Opened {
+            scan: scan.to_path_buf(),
+            window: Window::Save(NameWindow::default(), Ticks::all()),
+        });
+    }
+
+    /// Opens `window` for the photo in `view`, closing any other.
+    fn show(&mut self, view: &SettingsView, window: Window) {
+        if let Some(scan) = view.scan {
+            self.open = Some(Opened {
+                scan: scan.to_path_buf(),
+                window,
+            });
+        }
+    }
 }
 
 /// A name being typed, and whether a save has been asked for with it.
@@ -74,10 +112,14 @@ struct NameWindow {
     name: String,
     /// The name as last looked at: a change clears an old problem.
     seen: String,
-    /// The save was sent; the window waits for how it ended.
-    sent: bool,
+    /// The save was sent; the window waits for the result with this
+    /// number (`PresetsView::saves_asked` when it was sent, plus one), not
+    /// for one that was already there.
+    sent: Option<u64>,
     /// Why the last attempt did not work.
     problem: Option<String>,
+    /// Where the *Save* button was drawn, for the tests.
+    save_rect: Option<egui::Rect>,
 }
 
 /// What the menu is drawn from.
@@ -87,6 +129,8 @@ pub struct SettingsView<'a> {
     pub gray: bool,
     /// The photo can be changed (it is not being left).
     pub editable: bool,
+    /// The open photo's scan: a window belongs to it.
+    pub scan: Option<&'a Path>,
 }
 
 /// What a preset is called in a list, and what is in it.
@@ -115,7 +159,7 @@ pub fn settings_button(
                 change = apply_list(ui, view.presets, false, view.gray);
             });
             if ui.button("Save settings\u{2026}").clicked() {
-                state.window = Some(Window::Save(NameWindow::default(), Ticks::all()));
+                state.show(view, Window::Save(NameWindow::default(), Ticks::all()));
                 ui.close();
             }
             let previous = view.presets.previous;
@@ -127,12 +171,13 @@ pub fn settings_button(
                 ui.weak(NO_PREVIOUS);
             }
             if copy.clicked() {
-                state.window = Some(Window::Copy(Ticks::all()));
+                state.show(view, Window::Copy(Ticks::all()));
                 ui.close();
             }
         })
     });
-    if shown.inner.response.clicked() && change.is_none() {
+    // A click that closes the menu asks for nothing.
+    if shown.inner.response.clicked() && shown.inner.inner.is_some() && change.is_none() {
         change = Some(SettingsChange::List);
     }
     change
@@ -160,7 +205,7 @@ fn apply_list(
             Ok(preset) if only_curves && !preset.groups.holds_curves() => {}
             Ok(preset) if !only_curves && !preset.groups.applies_on(gray) => {
                 shown += 1;
-                ui.add_enabled(false, egui::Button::new(&preset.name))
+                ui.add_enabled(false, egui::Button::new(preset.label()))
                     .on_disabled_hover_text(NOTHING_FITS);
             }
             Ok(preset) => {
@@ -169,7 +214,7 @@ fn apply_list(
                     true => "Only its curves are used".to_string(),
                     false => holds(&preset.groups),
                 };
-                if ui.button(&preset.name).on_hover_text(hover).clicked() {
+                if ui.button(preset.label()).on_hover_text(hover).clicked() {
                     change = Some(match only_curves {
                         true => SettingsChange::ApplyCurves(preset.groups.clone()),
                         false => SettingsChange::Apply(preset.groups.clone()),
@@ -193,57 +238,61 @@ fn apply_list(
     change
 }
 
-/// The windows the menu has open. Call every frame.
+/// The window the menu has open. Call every frame. It closes when the
+/// photo changes.
 pub fn settings_windows(
     ctx: &Context,
     state: &mut SettingsMenu,
     view: &SettingsView,
 ) -> Option<SettingsChange> {
+    let mut opened = state.open.take()?;
+    if view.scan != Some(opened.scan.as_path()) {
+        return None;
+    }
     let mut change = None;
     let offered = Group::offered(view.gray);
-    match state.window.take() {
-        None => {}
-        Some(Window::Save(mut name, mut ticks)) => {
-            let keep = save_window(
+    let keep = match &mut opened.window {
+        Window::Save(name, ticks) => {
+            let make = |name: String, groups: Vec<Group>| SettingsChange::Save { name, groups };
+            name_window(
                 ctx,
-                &mut name,
-                &mut ticks,
-                &offered,
+                &Asking {
+                    title: "Save settings",
+                    prompt: "Save these settings as:",
+                },
+                name,
+                Some((ticks, &offered)),
                 view.presets,
+                &make,
                 &mut change,
-            );
-            if keep {
-                state.window = Some(Window::Save(name, ticks));
-            }
+            )
         }
-        Some(Window::Copy(mut ticks)) => {
-            let previous = view.presets.previous;
-            let keep = match previous {
-                Some(previous) => copy_window(ctx, &mut ticks, previous, view.gray, &mut change),
-                // It went away (another photo): nothing to copy from.
-                None => false,
-            };
-            if keep {
-                state.window = Some(Window::Copy(ticks));
-            }
-        }
-    }
-    if let Some(mut name) = state.curves_name.take() {
-        let keep = name_window(
-            ctx,
-            "Save curves",
-            "Save the curves as:",
-            &mut name,
-            view.presets,
-            &mut |name| SettingsChange::Save {
+        Window::Curves(name) => {
+            let make = |name: String, _: Vec<Group>| SettingsChange::Save {
                 name,
                 groups: vec![Group::Curves],
-            },
-            &mut change,
-        );
-        if keep {
-            state.curves_name = Some(name);
+            };
+            name_window(
+                ctx,
+                &Asking {
+                    title: "Save curves",
+                    prompt: "Save the curves as:",
+                },
+                name,
+                None,
+                view.presets,
+                &make,
+                &mut change,
+            )
         }
+        Window::Copy(ticks) => match view.presets.previous {
+            Some(previous) => copy_window(ctx, ticks, previous, view.gray, &mut change),
+            // It went away (another photo): nothing to copy from.
+            None => false,
+        },
+    };
+    if keep {
+        state.open = Some(opened);
     }
     change
 }
@@ -271,28 +320,60 @@ fn tick_list(ui: &mut Ui, ticks: &mut Ticks, offered: &[Group]) {
     }
 }
 
-/// Returns whether the window stays open.
-fn save_window(
+/// After a save was sent: the window closes when it was made, and shows
+/// why when it was not. Only the result of the save it sent counts.
+fn settle_save(name: &mut NameWindow, presets: &PresetsView, open: bool) -> bool {
+    if open
+        && let Some(expected) = name.sent
+        && let Some((token, result)) = presets.saved
+        && token == expected
+    {
+        match result {
+            Ok(_) => return false,
+            Err(why) => {
+                name.problem = Some(why.clone());
+                name.sent = None;
+            }
+        }
+    }
+    open
+}
+
+/// What a name window says.
+struct Asking {
+    title: &'static str,
+    prompt: &'static str,
+}
+
+/// A window asking for a name, and for Save settings the groups to
+/// include too. Returns whether it stays open.
+fn name_window(
     ctx: &Context,
+    asking: &Asking,
     name: &mut NameWindow,
-    ticks: &mut Ticks,
-    offered: &[Group],
+    mut groups: Option<(&mut Ticks, &[Group])>,
     presets: &PresetsView,
+    make: &dyn Fn(String, Vec<Group>) -> SettingsChange,
     change: &mut Option<SettingsChange>,
 ) -> bool {
     let mut open = true;
-    egui::Window::new("Save settings")
+    egui::Window::new(asking.title)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label("Save these settings as:");
+            ui.label(asking.prompt);
             let edit = ui.text_edit_singleline(&mut name.name);
             note_edit(name);
-            ui.add_space(4.0);
-            ui.label("Include:");
-            tick_list(ui, ticks, offered);
-            let chosen = ticks.chosen(offered);
+            let chosen = match &mut groups {
+                Some((ticks, offered)) => {
+                    ui.add_space(4.0);
+                    ui.label("Include:");
+                    tick_list(ui, ticks, offered);
+                    ticks.chosen(offered)
+                }
+                None => vec![Group::Curves],
+            };
             let typed = name.name.trim();
             let problem = match typed.is_empty() {
                 true => None,
@@ -305,77 +386,15 @@ fn save_window(
                 && problem.is_none()
                 && !chosen.is_empty()
                 && !presets.saving
-                && !name.sent;
+                && name.sent.is_none();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
-                let save = ui.add_enabled(ready, egui::Button::new("Save")).clicked();
-                if (save || enter) && ready {
-                    name.sent = true;
+                let button = ui.add_enabled(ready, egui::Button::new("Save"));
+                name.save_rect = Some(button.rect);
+                if (button.clicked() || enter) && ready {
+                    name.sent = Some(presets.saves_asked + 1);
                     name.problem = None;
-                    *change = Some(SettingsChange::Save {
-                        name: typed.to_string(),
-                        groups: chosen,
-                    });
-                }
-                if ui.button("Cancel").clicked() {
-                    open = false;
-                }
-            });
-        });
-    settle_save(name, presets, open)
-}
-
-/// After a save was sent: the window closes when it was made, and shows
-/// why when it was not.
-fn settle_save(name: &mut NameWindow, presets: &PresetsView, open: bool) -> bool {
-    if open && name.sent && !presets.saving {
-        match presets.saved {
-            Some(Ok(_)) => return false,
-            Some(Err(why)) => {
-                name.problem = Some(why.clone());
-                name.sent = false;
-            }
-            None => {}
-        }
-    }
-    open
-}
-
-/// A window asking for a name alone. Returns whether it stays open.
-fn name_window(
-    ctx: &Context,
-    title: &str,
-    prompt: &str,
-    name: &mut NameWindow,
-    presets: &PresetsView,
-    make: &mut dyn FnMut(String) -> SettingsChange,
-    change: &mut Option<SettingsChange>,
-) -> bool {
-    let mut open = true;
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.label(prompt);
-            let edit = ui.text_edit_singleline(&mut name.name);
-            note_edit(name);
-            let typed = name.name.trim();
-            let problem = match typed.is_empty() {
-                true => None,
-                false => check_name(typed).err(),
-            };
-            if let Some(problem) = problem.as_ref().or(name.problem.as_ref()) {
-                ui.colored_label(ui.visuals().warn_fg_color, problem);
-            }
-            let ready = !typed.is_empty() && problem.is_none() && !presets.saving && !name.sent;
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.horizontal(|ui| {
-                let save = ui.add_enabled(ready, egui::Button::new("Save")).clicked();
-                if (save || enter) && ready {
-                    name.sent = true;
-                    name.problem = None;
-                    *change = Some(make(typed.to_string()));
+                    *change = Some(make(typed.to_string(), chosen));
                 }
                 if ui.button("Cancel").clicked() {
                     open = false;
@@ -421,18 +440,18 @@ fn copy_window(
 pub fn curve_presets_row(
     ui: &mut Ui,
     state: &mut SettingsMenu,
-    presets: &PresetsView,
+    view: &SettingsView,
 ) -> Option<SettingsChange> {
     let mut change = None;
     ui.horizontal(|ui| {
         let menu = ui.menu_button("Presets \u{25be}", |ui| {
-            change = apply_list(ui, presets, true, false);
+            change = apply_list(ui, view.presets, true, false);
         });
-        if menu.response.clicked() && change.is_none() {
+        if menu.response.clicked() && menu.inner.is_some() && change.is_none() {
             change = Some(SettingsChange::List);
         }
         if ui.small_button("Save curves\u{2026}").clicked() {
-            state.curves_name = Some(NameWindow::default());
+            state.show(view, Window::Curves(NameWindow::default()));
         }
     });
     change
@@ -449,6 +468,7 @@ mod tests {
             presets,
             gray: false,
             editable: true,
+            scan: Some(Path::new("a.tif")),
         }
     }
 
@@ -457,6 +477,7 @@ mod tests {
             listed: None,
             listing: false,
             saving: false,
+            saves_asked: 0,
             saved: None,
             previous: None,
         }
@@ -493,6 +514,9 @@ mod tests {
         assert_eq!(frame(vec![egui::Event::PointerMoved(at)]).0, None);
         let got = [frame(vec![button(true)]).0, frame(vec![button(false)]).0];
         assert!(got.contains(&Some(SettingsChange::List)), "{got:?}");
+        // The click that closes the menu asks for nothing.
+        let got = [frame(vec![button(true)]).0, frame(vec![button(false)]).0];
+        assert!(!got.contains(&Some(SettingsChange::List)), "{got:?}");
     }
 
     #[test]
@@ -500,7 +524,8 @@ mod tests {
         let mut name = NameWindow {
             name: "Portra".into(),
             seen: "Portra".into(),
-            sent: false,
+            sent: None,
+            save_rect: None,
             problem: Some("A preset called Portra already exists. Choose another name.".into()),
         };
         note_edit(&mut name);
@@ -515,28 +540,195 @@ mod tests {
         let mut name = NameWindow {
             name: "x".into(),
             seen: "x".into(),
-            sent: true,
+            sent: Some(2),
             problem: None,
+            save_rect: None,
         };
         let made = Ok(PathBuf::from("x.json"));
         let mut presets = nothing();
         // Still on its way: stays, waiting.
         presets.saving = true;
         assert!(settle_save(&mut name, &presets, true));
-        assert!(name.sent);
-        // Refused: stays, with the reason, free to try another name.
+        assert_eq!(name.sent, Some(2));
+        // An older save's result is not this one's.
         presets.saving = false;
-        let refused = Err("A preset called x already exists. Choose another name.".to_string());
-        presets.saved = Some(&refused);
+        presets.saves_asked = 1;
+        presets.saved = Some((1, &made));
         assert!(settle_save(&mut name, &presets, true));
-        assert!(!name.sent);
+        assert_eq!(name.sent, Some(2));
+        // Refused: stays, with the reason, free to try another name.
+        let refused = Err("A preset called x already exists. Choose another name.".to_string());
+        presets.saved = Some((2, &refused));
+        assert!(settle_save(&mut name, &presets, true));
+        assert_eq!(name.sent, None);
         assert_eq!(
             name.problem.as_deref(),
             refused.as_ref().err().map(|s| s.as_str())
         );
         // Made: closes.
-        name.sent = true;
-        presets.saved = Some(&made);
+        name.sent = Some(3);
+        presets.saved = Some((3, &made));
         assert!(!settle_save(&mut name, &presets, true));
+    }
+
+    /// Frames of the windows, with pointer events.
+    struct Frames {
+        ctx: Context,
+        state: SettingsMenu,
+    }
+
+    impl Frames {
+        fn new(window: Window) -> Frames {
+            let mut state = SettingsMenu::default();
+            state.show(&view(&nothing()), window);
+            Frames {
+                ctx: Context::default(),
+                state,
+            }
+        }
+
+        fn frame(
+            &mut self,
+            presets: &PresetsView,
+            scan: &'static str,
+            events: Vec<egui::Event>,
+        ) -> Option<SettingsChange> {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            let mut got = None;
+            let view = SettingsView {
+                scan: Some(Path::new(scan)),
+                ..view(presets)
+            };
+            let output = self.ctx.run_ui(input, |_| {
+                got = settings_windows(&self.ctx, &mut self.state, &view);
+            });
+            output.drop_without_applying_deltas();
+            got
+        }
+
+        fn save_rect(&self) -> egui::Rect {
+            match self.state.open.as_ref().map(|o| &o.window) {
+                Some(Window::Save(name, _)) | Some(Window::Curves(name)) => name.save_rect.unwrap(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn click(&mut self, presets: &PresetsView, at: egui::Pos2) -> Vec<SettingsChange> {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut got = Vec::new();
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+            ] {
+                got.extend(self.frame(presets, "a.tif", events));
+            }
+            got
+        }
+    }
+
+    fn named(name: &str) -> NameWindow {
+        NameWindow {
+            name: name.into(),
+            seen: name.into(),
+            ..NameWindow::default()
+        }
+    }
+
+    /// Saving an existing name right after a save that was made: the
+    /// result still in the view is the older save's, and must not close
+    /// the window or hide the refusal (the code check, I1).
+    #[test]
+    fn an_older_saves_result_does_not_settle_the_save_just_sent() {
+        let mut frames = Frames::new(Window::Save(named("Portra"), Ticks::all()));
+        let older = Ok(PathBuf::from("Other.json"));
+        let mut presets = nothing();
+        presets.saves_asked = 1;
+        presets.saved = Some((1, &older));
+        for _ in 0..4 {
+            frames.frame(&presets, "a.tif", Vec::new());
+        }
+        let at = frames.save_rect().center();
+        let sent = frames.click(&presets, at);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(matches!(&sent[0], SettingsChange::Save { name, .. } if name == "Portra"));
+        assert!(frames.state.any_open(), "closed on the older result");
+
+        // The reply to that save: refused, and its own message shows.
+        let refused =
+            Err("A preset called Portra already exists. Choose another name.".to_string());
+        presets.saves_asked = 2;
+        presets.saved = Some((2, &refused));
+        frames.frame(&presets, "a.tif", Vec::new());
+        match frames.state.open.as_ref().map(|o| &o.window) {
+            Some(Window::Save(name, _)) => {
+                assert_eq!(
+                    name.problem.as_deref(),
+                    refused.as_ref().err().map(|s| s.as_str())
+                );
+                assert_eq!(name.sent, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A new try, and its result: made, closed.
+        for _ in 0..3 {
+            frames.frame(&presets, "a.tif", Vec::new());
+        }
+        let at = frames.save_rect().center();
+        let sent = frames.click(&presets, at);
+        assert_eq!(sent.len(), 1);
+        let made = Ok(PathBuf::from("Portra.json"));
+        presets.saves_asked = 3;
+        presets.saved = Some((3, &made));
+        frames.frame(&presets, "a.tif", Vec::new());
+        assert!(!frames.state.any_open());
+    }
+
+    #[test]
+    fn a_window_closes_when_the_photo_changes() {
+        let mut frames = Frames::new(Window::Copy(Ticks::all()));
+        assert!(frames.state.any_open());
+        frames.frame(&nothing(), "b.tif", Vec::new());
+        assert!(!frames.state.any_open());
+        // Save curves too.
+        let mut frames = Frames::new(Window::Curves(NameWindow::default()));
+        frames.frame(&nothing(), "a.tif", Vec::new());
+        assert!(frames.state.any_open());
+        frames.frame(&nothing(), "b.tif", Vec::new());
+        assert!(!frames.state.any_open());
+    }
+
+    #[test]
+    fn opening_one_window_closes_the_other() {
+        let mut state = SettingsMenu::default();
+        let presets = nothing();
+        state.show(
+            &view(&presets),
+            Window::Save(NameWindow::default(), Ticks::all()),
+        );
+        state.show(&view(&presets), Window::Curves(NameWindow::default()));
+        assert!(matches!(
+            state.open.as_ref().map(|o| &o.window),
+            Some(Window::Curves(_))
+        ));
+        state.show(&view(&presets), Window::Copy(Ticks::all()));
+        assert!(matches!(
+            state.open.as_ref().map(|o| &o.window),
+            Some(Window::Copy(_))
+        ));
+        state.close();
+        assert!(!state.any_open());
     }
 }

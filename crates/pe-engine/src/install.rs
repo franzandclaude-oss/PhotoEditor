@@ -39,7 +39,7 @@ pub(crate) enum Placed {
 
 /// What a failed [`put_in_place`] left at `to` (S2-F2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Left {
+pub enum Left {
     /// No file was made there: the name was taken first, or making it
     /// failed.
     Nothing,
@@ -52,9 +52,9 @@ pub(crate) enum Left {
 
 /// Why [`put_in_place`] failed, and what it left at `to`.
 #[derive(Debug)]
-pub(crate) struct NotPlaced {
-    pub(crate) err: io::Error,
-    pub(crate) left: Left,
+pub struct NotPlaced {
+    pub err: io::Error,
+    pub left: Left,
 }
 
 impl NotPlaced {
@@ -144,7 +144,7 @@ fn unsupported(_err: &io::Error) -> bool {
 /// copy fails part-way, the file made is emptied through its own handle
 /// and left: removing it by name could remove a file that took its place.
 /// The failure says whether a file was made, and whether it was emptied.
-fn copy_into_new(from: &Path, to: &Path) -> Result<(), NotPlaced> {
+pub fn copy_into_new(from: &Path, to: &Path) -> Result<(), NotPlaced> {
     let mut src = File::open(from).map_err(NotPlaced::nothing)?;
     let mut dst = OpenOptions::new()
         .write(true)

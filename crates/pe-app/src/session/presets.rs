@@ -19,7 +19,6 @@ use std::time::Instant;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviousPhoto {
     pub scan: PathBuf,
-    pub version: usize,
     pub tone: Tone,
     /// It was a grey scan: it has nothing to give the colour-only groups.
     pub gray: bool,
@@ -32,7 +31,6 @@ impl PreviousPhoto {
         let tone = photo.state.doc().tone.clone();
         (!tone.is_identity(gray)).then(|| PreviousPhoto {
             scan: photo.state.scan_path.clone(),
-            version: photo.state.current_version(),
             tone,
             gray,
         })
@@ -45,12 +43,17 @@ pub(super) struct Presets {
     next_token: u64,
     /// The newest listing asked for, until its reply comes.
     list_token: Option<u64>,
+    /// A listing was wanted while one was on its way: ask again when it
+    /// lands.
+    list_again: bool,
     /// The listing last taken in.
     listed: Option<Vec<Listed>>,
+    /// How many saves have been asked for: the newest one's token.
+    saves_asked: u64,
     /// The newest save asked for, until its reply comes.
     save_token: Option<u64>,
-    /// How the last save ended.
-    saved: Option<Result<PathBuf, String>>,
+    /// How the last save ended, and which save (its token).
+    saved: Option<(u64, Result<PathBuf, String>)>,
     /// How many replies have come back, used or not.
     pub(super) replies: u64,
     pub(super) previous: Option<PreviousPhoto>,
@@ -68,8 +71,12 @@ pub struct PresetsView<'a> {
     pub listing: bool,
     /// A save has been asked for and has not come.
     pub saving: bool,
-    /// How the last save ended, until the next one is asked for.
-    pub saved: Option<&'a Result<PathBuf, String>>,
+    /// How many saves have been asked for so far. A window that asks for
+    /// one waits for the result with the next number.
+    pub saves_asked: u64,
+    /// How the last save ended and which save it was (its number, as
+    /// counted by `saves_asked`), until the next one is asked for.
+    pub saved: Option<(u64, &'a Result<PathBuf, String>)>,
     /// The photo *Copy from previous photo* would copy from: not the open
     /// photo itself.
     pub previous: Option<&'a PreviousPhoto>,
@@ -77,7 +84,13 @@ pub struct PresetsView<'a> {
 
 impl Session {
     /// Asks the worker for the list of saved settings.
+    /// One at a time: a listing asked for while another is on its way is
+    /// made when that one lands.
     pub(super) fn list_presets(&mut self) {
+        if self.presets.list_token.is_some() {
+            self.presets.list_again = true;
+            return;
+        }
         let token = self.next_preset_token();
         self.presets.list_token = Some(token);
         self.worker.submit(Job::ListPresets { token });
@@ -99,8 +112,10 @@ impl Session {
             name,
             format: PRESET_FORMAT,
             groups: GroupValues::from_tone(&photo.state.doc().tone, groups, gray),
+            file_stem: String::new(),
         };
-        let token = self.next_preset_token();
+        self.presets.saves_asked += 1;
+        let token = self.presets.saves_asked;
         self.presets.save_token = Some(token);
         self.presets.saved = None;
         self.worker.submit(Job::SavePreset { token, preset });
@@ -112,6 +127,9 @@ impl Session {
         if self.presets.list_token == Some(token) {
             self.presets.list_token = None;
             self.presets.listed = Some(presets);
+            if std::mem::take(&mut self.presets.list_again) {
+                self.list_presets();
+            }
         }
     }
 
@@ -122,7 +140,7 @@ impl Session {
         if self.presets.save_token == Some(token) {
             self.presets.save_token = None;
             let made = result.is_ok();
-            self.presets.saved = Some(result);
+            self.presets.saved = Some((token, result));
             if made {
                 self.list_presets();
             }
@@ -193,7 +211,12 @@ impl Session {
             listed: self.presets.listed.as_deref(),
             listing: self.presets.list_token.is_some(),
             saving: self.presets.save_token.is_some(),
-            saved: self.presets.saved.as_ref(),
+            saves_asked: self.presets.saves_asked,
+            saved: self
+                .presets
+                .saved
+                .as_ref()
+                .map(|(token, result)| (*token, result)),
             previous: self.previous_for_open(),
         }
     }

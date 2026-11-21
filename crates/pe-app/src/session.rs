@@ -50,7 +50,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[path = "session/presets.rs"]
 mod presets;
 pub use presets::{PresetsView, PreviousPhoto};
 

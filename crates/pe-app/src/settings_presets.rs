@@ -10,7 +10,8 @@
 
 use crate::dirs::AppDirs;
 use pe_engine::{
-    Balance, BwMix, Curves, EditDoc, Levels, Saturation, Tone, Toning, move_no_replace,
+    Balance, BwMix, Curves, EditDoc, Left, Levels, NotPlaced, Saturation, Tone, Toning,
+    copy_into_new, move_no_replace,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -18,6 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 /// The format this build writes and reads. A file with a higher one is
 /// from a newer version of the app.
@@ -87,6 +89,23 @@ pub struct SettingsPreset {
     pub name: String,
     pub format: u32,
     pub groups: GroupValues,
+    /// The name of the file it was read from, without `.json`; empty for
+    /// one that was not read from a file. Never written.
+    #[serde(skip)]
+    pub file_stem: String,
+}
+
+impl SettingsPreset {
+    /// What a list calls it: the file's name, as the user sees it in the
+    /// folder, with the name inside the file after it when that differs
+    /// (a copy made in Finder or Explorer keeps the inner name).
+    pub fn label(&self) -> String {
+        if self.file_stem.is_empty() || self.file_stem == self.name {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.file_stem)
+        }
+    }
 }
 
 /// The settings of the groups a preset holds; a group it doesn't hold is
@@ -350,10 +369,12 @@ pub fn read_preset_file(path: &Path) -> Listed {
     if bytes.len() as u64 > MAX_PRESET_BYTES {
         return unusable("it is larger than 64 KB");
     }
+    // A file saved by some editors starts with a byte order mark.
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return unusable("it is empty");
     }
-    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+    let value: serde_json::Value = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(_) => return unusable("it isn't a settings file"),
     };
@@ -392,6 +413,10 @@ pub fn read_preset_file(path: &Path) -> Listed {
     if let Err(why) = check_name(&preset.name) {
         return unusable(&format!("its name can't be used ({why})"));
     }
+    let preset = SettingsPreset {
+        file_stem: stem.clone(),
+        ..preset
+    };
     if preset.groups.is_empty() {
         return unusable("it holds no settings");
     }
@@ -450,6 +475,11 @@ pub fn check_name(name: &str) -> Result<(), String> {
     }
     if name.chars().count() > MAX_NAME_CHARS {
         return Err("Choose a name of 100 characters or fewer.".into());
+    }
+    // The file is `{name}.json`: 255 bytes is the longest name the Mac's
+    // disks hold, and CJK characters and emoji take 3 or 4 bytes each.
+    if name.len() + ".json".len() > 255 {
+        return Err("That name is too long for a file name. Choose a shorter one.".into());
     }
     if name != name.trim() {
         return Err("A name can't start or end with a space.".into());
@@ -510,6 +540,14 @@ pub fn name_held_by_empty_file(name: &str, why: &str) -> String {
     )
 }
 
+/// As [`name_held_by_empty_file`], when the copy could not be emptied.
+pub fn name_held_by_unfinished_file(name: &str, why: &str) -> String {
+    format!(
+        "The settings couldn't be saved ({why}). The name {name} is now taken by an unfinished \
+         file the app won't use. Choose another name."
+    )
+}
+
 /// The sentence for a name already in use (call C13).
 pub fn name_in_use(name: &str) -> String {
     format!("A preset called {name} already exists. Choose another name.")
@@ -526,7 +564,7 @@ pub fn name_in_use(name: &str) -> String {
 /// `{name}.json` that holds the name for good (the message says so). A
 /// temporary file is `.preset-<random>.tmp`, never listed.
 pub fn save_preset(folder: &Path, preset: &SettingsPreset) -> Result<PathBuf, String> {
-    save_preset_hooked(folder, preset, &|| {})
+    save_inner(folder, preset, &|| {}, None)
 }
 
 /// [`save_preset`], with `between` run after the name has been checked and
@@ -537,6 +575,32 @@ pub fn save_preset_hooked(
     folder: &Path,
     preset: &SettingsPreset,
     between: &dyn Fn(),
+) -> Result<PathBuf, String> {
+    save_inner(folder, preset, between, None)
+}
+
+/// [`save_preset`] as on a disk that can't move a file without replacing
+/// it: the copy-or-refuse way. With `failing`, the copy fails part-way.
+#[doc(hidden)]
+pub fn save_preset_cant_move(
+    folder: &Path,
+    preset: &SettingsPreset,
+    failing: bool,
+) -> Result<PathBuf, String> {
+    save_inner(folder, preset, &|| {}, Some(failing))
+}
+
+/// A name as it is compared for a clash: composed (a Mac writes é as two
+/// characters, a keyboard types one) and without regard to case.
+fn fold(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
+fn save_inner(
+    folder: &Path,
+    preset: &SettingsPreset,
+    between: &dyn Fn(),
+    cant_move: Option<bool>,
 ) -> Result<PathBuf, String> {
     check_name(&preset.name)?;
     if preset.groups.is_empty() {
@@ -554,12 +618,19 @@ pub fn save_preset_hooked(
     let failed = |err: io::Error| format!("The settings couldn't be saved ({err}).");
     fs::create_dir_all(folder).map_err(failed)?;
 
+    // In use: a file of that name, or a preset that is called that inside
+    // its file (a copy made by hand keeps the name it had).
     let file_name = format!("{}.json", preset.name);
-    let wanted = file_name.to_lowercase();
+    let wanted = fold(&file_name);
+    let named = fold(&preset.name);
     let taken = fs::read_dir(folder)
         .map_err(failed)?
         .flatten()
-        .any(|entry| entry.file_name().to_string_lossy().to_lowercase() == wanted);
+        .any(|entry| fold(&entry.file_name().to_string_lossy()) == wanted)
+        || list_presets(folder)
+            .iter()
+            .flatten()
+            .any(|listed| fold(&listed.name) == named);
     if taken {
         return Err(name_in_use(&preset.name));
     }
@@ -574,7 +645,10 @@ pub fn save_preset_hooked(
     }
     drop(file);
     between();
-    let moved = move_no_replace(&temp, &to);
+    let moved = match cant_move {
+        Some(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "forced")),
+        None => move_no_replace(&temp, &to),
+    };
     if moved.is_ok() {
         return Ok(to);
     }
@@ -587,13 +661,27 @@ pub fn save_preset_hooked(
     };
     let err = match moved {
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-            let copied = copy_into_new(&bytes, &to);
+            // A folder opens for reading on Unix and fails at the first
+            // read: a copy that fails part-way, for the test.
+            let from = if cant_move == Some(true) {
+                folder
+            } else {
+                &temp
+            };
+            let copied = copy_into_new(from, &to);
             empty_temp();
             match copied {
                 Ok(()) => return Ok(to),
-                Err(Copy::Refused(err)) => err,
-                Err(Copy::Failed(err)) => {
-                    return Err(name_held_by_empty_file(&preset.name, &err.to_string()));
+                Err(NotPlaced {
+                    err,
+                    left: Left::Nothing,
+                }) => err,
+                Err(NotPlaced { err, left }) => {
+                    let why = err.to_string();
+                    return Err(match left {
+                        Left::Emptied => name_held_by_empty_file(&preset.name, &why),
+                        _ => name_held_by_unfinished_file(&preset.name, &why),
+                    });
                 }
             }
         }
@@ -607,15 +695,6 @@ pub fn save_preset_hooked(
         io::ErrorKind::AlreadyExists => Err(name_in_use(&preset.name)),
         _ => Err(failed(err)),
     }
-}
-
-/// Why a copy into a new file did not work.
-enum Copy {
-    /// No file was made at the name.
-    Refused(io::Error),
-    /// A file was made and could not be filled: it is left empty, and
-    /// holds the name.
-    Failed(io::Error),
 }
 
 /// A new file in `folder` with a name nothing else has: `create_new`
@@ -641,22 +720,6 @@ fn random_u64() -> u64 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
     hasher.finish()
-}
-
-/// Writes `bytes` into a file made at `to` only if there is none. A copy
-/// that fails part-way empties the file it made, through its own handle,
-/// and leaves it (removing it by name could remove another file).
-fn copy_into_new(bytes: &[u8], to: &Path) -> Result<(), Copy> {
-    let mut dst = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)
-        .map_err(Copy::Refused)?;
-    let copied = dst.write_all(bytes).and_then(|()| dst.sync_all());
-    copied.map_err(|err| {
-        let _ = dst.set_len(0);
-        Copy::Failed(err)
-    })
 }
 
 #[cfg(test)]

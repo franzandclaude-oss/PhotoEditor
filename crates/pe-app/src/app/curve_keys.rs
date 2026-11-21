@@ -363,3 +363,20 @@ fn a_click_away_from_the_panel_drops_the_selection() {
     w.run(Vec::new());
     assert_eq!(w.app.curves.editor.selected, None);
 }
+
+/// A settings window has the keys: the arrows don't step the photo, and
+/// Esc closes the window (Task 18).
+#[test]
+fn a_settings_window_keeps_the_arrows_and_esc_closes_it() {
+    let mut w = Window::new();
+    let open = w.shown().0;
+    w.app.settings.open_save_for_test(&open);
+    w.run(Vec::new());
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown().1, None, "the photo stepped under the window");
+    assert!(w.app.settings.any_open());
+    w.press(Key::Escape, false);
+    assert!(!w.app.settings.any_open(), "Esc left it open");
+    w.press(Key::ArrowRight, false);
+    assert_eq!(w.shown().1, Some(w.b.clone()), "the control: it steps");
+}

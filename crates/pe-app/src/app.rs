@@ -366,7 +366,8 @@ impl PhotoEditorApp {
         // list, a text box) has the keyboard.
         let free = ctx.memory(|m| m.focused().is_none())
             && self.version_dialog.is_none()
-            && self.export_window.is_none();
+            && self.export_window.is_none()
+            && !self.settings.any_open();
         if free && let Some(current) = &open {
             let step = ctx.input_mut(|i| {
                 let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight) as i32;
@@ -529,6 +530,8 @@ impl PhotoEditorApp {
         {
             let session = self.session.view();
             let Some(photo) = &session.photo else {
+                // A window belongs to a photo: none open, none shown.
+                self.settings.close();
                 return;
             };
             let doc = photo.state.doc();
@@ -593,6 +596,7 @@ impl PhotoEditorApp {
                 presets: &session.presets,
                 gray,
                 editable,
+                scan: Some(photo.state.scan_path.as_path()),
             };
             egui::Panel::right("tool_panels")
                 .resizable(false)
@@ -658,8 +662,7 @@ impl PhotoEditorApp {
                             let mut header = curves.panel;
                             let (changed, body) =
                                 tool_panel(ui, &mut header, doc.tone.curves.on, |ui| {
-                                    let preset =
-                                        curve_presets_row(ui, settings, settings_view.presets);
+                                    let preset = curve_presets_row(ui, settings, &settings_view);
                                     (curves_ui(ui, curves, &view), preset)
                                 });
                             curves.panel = header;
@@ -1027,6 +1030,13 @@ impl PhotoEditorApp {
     /// wants the key: `egui_wants_keyboard_input` (egui 0.37's name for `wants_keyboard_input`) is egui's own word for that
     /// (decision 99).
     fn escape(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        // Esc closes a settings window first, and goes no further.
+        if self.settings.any_open()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.settings.close();
+            return;
+        }
         let free = self.version_dialog.is_none()
             && self.export_window.is_none()
             && !ctx.egui_wants_keyboard_input();
@@ -1558,7 +1568,9 @@ impl eframe::App for PhotoEditorApp {
         }
 
         // While a name is being typed, the keys belong to the text box.
-        let dialog = self.version_dialog.is_some() || self.export_window.is_some();
+        let dialog = self.version_dialog.is_some()
+            || self.export_window.is_some()
+            || self.settings.any_open();
         // A text field that has the keyboard keeps Shift+\ and `\` too.
         let typing = dialog || ctx.text_edit_focused();
         let mut commands = if dialog {
