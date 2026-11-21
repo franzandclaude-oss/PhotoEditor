@@ -362,6 +362,10 @@ Built on the Mac (21 November). Settings can now be saved under a name and used 
 
 Two things you noticed while checking, neither new: the photo jumps a little after each edit when the window isn't full size (most likely the *Saving…* word pushing *Export…* onto a second line of the top bar; the nineteenth job keeps the bar on one line, and will be checked with the window smaller), and `Edited.tif` is slow to show edits (the known speed shortfall, on the list for the end of the stage).
 
+**Fixed on the PC (21 November): the photo jumping after each edit.** It was the *Saving…* word, as guessed. At some window sizes it pushed the end of the top bar onto a second line while each save ran, so the bar got taller, the photo shrank a step to fit and the side panels moved down; when the save finished it all went back. Now the bar always keeps the room for *Saving…* and leaves it blank when nothing is being saved, so the bar can't change height. A new automatic test makes an edit with the save held back and checks the photo's size at 46 window sizes; it failed before the fix and passes now. On the Mac, check it with the window not full size.
+
+**Your decision for the nineteenth job: the "No colour profile in this file…" message goes** (21 November: it isn't needed). On the PC, with the window full size, a 120 black-and-white scan put that message at the very end of the top bar with almost no room left. Its words were wrapped a few letters to a line, the bar grew to most of the window's height, and the photo and side panels were pushed out of sight. Any message in the bar can do this until the nineteenth job keeps the bar on one line.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -406,6 +410,7 @@ Two things you noticed while checking, neither new: the photo jumps a little aft
 20. **Before and after on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **933 to pass and 4 to be skipped** (worked out from the Mac's 940, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 17: your hand check" above, on Windows, noting what "edits drawn" says while you drag a slider in the split view. He writes down what he sees.
 
 21. **Saved settings on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **975 to pass and 4 to be skipped** (worked out from the Mac's 983, not yet seen). Then the new tests on their own. Then copy `Test 1.json` and `Curve A.json` from the Mac's Documents → PhotoEditor → Presets into the same folder on the PC, and do steps 3 to 7 of "Task 18: your hand check" with them. He writes down what he sees.
+   **Done on the PC (21 November), all but the hand check.** All the automatic tests: **976 pass, none fail, 4 are skipped** (the expected 975, plus the new test for the jump fix). The new tests on their own all pass. One part of the bad-files test was left out, as designed: this PC isn't set up to make file links (Windows' Developer Mode is off). The check pictures and the 21 samples haven't changed. Still to do: steps 3 to 7 with the Mac's two preset files.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
