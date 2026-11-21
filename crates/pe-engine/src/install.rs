@@ -19,7 +19,7 @@ use std::path::Path;
 /// replacing (on the Mac, exFAT and FAT, as on many USB drives).
 ///
 /// The file moved, as it is at `to`; `None` where the system won't say.
-pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<Option<SourceStamp>> {
+pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<Option<SourceStamp>> {
     match rename_excl(from, to) {
         // A move keeps the file's identity and modified time.
         Ok(()) => Ok(stamp_at(to)),

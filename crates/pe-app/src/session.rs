@@ -33,6 +33,7 @@ use crate::photo_state::{
     Unsaved, may_leave,
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
+use crate::settings_presets::{Group, GroupValues};
 use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
@@ -48,6 +49,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[path = "session/presets.rs"]
+mod presets;
+pub use presets::{PresetsView, PreviousPhoto};
 
 /// How long after the last change a save is submitted.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
@@ -125,6 +130,24 @@ pub enum Action {
     CancelExports,
     /// The last export's result has been seen.
     DismissExportResult,
+    /// Ask for the list of saved settings (Task 18); the answer lands in
+    /// [`SessionView::presets`].
+    ListPresets,
+    /// Save the `groups` of the open photo's tone as a preset called `name`
+    /// (never replacing one that is there).
+    SavePreset {
+        name: String,
+        groups: Vec<Group>,
+    },
+    /// Put a preset's groups into the open photo, as one undo step named
+    /// `apply settings`.
+    ApplySettings(GroupValues),
+    /// The Curves menu: put only the curves of a preset into the open
+    /// photo, as one undo step named `curve preset` (call C11).
+    ApplyCurvePreset(GroupValues),
+    /// Put these groups of the previous photo's tone into the open photo,
+    /// as one undo step named `copy from previous`.
+    CopyFromPrevious(Vec<Group>),
 }
 
 /// An export the user asked for.
@@ -233,6 +256,11 @@ impl fmt::Debug for Action {
             Action::CancelReplaceAgain => "CancelReplaceAgain",
             Action::CancelExports => "CancelExports",
             Action::DismissExportResult => "DismissExportResult",
+            Action::ListPresets => "ListPresets",
+            Action::SavePreset { .. } => "SavePreset",
+            Action::ApplySettings(_) => "ApplySettings",
+            Action::ApplyCurvePreset(_) => "ApplyCurvePreset",
+            Action::CopyFromPrevious(_) => "CopyFromPrevious",
         };
         f.write_str(name)
     }
@@ -556,6 +584,8 @@ pub struct SessionView<'a> {
     /// "Checking this scan…": a request is waiting for the check.
     pub waiting_for_check: bool,
     pub exports: ExportStatus,
+    /// Saved settings and the previous photo (Task 18).
+    pub presets: PresetsView<'a>,
 }
 
 /// Exports: the one running and those waiting behind it, all from the
@@ -867,6 +897,8 @@ pub struct Session {
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
+    /// Saved settings, and the previous photo (Task 18).
+    presets: presets::Presets,
 }
 
 impl fmt::Debug for Session {
@@ -914,6 +946,7 @@ impl Session {
             exports: Exports::default(),
             display_reads: Vec::new(),
             preview_override: None,
+            presets: presets::Presets::default(),
         }
     }
 
@@ -1062,6 +1095,9 @@ impl Session {
                 | Action::Reload
                 | Action::RequestClose
                 | Action::CloseAnyway
+                | Action::ApplySettings(_)
+                | Action::ApplyCurvePreset(_)
+                | Action::CopyFromPrevious(_)
         ) && let Some(photo) = &mut self.open
         {
             photo.end_drag();
@@ -1307,6 +1343,13 @@ impl Session {
                 self.exports.last = None;
                 self.exports.not_exported = None;
             }
+            Action::ListPresets => self.list_presets(),
+            Action::SavePreset { name, groups } => self.save_preset(name, &groups),
+            Action::ApplySettings(groups) => {
+                self.apply_settings(now, crate::settings_presets::APPLY_NAME, groups)
+            }
+            Action::ApplyCurvePreset(groups) => self.apply_curve_preset(now, groups),
+            Action::CopyFromPrevious(groups) => self.copy_from_previous(now, &groups),
             Action::CancelClose => {
                 self.closing = None;
                 self.close_step = None;
@@ -1484,6 +1527,7 @@ impl Session {
                 }),
                 not_exported: self.exports.not_exported.clone(),
             },
+            presets: self.presets_view(),
         }
     }
 
@@ -2089,6 +2133,8 @@ impl Session {
             Done::DisplayProfile { monitor, read } => {
                 self.display_reads.push((monitor, read));
             }
+            Done::PresetsListed { token, presets } => self.presets_listed(token, presets),
+            Done::PresetSaved { token, result } => self.preset_saved(token, result),
             Done::Sampled {
                 photo,
                 opening,
@@ -2169,6 +2215,9 @@ impl Session {
                     && let Some(photo) = self.open.take()
                 {
                     loading.released = Some(photo.state.scan_path.clone());
+                    // It is gone before its replacement lands, so what
+                    // there is to remember of it is kept now.
+                    self.presets.released = PreviousPhoto::of(&photo);
                     if let Some(carried) = &mut self.carried {
                         carried.in_open_photo = false;
                     }
@@ -2291,11 +2340,21 @@ impl Session {
 
     /// A finished load becomes the open photo.
     fn install(&mut self, loaded: LoadedPhoto, loading: &Loading, now: Instant) {
-        // The old photo goes, and with it any work that was for it.
-        if self.open.take().is_some() {
+        // The old photo goes, and with it any work that was for it. If it
+        // is a different scan from the new one and its tone was edited, it
+        // becomes the previous photo (B10); a reload of the same scan does
+        // not.
+        let outgoing = self.open.take();
+        if outgoing.is_some() {
             self.worker.cancel_verify();
             self.worker.cancel_rebuild();
         }
+        let outgoing = outgoing
+            .as_ref()
+            .and_then(PreviousPhoto::of)
+            .or_else(|| self.presets.released.take());
+        self.presets.released = None;
+        self.remember_outgoing(outgoing, &loaded.state.scan_path);
         // From here on, late work for the old photo cannot refill the
         // cache.
         self.cache.set_scan(loaded.scan.id);

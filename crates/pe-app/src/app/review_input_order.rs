@@ -73,6 +73,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         clip: ClippingControl::default(),
         eyedropper_note: None,
         curve_tools: CurveTools::default(),
+        settings: Default::default(),
         held_key: crate::before_after::HeldKey::default(),
     };
     let mut frame = eframe::Frame::_new_kittest();

@@ -64,6 +64,7 @@ impl Window {
             clip: ClippingControl::default(),
             eyedropper_note: None,
             curve_tools: CurveTools::default(),
+            settings: Default::default(),
             held_key: crate::before_after::HeldKey::default(),
         };
         let mut window = Window {
@@ -85,7 +86,7 @@ impl Window {
         let mut input = egui::RawInput::default();
         input.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1280.0, 860.0),
+            egui::vec2(1280.0, 960.0),
         ));
         input.events = events;
         let app = &mut self.app;

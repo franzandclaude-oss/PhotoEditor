@@ -8,6 +8,7 @@ pub mod film_setup;
 pub mod histogram;
 pub mod levels;
 pub mod saturation;
+pub mod settings_menu;
 pub mod slider;
 pub mod tool_panel;
 pub mod versions;

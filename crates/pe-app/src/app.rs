@@ -33,6 +33,10 @@ use crate::panels::saturation::{
     SaturationChange, SaturationView, saturation_change_actions, saturation_header_edit,
     saturation_panel,
 };
+use crate::panels::settings_menu::{
+    SettingsChange, SettingsMenu, SettingsView, curve_presets_row, settings_button,
+    settings_windows,
+};
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
 use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
@@ -111,6 +115,8 @@ pub struct PhotoEditorApp {
     /// The Curves tools on the image: the on-image button, the press under
     /// way and the marker (Task 14).
     curve_tools: CurveTools,
+    /// The Settings menu's windows and the Curves *Presets* row (Task 18).
+    settings: SettingsMenu,
 }
 
 #[cfg(test)]
@@ -235,6 +241,7 @@ impl PhotoEditorApp {
             clip: ClippingControl::default(),
             eyedropper_note: None,
             curve_tools: CurveTools::default(),
+            settings: SettingsMenu::default(),
             held_key: HeldKey::default(),
         }
     }
@@ -517,6 +524,7 @@ impl PhotoEditorApp {
         let mut toning_header: Option<PanelChange> = None;
         let mut toning_change: Option<ToningChange> = None;
         let mut histogram_change = None;
+        let mut settings_changes: Vec<SettingsChange> = Vec::new();
         let eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>;
         {
             let session = self.session.view();
@@ -580,11 +588,19 @@ impl PhotoEditorApp {
             let bw_open = &mut self.bw_panel;
             let toning_open = &mut self.toning_panel;
             let curve_tools = &self.curve_tools;
+            let settings = &mut self.settings;
+            let settings_view = SettingsView {
+                presets: &session.presets,
+                gray,
+                editable,
+            };
             egui::Panel::right("tool_panels")
                 .resizable(false)
                 .default_size(260.0)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_space(6.0);
+                        settings_changes.extend(settings_button(ui, settings, &settings_view));
                         ui.add_space(6.0);
                         histogram_change = histogram_ui(
                             ui,
@@ -642,11 +658,16 @@ impl PhotoEditorApp {
                             let mut header = curves.panel;
                             let (changed, body) =
                                 tool_panel(ui, &mut header, doc.tone.curves.on, |ui| {
-                                    curves_ui(ui, curves, &view)
+                                    let preset =
+                                        curve_presets_row(ui, settings, settings_view.presets);
+                                    (curves_ui(ui, curves, &view), preset)
                                 });
                             curves.panel = header;
                             curves_header = changed;
-                            curves_change = body.flatten();
+                            if let Some((edit, preset)) = body {
+                                curves_change = edit;
+                                settings_changes.extend(preset);
+                            }
                         });
                         if !gray {
                             ui.add_space(6.0);
@@ -678,6 +699,17 @@ impl PhotoEditorApp {
                         });
                     });
                 });
+            settings_changes.extend(settings_windows(ui.ctx(), settings, &settings_view));
+        }
+        for change in settings_changes {
+            let action = match change {
+                SettingsChange::List => Action::ListPresets,
+                SettingsChange::Apply(groups) => Action::ApplySettings(groups),
+                SettingsChange::ApplyCurves(groups) => Action::ApplyCurvePreset(groups),
+                SettingsChange::Save { name, groups } => Action::SavePreset { name, groups },
+                SettingsChange::Copy(groups) => Action::CopyFromPrevious(groups),
+            };
+            self.act(action, effects);
         }
 
         if let Some(HistogramChange::ShowClipping(on)) = histogram_change {

@@ -22,6 +22,7 @@ pub mod panels;
 pub mod photo_state;
 pub mod save_queue;
 pub mod session;
+pub mod settings_presets;
 pub mod shortcuts;
 pub mod strip;
 #[doc(hidden)]

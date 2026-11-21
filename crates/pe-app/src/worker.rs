@@ -30,6 +30,7 @@ use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
 use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
+use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
 use crate::strip::thumbs::{Thumb, make_thumb};
 use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
 use base64::Engine as _;
@@ -190,6 +191,13 @@ pub enum Job {
         at: [u32; 2],
         purpose: SamplePurpose,
     },
+    /// List the saved settings in the Presets folder (Task 18), so that the
+    /// window reads no file. `token` is handed back with the reply, so that
+    /// only the newest one asked for counts.
+    ListPresets { token: u64 },
+    /// Write `preset` into the Presets folder, never replacing a file
+    /// there. `token` is handed back with the result.
+    SavePreset { token: u64, preset: SettingsPreset },
 }
 
 /// The radius of a sample: a 5 × 5 average, at the level on screen.
@@ -326,6 +334,17 @@ pub enum Done {
         purpose: SamplePurpose,
         trace: ToneTrace,
     },
+    /// The saved settings asked for with `token`: each file's preset, or
+    /// its name and why it can't be used.
+    PresetsListed {
+        token: u64,
+        presets: Vec<Result<SettingsPreset, (String, String)>>,
+    },
+    /// The save asked for with `token`: where the file is, or why not.
+    PresetSaved {
+        token: u64,
+        result: Result<PathBuf, String>,
+    },
 }
 
 /// The kinds of job, for test hooks.
@@ -340,6 +359,8 @@ pub enum JobKind {
     CheckDestination,
     Histogram,
     Sample,
+    ListPresets,
+    SavePreset,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -1036,6 +1057,25 @@ impl Worker {
                         }
                     }),
                 }
+            }
+            Job::ListPresets { token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let presets = match shared.before_job(JobKind::ListPresets, token) {
+                        Ok(()) => list_presets(&preset_folder(&shared.dirs)),
+                        Err(why) => vec![Err((String::new(), why))],
+                    };
+                    shared.send(Done::PresetsListed { token, presets });
+                });
+            }
+            Job::SavePreset { token, preset } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::SavePreset, token)
+                        .and_then(|()| save_preset(&preset_folder(&shared.dirs), &preset));
+                    shared.send(Done::PresetSaved { token, result });
+                });
             }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
