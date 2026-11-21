@@ -72,6 +72,8 @@ enum Window {
 #[derive(Clone, Debug, Default)]
 struct NameWindow {
     name: String,
+    /// The name as last looked at: a change clears an old problem.
+    seen: String,
     /// The save was sent; the window waits for how it ended.
     sent: bool,
     /// Why the last attempt did not work.
@@ -110,19 +112,17 @@ pub fn settings_button(
     let shown = ui.add_enabled_ui(view.editable, |ui| {
         ui.menu_button("Settings \u{25be}", |ui| {
             ui.menu_button("Apply settings\u{2026}", |ui| {
-                change = apply_list(ui, view.presets, false);
+                change = apply_list(ui, view.presets, false, view.gray);
             });
             if ui.button("Save settings\u{2026}").clicked() {
                 state.window = Some(Window::Save(NameWindow::default(), Ticks::all()));
                 ui.close();
             }
             let previous = view.presets.previous;
-            let copy = ui
-                .add_enabled(
-                    previous.is_some(),
-                    egui::Button::new("Copy from previous photo\u{2026}"),
-                )
-                .on_disabled_hover_text(NO_PREVIOUS);
+            let copy = ui.add_enabled(
+                previous.is_some(),
+                egui::Button::new("Copy from previous photo\u{2026}"),
+            );
             if previous.is_none() {
                 ui.weak(NO_PREVIOUS);
             }
@@ -138,11 +138,17 @@ pub fn settings_button(
     change
 }
 
+const NOTHING_FITS: &str = "Nothing in it applies to a black-and-white scan.";
 const NO_PREVIOUS: &str = "No other photo has been edited yet.";
 
 /// The presets as buttons: usable ones apply, the others are greyed with
 /// their reason. With `only_curves`, those that hold Curves.
-fn apply_list(ui: &mut Ui, presets: &PresetsView, only_curves: bool) -> Option<SettingsChange> {
+fn apply_list(
+    ui: &mut Ui,
+    presets: &PresetsView,
+    only_curves: bool,
+    gray: bool,
+) -> Option<SettingsChange> {
     let mut change = None;
     let Some(listed) = presets.listed else {
         ui.weak("Looking for saved settings\u{2026}");
@@ -152,6 +158,11 @@ fn apply_list(ui: &mut Ui, presets: &PresetsView, only_curves: bool) -> Option<S
     for entry in listed {
         match entry {
             Ok(preset) if only_curves && !preset.groups.holds_curves() => {}
+            Ok(preset) if !only_curves && !preset.groups.applies_on(gray) => {
+                shown += 1;
+                ui.add_enabled(false, egui::Button::new(&preset.name))
+                    .on_disabled_hover_text(NOTHING_FITS);
+            }
             Ok(preset) => {
                 shown += 1;
                 let hover = match only_curves {
@@ -237,6 +248,15 @@ pub fn settings_windows(
     change
 }
 
+/// A name that has been changed since the last frame is a new name: the
+/// reason the last one was refused no longer applies.
+fn note_edit(name: &mut NameWindow) {
+    if name.name != name.seen {
+        name.seen = name.name.clone();
+        name.problem = None;
+    }
+}
+
 fn file_name(previous: &PreviousPhoto) -> String {
     previous
         .scan
@@ -268,6 +288,7 @@ fn save_window(
         .show(ctx, |ui| {
             ui.label("Save these settings as:");
             let edit = ui.text_edit_singleline(&mut name.name);
+            note_edit(name);
             ui.add_space(4.0);
             ui.label("Include:");
             tick_list(ui, ticks, offered);
@@ -338,6 +359,7 @@ fn name_window(
         .show(ctx, |ui| {
             ui.label(prompt);
             let edit = ui.text_edit_singleline(&mut name.name);
+            note_edit(name);
             let typed = name.name.trim();
             let problem = match typed.is_empty() {
                 true => None,
@@ -404,7 +426,7 @@ pub fn curve_presets_row(
     let mut change = None;
     ui.horizontal(|ui| {
         let menu = ui.menu_button("Presets \u{25be}", |ui| {
-            change = apply_list(ui, presets, true);
+            change = apply_list(ui, presets, true, false);
         });
         if menu.response.clicked() && change.is_none() {
             change = Some(SettingsChange::List);
@@ -474,9 +496,25 @@ mod tests {
     }
 
     #[test]
+    fn typing_clears_the_reason_the_last_name_was_refused() {
+        let mut name = NameWindow {
+            name: "Portra".into(),
+            seen: "Portra".into(),
+            sent: false,
+            problem: Some("A preset called Portra already exists. Choose another name.".into()),
+        };
+        note_edit(&mut name);
+        assert!(name.problem.is_some(), "the same name keeps its reason");
+        name.name.push('2');
+        note_edit(&mut name);
+        assert_eq!(name.problem, None);
+    }
+
+    #[test]
     fn a_save_window_closes_when_the_save_was_made_and_says_why_when_not() {
         let mut name = NameWindow {
             name: "x".into(),
+            seen: "x".into(),
             sent: true,
             problem: None,
         };

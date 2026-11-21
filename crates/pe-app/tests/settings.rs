@@ -429,6 +429,12 @@ fn colour_settings_on_a_grey_photo_apply_what_fits() {
     assert!(tone.validate().is_ok());
     assert!(w.state().can_undo());
 
+    // Give the grey photo's hidden red parts a value, as a file or an older
+    // edit could have: a save must not carry them.
+    let mut hidden = tone_of(&w);
+    hidden.levels.red.gamma = 2.0;
+    hidden.curves.red.points = vec![[0.0, 0.2], [1.0, 1.0]];
+    set_tone(&mut w, hidden);
     // A grey photo saves what a grey photo has: no colour-only group, no
     // black-and-white mix, and the master parts alone.
     let path = save(&mut w, "grey", &Group::ALL).unwrap();
@@ -440,6 +446,7 @@ fn colour_settings_on_a_grey_photo_apply_what_fits() {
     );
     assert!(preset.groups.bw.is_none() && preset.groups.toning.is_some());
     assert_eq!(preset.groups.levels.unwrap().red, before.levels.red);
+    assert_eq!(preset.groups.curves.unwrap().red, before.curves.red);
 }
 
 #[test]
@@ -634,4 +641,141 @@ fn a_listing_held_back_is_still_never_overtaken_by_an_older_one() {
     w.jobs.release(JobKind::ListPresets);
     w.settle("both replies", |w| w.session.preset_replies() == 2);
     assert!(!w.session.view().presets.listing);
+}
+
+// ------------------------------------------- the check's fixes (Task 18)
+
+use pe_app::settings_presets::save_preset_hooked;
+
+fn small_preset(name: &str) -> SettingsPreset {
+    SettingsPreset {
+        name: name.into(),
+        format: PRESET_FORMAT,
+        groups: GroupValues::from_tone(&busy_tone(), &[Group::Levels], false),
+    }
+}
+
+/// A file arrives at the name after the check, before the move: it is
+/// never replaced, and the temporary file is left empty, not full.
+#[test]
+fn a_file_that_arrives_before_the_move_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let theirs = dir.path().join("Portra.json");
+    let arrive = || fs::write(&theirs, b"theirs").unwrap();
+    let got = save_preset_hooked(dir.path(), &small_preset("Portra"), &arrive);
+    assert_eq!(
+        got,
+        Err("A preset called Portra already exists. Choose another name.".to_string())
+    );
+    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    for (name, bytes) in contents(dir.path()) {
+        if name.ends_with(".tmp") {
+            assert!(bytes.is_empty(), "{name} was left full");
+        }
+    }
+}
+
+#[test]
+fn a_photo_let_go_for_memory_is_still_the_previous_photo() {
+    let budget = rgb_bytes(720, 500) + 3 * 350 * 250 + 64 * 1024;
+    let mut w = World::with_budget(budget);
+    let a = w.scan("a.tif", 700, 500);
+    let b = w.scan("b.tif", 720, 500);
+    w.open(&a);
+    set_tone(&mut w, busy_tone());
+    w.open(&b);
+    assert_eq!(previous_of(&w), Some(a));
+    w.act(Action::CopyFromPrevious(vec![Group::Levels]));
+    assert_eq!(tone_of(&w).levels, busy_tone().levels);
+}
+
+/// A preset or previous photo made on a grey scan carries the master
+/// parts alone: on a colour photo the red, green and blue parts stay.
+#[test]
+fn a_grey_previous_photo_gives_a_colour_photo_its_master_parts_only() {
+    let mut w = World::new();
+    let grey = w.scan_in(&w.scans(), "grey.tif", 41, 31, Chan::Gray);
+    let colour = w.scan("colour.tif", 44, 33);
+    w.open(&grey);
+    let mut tone = Tone::default();
+    tone.levels.master.gamma = 1.4;
+    tone.curves.master.points = vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]];
+    tone.toning.on = true;
+    tone.toning.highlights.strength = 30.0;
+    set_tone(&mut w, tone.clone());
+    w.open(&colour);
+    let mut own = Tone::default();
+    own.levels.red.in_black = 0.1;
+    own.curves.green.points = vec![[0.0, 0.1], [1.0, 1.0]];
+    own.balance.temperature = 20.0;
+    own.saturation.saturation = 15.0;
+    set_tone(&mut w, own.clone());
+    w.act(Action::CopyFromPrevious(Group::ALL.to_vec()));
+    let got = tone_of(&w);
+    assert_eq!(got.levels.master, tone.levels.master);
+    assert_eq!(got.curves.master, tone.curves.master);
+    assert_eq!(got.toning, tone.toning);
+    assert_eq!(got.levels.red, own.levels.red);
+    assert_eq!(got.curves.green, own.curves.green);
+    assert_eq!(got.balance, own.balance);
+    assert_eq!(got.saturation, own.saturation);
+
+    // The same for a preset saved from the grey photo.
+    w.open(&grey);
+    save(&mut w, "grey look", &Group::ALL).unwrap();
+    let preset = list(&mut w)[0].clone().unwrap();
+    w.open(&colour);
+    w.act(Action::ApplySettings(preset.groups));
+    assert_eq!(tone_of(&w).levels.red, own.levels.red);
+    assert_eq!(tone_of(&w).curves.green, own.curves.green);
+}
+
+#[test]
+fn a_setting_this_version_does_not_know_is_refused_at_any_level() {
+    let (mut w, _) = open_one();
+    put_json(
+        &w,
+        "typo.json",
+        br#"{"name":"typo","format":1,"groups":{"balance":{"temperature":5,"tempreature":40}}}"#
+            .to_vec(),
+    );
+    let listed = list(&mut w);
+    match &listed[0] {
+        Err((name, why)) => {
+            assert_eq!(name, "typo");
+            assert!(why.contains("tempreature"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_preset_with_a_name_that_cannot_be_one_is_refused() {
+    let (mut w, _) = open_one();
+    let mut value = serde_json::to_value(small_preset("fine")).unwrap();
+    value["name"] = serde_json::json!("two\nlines");
+    put_json(&w, "oddname.json", serde_json::to_vec(&value).unwrap());
+    let listed = list(&mut w);
+    assert!(listed[0].is_err(), "{:?}", listed[0]);
+}
+
+#[test]
+fn a_preset_for_colour_only_groups_does_nothing_on_a_grey_photo() {
+    let colour_only =
+        GroupValues::from_tone(&busy_tone(), &[Group::Balance, Group::Saturation], false);
+    assert!(colour_only.applies_on(false));
+    assert!(!colour_only.applies_on(true));
+    let all = GroupValues::from_tone(&busy_tone(), &Group::ALL, false);
+    assert!(all.applies_on(true));
+}
+
+#[test]
+fn a_failed_copy_says_the_name_is_taken() {
+    // The message for a copy that failed part-way (a disk that cannot
+    // move): the empty file it made holds the name.
+    let msg = pe_app::settings_presets::name_held_by_empty_file("Portra", "disk full");
+    assert!(
+        msg.contains("Portra") && msg.contains("empty file"),
+        "{msg}"
+    );
 }

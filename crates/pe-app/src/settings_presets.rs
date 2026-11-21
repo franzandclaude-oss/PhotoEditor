@@ -106,6 +106,10 @@ pub struct GroupValues {
     pub bw: Option<BwMix>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toning: Option<Toning>,
+    /// Made on a grey scan: Levels and Curves carry their master part
+    /// alone, and applying them to any photo leaves its red, green and
+    /// blue parts as they are.
+    pub master_only: bool,
 }
 
 impl GroupValues {
@@ -115,7 +119,10 @@ impl GroupValues {
     /// master part alone (the other channels mean nothing there, and what
     /// is in them is not the user's).
     pub fn from_tone(tone: &Tone, groups: &[Group], gray: bool) -> GroupValues {
-        let mut values = GroupValues::default();
+        let mut values = GroupValues {
+            master_only: gray,
+            ..GroupValues::default()
+        };
         for group in groups {
             match group {
                 Group::Balance if !gray => values.balance = Some(tone.balance.clone()),
@@ -173,6 +180,15 @@ impl GroupValues {
         self.groups().is_empty()
     }
 
+    /// Whether applying these to a photo would change anything it could
+    /// show: on a grey photo only Levels, Curves and toning count.
+    pub fn applies_on(&self, gray: bool) -> bool {
+        match gray {
+            false => !self.is_empty(),
+            true => self.levels.is_some() || self.curves.is_some() || self.toning.is_some(),
+        }
+    }
+
     pub fn holds_curves(&self) -> bool {
         self.curves.is_some()
     }
@@ -181,6 +197,7 @@ impl GroupValues {
     pub fn only_curves(&self) -> GroupValues {
         GroupValues {
             curves: self.curves.clone(),
+            master_only: self.master_only,
             ..GroupValues::default()
         }
     }
@@ -219,6 +236,9 @@ impl GroupValues {
 /// Puts `groups` into `doc`'s tone, then makes it valid. Film setup, input
 /// profile, heals and geometry (turns) are never touched.
 ///
+/// A preset made on a grey scan (`master_only`) never sets the red, green
+/// and blue parts of Levels and Curves, on any photo.
+///
 /// On a `gray` photo what the panels couldn't have made is left alone: the
 /// colour-only groups (colour balance, saturation), the black-and-white mix,
 /// and the red, green and blue parts of Levels and Curves are skipped, so
@@ -226,10 +246,11 @@ impl GroupValues {
 /// applies; so do the master parts of Levels and Curves, with their switch.
 pub fn apply(groups: &GroupValues, doc: &mut EditDoc, gray: bool) {
     let tone = &mut doc.tone;
+    let channels = !gray && !groups.master_only;
     if let Some(levels) = &groups.levels {
         tone.levels.on = levels.on;
         tone.levels.master = levels.master.clone();
-        if !gray {
+        if channels {
             tone.levels.red = levels.red.clone();
             tone.levels.green = levels.green.clone();
             tone.levels.blue = levels.blue.clone();
@@ -238,7 +259,7 @@ pub fn apply(groups: &GroupValues, doc: &mut EditDoc, gray: bool) {
     if let Some(curves) = &groups.curves {
         tone.curves.on = curves.on;
         tone.curves.master = curves.master.clone();
-        if !gray {
+        if channels {
             tone.curves.red = curves.red.clone();
             tone.curves.green = curves.green.clone();
             tone.curves.blue = curves.blue.clone();
@@ -345,10 +366,20 @@ pub fn read_preset_file(path: &Path) -> Listed {
     {
         return unusable("made by a newer version of the app");
     }
-    let preset: SettingsPreset = match serde_json::from_value(value) {
+    let preset: SettingsPreset = match serde_json::from_value(value.clone()) {
         Ok(preset) => preset,
         Err(err) => return unusable(&data_reason(&err.to_string())),
     };
+    // Groups are read leniently (every field has a default), so a misspelt
+    // setting would be dropped without a word: every key in the file must
+    // be one this version writes.
+    if let Ok(known) = serde_json::to_value(&preset)
+        && let Some(path) = unknown_key(&value, &known, "")
+    {
+        return unusable(&format!(
+            "it holds a setting this version doesn't know ({path})"
+        ));
+    }
     if preset.format != PRESET_FORMAT {
         return unusable("its format isn't one this version knows");
     }
@@ -357,6 +388,9 @@ pub fn read_preset_file(path: &Path) -> Listed {
     }
     if preset.name.chars().count() > MAX_NAME_CHARS {
         return unusable("its name is longer than 100 characters");
+    }
+    if let Err(why) = check_name(&preset.name) {
+        return unusable(&format!("its name can't be used ({why})"));
     }
     if preset.groups.is_empty() {
         return unusable("it holds no settings");
@@ -368,6 +402,30 @@ pub fn read_preset_file(path: &Path) -> Listed {
             format!("it holds a value that is out of range ({why})"),
         )),
     }
+}
+
+/// The first key of the objects in `file` (a null is a group left out) that
+/// the preset written back from it does not have, as a path.
+fn unknown_key(file: &serde_json::Value, known: &serde_json::Value, at: &str) -> Option<String> {
+    let serde_json::Value::Object(file) = file else {
+        return None;
+    };
+    for (key, value) in file {
+        let path = match at.is_empty() {
+            true => key.clone(),
+            false => format!("{at}.{key}"),
+        };
+        match known.get(key) {
+            Some(known) => {
+                if let Some(found) = unknown_key(value, known, &path) {
+                    return Some(found);
+                }
+            }
+            None if value.is_null() => {}
+            None => return Some(path),
+        }
+    }
+    None
 }
 
 /// A sentence for a serde failure on a file that parsed as JSON.
@@ -442,6 +500,16 @@ fn is_reserved(name: &str) -> bool {
         || numbered("LPT")
 }
 
+/// The sentence for a copy that failed part-way, on a disk that cannot
+/// move a file without replacing: it left an empty `{name}.json`, which
+/// the app won't use and never deletes, so the name stays taken.
+pub fn name_held_by_empty_file(name: &str, why: &str) -> String {
+    format!(
+        "The settings couldn't be saved ({why}). The name {name} is now taken by an empty \
+         file the app won't use. Choose another name."
+    )
+}
+
 /// The sentence for a name already in use (call C13).
 pub fn name_in_use(name: &str) -> String {
     format!("A preset called {name} already exists. Choose another name.")
@@ -452,10 +520,24 @@ pub fn name_in_use(name: &str) -> String {
 /// without replacing anything. Where the disk can't move like that, the
 /// bytes go into a new file made at the name instead (copy or refuse).
 /// A name already in use, in any case, is refused and nothing is changed
-/// (call C13). Nothing is ever replaced or deleted. A temporary file left
-/// by a failed or copied save is `.preset-<random>.tmp`, not `.json`, so
-/// it is never listed.
+/// (call C13). Nothing is ever replaced or deleted. A move that is refused
+/// (a file arrived at the name first) leaves the temporary file, emptied;
+/// a copy that fails part-way on a disk that cannot move leaves an empty
+/// `{name}.json` that holds the name for good (the message says so). A
+/// temporary file is `.preset-<random>.tmp`, never listed.
 pub fn save_preset(folder: &Path, preset: &SettingsPreset) -> Result<PathBuf, String> {
+    save_preset_hooked(folder, preset, &|| {})
+}
+
+/// [`save_preset`], with `between` run after the name has been checked and
+/// the temporary file written, just before the move: tests put a file at
+/// the name there, as another machine or program could.
+#[doc(hidden)]
+pub fn save_preset_hooked(
+    folder: &Path,
+    preset: &SettingsPreset,
+    between: &dyn Fn(),
+) -> Result<PathBuf, String> {
     check_name(&preset.name)?;
     if preset.groups.is_empty() {
         return Err("Choose at least one group of settings to save.".into());
@@ -491,16 +573,49 @@ pub fn save_preset(folder: &Path, preset: &SettingsPreset) -> Result<PathBuf, St
         return Err(failed(err));
     }
     drop(file);
-    let placed = match move_no_replace(&temp, &to) {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::Unsupported => copy_into_new(&bytes, &to),
-        Err(err) => Err(err),
-    };
-    match placed {
-        Ok(()) => Ok(to),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(name_in_use(&preset.name)),
-        Err(err) => Err(failed(err)),
+    between();
+    let moved = move_no_replace(&temp, &to);
+    if moved.is_ok() {
+        return Ok(to);
     }
+    // Not moved: the temporary file is left, but emptied through a handle
+    // made for it (it is this save's own, by its random name), not full.
+    let empty_temp = || {
+        if let Ok(file) = OpenOptions::new().write(true).open(&temp) {
+            let _ = file.set_len(0);
+        }
+    };
+    let err = match moved {
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+            let copied = copy_into_new(&bytes, &to);
+            empty_temp();
+            match copied {
+                Ok(()) => return Ok(to),
+                Err(Copy::Refused(err)) => err,
+                Err(Copy::Failed(err)) => {
+                    return Err(name_held_by_empty_file(&preset.name, &err.to_string()));
+                }
+            }
+        }
+        Err(err) => {
+            empty_temp();
+            err
+        }
+        Ok(_) => return Ok(to),
+    };
+    match err.kind() {
+        io::ErrorKind::AlreadyExists => Err(name_in_use(&preset.name)),
+        _ => Err(failed(err)),
+    }
+}
+
+/// Why a copy into a new file did not work.
+enum Copy {
+    /// No file was made at the name.
+    Refused(io::Error),
+    /// A file was made and could not be filled: it is left empty, and
+    /// holds the name.
+    Failed(io::Error),
 }
 
 /// A new file in `folder` with a name nothing else has: `create_new`
@@ -531,13 +646,17 @@ fn random_u64() -> u64 {
 /// Writes `bytes` into a file made at `to` only if there is none. A copy
 /// that fails part-way empties the file it made, through its own handle,
 /// and leaves it (removing it by name could remove another file).
-fn copy_into_new(bytes: &[u8], to: &Path) -> io::Result<()> {
-    let mut dst = OpenOptions::new().write(true).create_new(true).open(to)?;
+fn copy_into_new(bytes: &[u8], to: &Path) -> Result<(), Copy> {
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(Copy::Refused)?;
     let copied = dst.write_all(bytes).and_then(|()| dst.sync_all());
-    if copied.is_err() {
+    copied.map_err(|err| {
         let _ = dst.set_len(0);
-    }
-    copied
+        Copy::Failed(err)
+    })
 }
 
 #[cfg(test)]
