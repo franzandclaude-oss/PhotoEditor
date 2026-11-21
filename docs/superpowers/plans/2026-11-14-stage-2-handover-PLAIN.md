@@ -390,6 +390,16 @@ Also: the *Before | After* button opens and closes the split.
   - **The Esc check from the review:** *Black*, a click on the photo, then *Esc* straight away, four times: each time the change was made and the eyedropper went down. Never the change after the button was out.
   - **Small things seen:** if another window takes the keyboard and you come back, the picked point is no longer picked (by design). Once, on the grey scan, a click-and-drag added a point without moving it; it didn't happen again.
 
+**Done on the PC (21 November): steps 16 to 20 above, all of it, hand checks included. Everything passes.**
+- **All the automatic tests:** 933 pass, none fail, 4 are skipped, exactly as expected. No fix was needed on Windows this time. The new tests on their own all pass, and the check pictures and the 21 samples haven't changed.
+- **Checked by hand in the window** (Billy driving the app on copies of the scans, reading screenshots and measuring the colours on screen):
+  - **Typing a number into Curves now works on Windows.** Clicking *Output*, typing 150 and Enter moved the point; the same in *Input*; Tab from the curve lands in *Input*.
+  - **Curves on the photo: all eight steps pass.** The yellow marker follows the mouse. *On image* adds a point, drags it up and down without sliding sideways, and one *Undo* takes it back. **The arrow keys after letting go nudge the point and don't change photo** (the thing that went wrong on the Mac at first). *Esc* stops the drag. *Black* made the darkest spot exactly black and *White* the brightest nearly white; *Grey* made the teal sky a plain grey. The buttons pop each other up as they should, and the grey scan has only *Black* and *White*.
+  - **Colour balance, saturation and vibrance: all eight pass.** The panels are in the right order; sliders move only by their handle; a double-click resets one slider; 150 stops at 100; one *Undo* per drag; the ticks and *Reset* work; the grey scan has neither panel.
+  - **Black-and-white and toning: all eight pass.** *Red filter* darkened the blue sky with the total still 100 %; the total turns orange away from 100; *Sepia*, *Selenium* and *Cyanotype blue* tint the photo warm, magenta and blue; with *Split*, the shadow colour changed only the dark parts; switching black-and-white off gives the colour photo back exactly, and on again keeps the toning. On the grey scan toning works straight away.
+  - **Before and after: all eight pass.** Holding `\` shows "before" straight away every time; Shift+`\` and the *Before | After* button open the split; the divider stops short of the edges; while dragging a slider in the split only the right side changes, and the laptop drew **23 edits a second** doing it; zoom and pan keep both sides lined up; the eyedroppers do nothing on the left; and `\` never got stuck on "before".
+  - **Small things seen:** with the divider pushed to the far left, the *Before* label is cut off at the edge. The grey scan's long "No colour profile" message still pushes *Export…* onto a second line of the top bar (already on the list for the nineteenth job).
+
 
 **Done on the PC (17 November, steps 10 to 14 together, with the test watcher switched off):**
 - **The test that failed only on the PC now passes.** The Mac's fix works on Windows too.
