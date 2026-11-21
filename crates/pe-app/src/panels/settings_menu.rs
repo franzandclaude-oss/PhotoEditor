@@ -60,6 +60,10 @@ fn index(group: Group) -> usize {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsMenu {
     open: Option<Opened>,
+    /// Which widget had the keyboard at the end of the last frame: egui
+    /// takes it away itself when Esc is pressed, before the app reads the
+    /// key.
+    focus: Option<egui::Id>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +84,25 @@ impl SettingsMenu {
     /// A window is open: it has the keys (arrows, Esc).
     pub fn any_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Remembers who has the keyboard now. Call at the end of each frame.
+    pub fn note_focus(&mut self, ctx: &Context) {
+        self.focus = ctx.memory(|m| m.focused());
+    }
+
+    /// Whether Esc is the window's: one is open, and at the end of the
+    /// last frame the keyboard was free or in its own name field (not in
+    /// some other text field).
+    pub fn takes_escape(&self) -> bool {
+        let Some(opened) = &self.open else {
+            return false;
+        };
+        let own = match &opened.window {
+            Window::Save(name, _) | Window::Curves(name) => name.edit,
+            Window::Copy(_) => None,
+        };
+        self.focus.is_none_or(|id| Some(id) == own)
     }
 
     pub fn close(&mut self) {
@@ -118,6 +141,8 @@ struct NameWindow {
     sent: Option<u64>,
     /// Why the last attempt did not work.
     problem: Option<String>,
+    /// The name field's widget id, as of the last frame.
+    edit: Option<egui::Id>,
     /// Where the *Save* button was drawn, for the tests.
     save_rect: Option<egui::Rect>,
 }
@@ -364,6 +389,7 @@ fn name_window(
         .show(ctx, |ui| {
             ui.label(asking.prompt);
             let edit = ui.text_edit_singleline(&mut name.name);
+            name.edit = Some(edit.id);
             note_edit(name);
             let chosen = match &mut groups {
                 Some((ticks, offered)) => {
@@ -526,6 +552,7 @@ mod tests {
             seen: "Portra".into(),
             sent: None,
             save_rect: None,
+            edit: None,
             problem: Some("A preset called Portra already exists. Choose another name.".into()),
         };
         note_edit(&mut name);
@@ -543,6 +570,7 @@ mod tests {
             sent: Some(2),
             problem: None,
             save_rect: None,
+            edit: None,
         };
         let made = Ok(PathBuf::from("x.json"));
         let mut presets = nothing();

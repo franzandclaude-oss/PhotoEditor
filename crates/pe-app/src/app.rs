@@ -1030,8 +1030,9 @@ impl PhotoEditorApp {
     /// wants the key: `egui_wants_keyboard_input` (egui 0.37's name for `wants_keyboard_input`) is egui's own word for that
     /// (decision 99).
     fn escape(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
-        // Esc closes a settings window first, and goes no further.
-        if self.settings.any_open()
+        // Esc closes a settings window first, and goes no further, unless
+        // some other text field has the keyboard.
+        if self.settings.takes_escape()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.settings.close();
@@ -1685,6 +1686,7 @@ impl eframe::App for PhotoEditorApp {
         }
         self.debug_readout(&ctx, frame);
 
+        self.settings.note_focus(&ctx);
         // Something under way is looked at again soon.
         let view = self.session.view();
         let busy = view.loading.is_some()

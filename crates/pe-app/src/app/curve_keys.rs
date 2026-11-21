@@ -380,3 +380,20 @@ fn a_settings_window_keeps_the_arrows_and_esc_closes_it() {
     w.press(Key::ArrowRight, false);
     assert_eq!(w.shown().1, Some(w.b.clone()), "the control: it steps");
 }
+
+/// Esc belongs to a settings window only while the keyboard is free or in
+/// its own name field: with another widget holding it, the window stays.
+#[test]
+fn esc_leaves_a_settings_window_open_while_another_field_has_the_keyboard() {
+    let mut w = Window::new();
+    let open = w.shown().0;
+    w.app.settings.open_save_for_test(&open);
+    w.run(Vec::new());
+    // Another widget has the keyboard.
+    w.focus_the_editor();
+    w.press(Key::Escape, false);
+    assert!(
+        w.app.settings.any_open(),
+        "Esc closed it from another field"
+    );
+}

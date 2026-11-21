@@ -96,11 +96,13 @@ pub struct SettingsPreset {
 }
 
 impl SettingsPreset {
-    /// What a list calls it: the file's name, as the user sees it in the
-    /// folder, with the name inside the file after it when that differs
-    /// (a copy made in Finder or Explorer keeps the inner name).
+    /// What a list calls it: the name inside the file, with the file's name
+    /// after it in brackets when that is another name, `Portra (Portra
+    /// copy)`: a copy made in Finder or Explorer keeps the inner name, and
+    /// would otherwise look the same. Names are compared composed and
+    /// without regard to case, as a save compares them.
     pub fn label(&self) -> String {
-        if self.file_stem.is_empty() || self.file_stem == self.name {
+        if self.file_stem.is_empty() || fold(&self.file_stem) == fold(&self.name) {
             self.name.clone()
         } else {
             format!("{} ({})", self.name, self.file_stem)
@@ -750,6 +752,26 @@ mod tests {
         let levels = values.levels.unwrap();
         assert_eq!(levels.master.gamma, 1.5);
         assert_eq!(levels.red.gamma, 1.0);
+    }
+
+    #[test]
+    fn a_label_shows_the_file_only_when_it_is_another_name() {
+        let preset = |name: &str, stem: &str| SettingsPreset {
+            name: name.into(),
+            format: PRESET_FORMAT,
+            groups: GroupValues::default(),
+            file_stem: stem.into(),
+        };
+        assert_eq!(
+            preset("Portra", "Portra copy").label(),
+            "Portra (Portra copy)"
+        );
+        assert_eq!(preset("Portra", "Portra").label(), "Portra");
+        assert_eq!(preset("Portra", "").label(), "Portra");
+        // The same name composed another way, or in another case, is the
+        // same name.
+        assert_eq!(preset("Caf\u{e9}", "Cafe\u{301}").label(), "Caf\u{e9}");
+        assert_eq!(preset("Portra", "PORTRA").label(), "Portra");
     }
 
     #[test]

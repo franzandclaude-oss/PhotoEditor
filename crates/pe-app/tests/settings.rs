@@ -900,3 +900,12 @@ fn a_failed_copy_leaves_an_empty_file_and_says_the_name_is_taken() {
     let again = save_preset_cant_move(dir.path(), &small_preset("Held"), false);
     assert!(again.unwrap_err().contains("already exists"));
 }
+
+#[test]
+fn a_copy_that_could_not_be_emptied_says_the_name_is_taken_by_an_unfinished_file() {
+    let msg = pe_app::settings_presets::name_held_by_unfinished_file("Portra", "disk full");
+    assert!(
+        msg.contains("Portra") && msg.contains("unfinished file") && msg.contains("disk full"),
+        "{msg}"
+    );
+}
