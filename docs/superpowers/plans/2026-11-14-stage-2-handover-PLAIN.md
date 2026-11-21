@@ -336,6 +336,32 @@ Also: the *Before | After* button opens and closes the split.
 
 **Checked on the Mac (20 November): all eight pass.**
 
+## The eighteenth job: saved settings
+
+Built on the Mac (21 November). Settings can now be saved under a name and used again, on any photo, on either computer.
+
+- **The *Settings* button** at the top of the right-hand panels. *Save settings…* names a set and ticks which tools go in (colour balance, Levels, Curves, saturation and vibrance, black-and-white and toning). *Apply settings…* lists your saved sets; choosing one changes the photo in one step, so one *Undo* takes it back. *Copy from previous photo…* takes the ticked tools from the last other photo you edited.
+- **In Curves:** *Presets* lists the saved sets that hold curves, and choosing one changes only the curves. *Save curves…* saves the curves on their own.
+- **Where they live:** Documents → PhotoEditor → Presets, one small file each, so you can copy them between the Mac and the PC.
+- **Never lost:** a name already in use is refused ("A preset called … already exists. Choose another name."), whatever the capitals; nothing is ever replaced and the app never deletes a preset. A damaged or strange file is listed greyed out with the reason, never used.
+- **On a black-and-white scan:** only what fits is used: Levels, Curves (the overall curve only) and toning. A set with nothing that fits is greyed out.
+
+**Checked by Billy's two Opus checkers, then once more after the fixes.** The first check (does it do what the plan says, and would the tests notice if it didn't) found nothing serious; its small points and four missing tests were dealt with. The second (is the code sound) found one real fault: after one save, a second save under a name already in use could close the window as if it had worked, without saying it was refused. Fixed, with smaller ones (the windows now close when you change photo, copied preset files are told apart, files from Notepad are read). The re-check approved. All the automatic tests pass on the Mac (983 pass, none fail, 8 skipped). The check pictures haven't changed.
+
+**Task 18: your hand check on the Mac.**
+1. Edit a colour scan with Levels and Curves, then *Settings ▾ → Save settings…*, all ticked, as "Test 1": the window closes.
+2. *Save settings…* again as "test 1": refused with the "already exists" message, and the message goes when you type.
+3. On another colour scan, *Apply settings… → Test 1*: the edits appear; one *Undo* takes them all back.
+4. *Copy from previous photo…*: it names the first scan; with only Levels ticked, only Levels changes, one *Undo* back.
+5. Curves *Presets ▾ → Save curves…* as "Curve A"; on another photo, choosing it changes only the curves.
+6. On the black-and-white scan, *Test 1* applies Levels and Curves only; a colour-only set is greyed out.
+7. With *Save settings…* open, the → key doesn't change photo; Esc closes it; changing photo in the strip closes it.
+8. In Finder, Documents → PhotoEditor → Presets holds `Test 1.json` and `Curve A.json`: keep them for the PC.
+
+**Checked on the Mac (21 November): all eight pass.**
+
+Two things you noticed while checking, neither new: the photo jumps a little after each edit when the window isn't full size (most likely the *Saving…* word pushing *Export…* onto a second line of the top bar; the nineteenth job keeps the bar on one line, and will be checked with the window smaller), and `Edited.tif` is slow to show edits (the known speed shortfall, on the list for the end of the stage).
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -378,6 +404,8 @@ Also: the *Before | After* button opens and closes the split.
 19. **Black-and-white and toning on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **903 to pass and 4 to be skipped** (worked out from the Mac's 910, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 16: your hand check" above, on Windows, on a colour and a black-and-white scan. He writes down what he sees.
 
 20. **Before and after on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **933 to pass and 4 to be skipped** (worked out from the Mac's 940, not yet seen). Then the new tests on their own, and the check that the check pictures haven't changed. Then, if you like, the eight steps of "Task 17: your hand check" above, on Windows, noting what "edits drawn" says while you drag a slider in the split view. He writes down what he sees.
+
+21. **Saved settings on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **975 to pass and 4 to be skipped** (worked out from the Mac's 983, not yet seen). Then the new tests on their own. Then copy `Test 1.json` and `Curve A.json` from the Mac's Documents → PhotoEditor → Presets into the same folder on the PC, and do steps 3 to 7 of "Task 18: your hand check" with them. He writes down what he sees.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
