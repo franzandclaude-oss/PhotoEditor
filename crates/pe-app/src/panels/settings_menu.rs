@@ -109,6 +109,15 @@ impl SettingsMenu {
         self.open = None;
     }
 
+    /// Tests: the open window's name field.
+    #[cfg(test)]
+    fn takes_escape_field(&self) -> Option<egui::Id> {
+        match &self.open.as_ref()?.window {
+            Window::Save(name, _) | Window::Curves(name) => name.edit,
+            Window::Copy(_) => None,
+        }
+    }
+
     /// Tests: the *Save settings* window, open for `scan`.
     #[cfg(test)]
     pub(crate) fn open_save_for_test(&mut self, scan: &Path) {
@@ -130,9 +139,13 @@ impl SettingsMenu {
 }
 
 /// A name being typed, and whether a save has been asked for with it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct NameWindow {
     name: String,
+    /// The name field takes the keyboard on the frame the window opens, so
+    /// the name can be typed at once; only that frame, or it would take
+    /// the keyboard back from everything else.
+    focus_pending: bool,
     /// The name as last looked at: a change clears an old problem.
     seen: String,
     /// The save was sent; the window waits for the result with this
@@ -145,6 +158,20 @@ struct NameWindow {
     edit: Option<egui::Id>,
     /// Where the *Save* button was drawn, for the tests.
     save_rect: Option<egui::Rect>,
+}
+
+impl Default for NameWindow {
+    fn default() -> Self {
+        NameWindow {
+            name: String::new(),
+            focus_pending: true,
+            seen: String::new(),
+            sent: None,
+            problem: None,
+            edit: None,
+            save_rect: None,
+        }
+    }
 }
 
 /// What the menu is drawn from.
@@ -389,6 +416,9 @@ fn name_window(
         .show(ctx, |ui| {
             ui.label(asking.prompt);
             let edit = ui.text_edit_singleline(&mut name.name);
+            if std::mem::take(&mut name.focus_pending) {
+                edit.request_focus();
+            }
             name.edit = Some(edit.id);
             note_edit(name);
             let chosen = match &mut groups {
@@ -509,6 +539,48 @@ mod tests {
         }
     }
 
+    /// *Save settings…* and *Save curves…* open with the name field
+    /// ready to type in, and don't take the keyboard back afterwards.
+    #[test]
+    fn a_name_window_opens_with_the_name_field_focused_once() {
+        for window in [
+            Window::Save(NameWindow::default(), Ticks::all()),
+            Window::Curves(NameWindow::default()),
+        ] {
+            let ctx = Context::default();
+            let presets = nothing();
+            let mut state = SettingsMenu {
+                open: Some(Opened {
+                    scan: PathBuf::from("a.tif"),
+                    window,
+                }),
+                ..SettingsMenu::default()
+            };
+            let frame = |state: &mut SettingsMenu| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..egui::RawInput::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    settings_windows(ui.ctx(), state, &view(&presets));
+                });
+                output.drop_without_applying_deltas();
+            };
+            frame(&mut state);
+            frame(&mut state);
+            let own = state.takes_escape_field().unwrap();
+            assert_eq!(ctx.memory(|m| m.focused()), Some(own), "not focused");
+            // Someone else has the keyboard: the window leaves it there.
+            ctx.memory_mut(|m| m.surrender_focus(own));
+            frame(&mut state);
+            frame(&mut state);
+            assert_eq!(ctx.memory(|m| m.focused()), None, "took the keyboard back");
+        }
+    }
+
     #[test]
     fn opening_the_menu_asks_for_the_list() {
         let ctx = Context::default();
@@ -550,10 +622,8 @@ mod tests {
         let mut name = NameWindow {
             name: "Portra".into(),
             seen: "Portra".into(),
-            sent: None,
-            save_rect: None,
-            edit: None,
             problem: Some("A preset called Portra already exists. Choose another name.".into()),
+            ..NameWindow::default()
         };
         note_edit(&mut name);
         assert!(name.problem.is_some(), "the same name keeps its reason");
@@ -568,9 +638,7 @@ mod tests {
             name: "x".into(),
             seen: "x".into(),
             sent: Some(2),
-            problem: None,
-            save_rect: None,
-            edit: None,
+            ..NameWindow::default()
         };
         let made = Ok(PathBuf::from("x.json"));
         let mut presets = nothing();

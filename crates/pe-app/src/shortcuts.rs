@@ -22,13 +22,28 @@ pub enum Command {
     Export,
     /// Opens or closes the before-and-after split view (Task 17).
     ToggleSplit,
+    /// Unfolds a tool panel and scrolls the panel column to its title
+    /// (Task 19).
+    ShowPanel(PanelTarget),
+}
+
+/// The tool panels a shortcut can take you to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelTarget {
+    Levels,
+    Curves,
+    ColourBalance,
+    /// The "Saturation and vibrance" panel.
+    Saturation,
+    BlackAndWhite,
 }
 
 /// Every shortcut and what it does. `+` is also accepted as `=`, the same
 /// key without Shift on most layouts. A press is given the first shortcut
 /// here that it matches, and Shift is ignored unless a shortcut asks for
-/// it, so Redo (Shift+Z) must come before Undo (Z).
-pub const SHORTCUTS: [(KeyboardShortcut, Command); 12] = [
+/// it, so Redo (Shift+Z) must come before Undo (Z), and Cmd+Alt+Shift+B
+/// before Cmd+B.
+pub const SHORTCUTS: [(KeyboardShortcut, Command); 17] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
         Command::Open,
@@ -72,6 +87,34 @@ pub const SHORTCUTS: [(KeyboardShortcut, Command); 12] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::E),
         Command::Export,
+    ),
+    // Photoshop's keys for the tools (design 11.3). Colour balance is
+    // Cmd+B and Black-and-white is Cmd+Alt+Shift+B: egui ignores a
+    // press's extra Alt and Shift, so the longer one is checked first.
+    (
+        KeyboardShortcut::new(
+            Modifiers::COMMAND
+                .plus(Modifiers::ALT)
+                .plus(Modifiers::SHIFT),
+            Key::B,
+        ),
+        Command::ShowPanel(PanelTarget::BlackAndWhite),
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::B),
+        Command::ShowPanel(PanelTarget::ColourBalance),
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::L),
+        Command::ShowPanel(PanelTarget::Levels),
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::M),
+        Command::ShowPanel(PanelTarget::Curves),
+    ),
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::U),
+        Command::ShowPanel(PanelTarget::Saturation),
     ),
     // Shift+\ is the pipe key to egui. The bare backslash is not here:
     // holding it shows the before picture, read as a key held.
@@ -157,6 +200,54 @@ mod tests {
         // The pass made the font texture; there is no GPU to hand it to.
         ctx.end_pass().textures_delta.clear();
         commands
+    }
+
+    /// Every entry, pressed with exactly its own keys, gives its own
+    /// command: egui matches loosely (extra Shift and Alt are ignored), so
+    /// an entry placed after a looser one would never be reached.
+    #[test]
+    fn shortcut_table_first_match_wins() {
+        for (shortcut, command) in SHORTCUTS {
+            assert_eq!(
+                commands_for(vec![press(shortcut.logical_key, shortcut.modifiers)]),
+                [command],
+                "{:?} + {:?}",
+                shortcut.modifiers,
+                shortcut.logical_key
+            );
+        }
+        // The panels' shortcuts are all there.
+        let shown: Vec<PanelTarget> = SHORTCUTS
+            .iter()
+            .filter_map(|(_, c)| match c {
+                Command::ShowPanel(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        for target in [
+            PanelTarget::Levels,
+            PanelTarget::Curves,
+            PanelTarget::ColourBalance,
+            PanelTarget::Saturation,
+            PanelTarget::BlackAndWhite,
+        ] {
+            assert!(shown.contains(&target), "{target:?} has no shortcut");
+        }
+        // Cmd+B and Cmd+Alt+Shift+B are different panels.
+        let c = Modifiers::COMMAND;
+        assert_eq!(
+            commands_for(vec![press(Key::B, c)]),
+            [Command::ShowPanel(PanelTarget::ColourBalance)]
+        );
+    }
+
+    /// The panel shortcuts still work while a text field has the keyboard,
+    /// as stage 1's other Cmd shortcuts do.
+    #[test]
+    fn panel_shortcuts_work_while_typing() {
+        let (commands, left) = commands_while(vec![press(Key::L, Modifiers::COMMAND)], true);
+        assert_eq!(commands, [Command::ShowPanel(PanelTarget::Levels)]);
+        assert_eq!(left, 0);
     }
 
     #[test]

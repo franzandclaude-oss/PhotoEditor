@@ -24,8 +24,13 @@ pub(super) struct Window {
 impl Window {
     /// A window with two scans in one folder, the first open.
     pub(super) fn new() -> Window {
+        Window::with_scan("a.tif", pe_testkit::Chan::Rgb)
+    }
+
+    /// As [`Window::new`], the first scan named `name` and of `chan`.
+    pub(super) fn with_scan(name: &str, chan: pe_testkit::Chan) -> Window {
         let mut w = World::new();
-        let a = w.scan("a.tif", 40, 30);
+        let a = w.scan_in(&w.scans(), name, 40, 30, chan);
         let b = w.scan("b.tif", 40, 30);
         w.open(&a);
         let ctx = egui::Context::default();
@@ -70,6 +75,7 @@ impl Window {
             curve_tools: CurveTools::default(),
             settings: Default::default(),
             held_key: crate::before_after::HeldKey::default(),
+            reveal: None,
         };
         let mut window = Window {
             ctx,

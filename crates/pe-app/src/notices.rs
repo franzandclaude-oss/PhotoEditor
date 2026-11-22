@@ -4,13 +4,12 @@ use crate::display_profile::FallbackReason;
 use crate::worker::TileFailure;
 use pe_engine::Notice;
 
-/// The badge for a notice: why the scan is shown the way it is.
-pub fn notice_text(n: Notice) -> &'static str {
-    match n {
-        Notice::AssumedSrgb => "No colour profile in this file. Showing it as sRGB.",
-        Notice::AssumedGrayGamma22 => {
-            "No colour profile in this file. Showing it as standard greyscale (gamma 2.2)."
-        }
+/// The line for a notice: why the scan is shown the way it is. A file with
+/// no colour profile that is read as plain sRGB or plain greyscale (the
+/// usual case) says nothing: it isn't news (Ste, 21 November).
+pub fn notice_text(n: Notice) -> Option<&'static str> {
+    Some(match n {
+        Notice::AssumedSrgb | Notice::AssumedGrayGamma22 => return None,
         // A grey raw scan is read as plain linear grey, not Adobe RGB, so
         // the sentence names neither (handover, decision 27).
         Notice::AssumedLinearAdobeRgb => {
@@ -20,7 +19,7 @@ pub fn notice_text(n: Notice) -> &'static str {
             "This is a raw negative. Converting negatives arrives in a later version; \
              for now it is shown as scanned."
         }
-    }
+    })
 }
 
 /// The badge shown when the film was souped.
@@ -71,15 +70,15 @@ mod tests {
     #[test]
     fn every_notice_has_text() {
         for n in [
-            Notice::AssumedSrgb,
-            Notice::AssumedGrayGamma22,
             Notice::AssumedLinearAdobeRgb,
             Notice::RawNegativeNotConverted,
         ] {
-            let text = notice_text(n);
-            assert!(!text.is_empty(), "{n:?} has no text");
+            let text = notice_text(n).expect("a notice that has a line");
             assert!(text.ends_with('.'), "{n:?}: {text}");
         }
+        // Not news: no line in the top bar.
+        assert_eq!(notice_text(Notice::AssumedSrgb), None);
+        assert_eq!(notice_text(Notice::AssumedGrayGamma22), None);
         assert_eq!(SOUPED_TEXT, "Souped film");
     }
 

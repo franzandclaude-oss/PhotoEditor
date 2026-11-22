@@ -480,7 +480,8 @@ impl Viewer {
                 | Command::RotateCcw
                 | Command::Undo
                 | Command::Redo
-                | Command::Export => {}
+                | Command::Export
+                | Command::ShowPanel(_) => {}
             }
         }
 

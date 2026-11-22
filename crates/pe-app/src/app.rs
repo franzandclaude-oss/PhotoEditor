@@ -42,7 +42,7 @@ use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
 use crate::session::{Action, CloseStep, Effect, Refusal, Session};
-use crate::shortcuts::{Command, take_commands_while};
+use crate::shortcuts::{Command, PanelTarget, take_commands_while};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::Strip;
 use crate::tools::{
@@ -117,6 +117,9 @@ pub struct PhotoEditorApp {
     curve_tools: CurveTools,
     /// The Settings menu's windows and the Curves *Presets* row (Task 18).
     settings: SettingsMenu,
+    /// A tool panel a shortcut asked for (Task 19): the panel column
+    /// scrolls to its title in the next frame it is drawn.
+    reveal: Option<PanelTarget>,
 }
 
 #[cfg(test)]
@@ -126,11 +129,18 @@ mod curve_image;
 #[path = "app/curve_keys.rs"]
 mod curve_keys;
 #[cfg(test)]
+#[path = "app/panel_shortcuts.rs"]
+mod panel_shortcuts;
+#[cfg(test)]
 #[path = "app/review_input_order.rs"]
 mod review_input_order;
 #[cfg(test)]
 #[path = "app/steady_layout.rs"]
 mod steady_layout;
+mod top_bar;
+#[cfg(test)]
+#[path = "app/top_bar_layout.rs"]
+mod top_bar_layout;
 
 /// A question about versions, with what has been typed so far.
 enum VersionDialog {
@@ -185,7 +195,8 @@ fn action_for(command: Command) -> Option<Action> {
         | Command::ActualPixels
         | Command::ZoomIn
         | Command::ZoomOut
-        | Command::ToggleSplit => None,
+        | Command::ToggleSplit
+        | Command::ShowPanel(_) => None,
     }
 }
 
@@ -246,6 +257,7 @@ impl PhotoEditorApp {
             curve_tools: CurveTools::default(),
             settings: SettingsMenu::default(),
             held_key: HeldKey::default(),
+            reveal: None,
         }
     }
 
@@ -448,8 +460,13 @@ impl PhotoEditorApp {
         }
         // An export whose destination changed while it waited (S2-F1, B6).
         if let Some(asking) = &status.confirm_again {
-            ui.colored_label(ui.visuals().warn_fg_color, &asking.text)
-                .on_hover_text(asking.dest.display().to_string());
+            let warn = ui.visuals().warn_fg_color;
+            top_bar::news(
+                ui,
+                &asking.text,
+                Some(warn),
+                &asking.dest.display().to_string(),
+            );
             if ui.small_button("Replace").clicked() {
                 self.act(Action::ReplaceAgain, effects);
             }
@@ -459,7 +476,8 @@ impl PhotoEditorApp {
         }
         // Exports asked about again and dropped without being made.
         if let Some(text) = &status.not_exported {
-            ui.colored_label(ui.visuals().warn_fg_color, text);
+            let warn = ui.visuals().warn_fg_color;
+            top_bar::news(ui, text, Some(warn), "");
             if status.last.is_none() && ui.small_button("Close").clicked() {
                 self.act(Action::DismissExportResult, effects);
             }
@@ -470,8 +488,12 @@ impl PhotoEditorApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                ui.label(format!("Exported to {name}"))
-                    .on_hover_text(path.display().to_string());
+                top_bar::news(
+                    ui,
+                    &format!("Exported to {name}"),
+                    None,
+                    &path.display().to_string(),
+                );
                 if ui.small_button("Show in folder").clicked() {
                     show_in_folder(path);
                 }
@@ -480,13 +502,42 @@ impl PhotoEditorApp {
                 }
             }
             Some(Err(why)) => {
-                ui.colored_label(ui.visuals().warn_fg_color, why);
+                let warn = ui.visuals().warn_fg_color;
+                top_bar::news(ui, why, Some(warn), "");
                 if ui.small_button("Close").clicked() {
                     self.act(Action::DismissExportResult, effects);
                 }
             }
             None => {}
         }
+    }
+
+    /// A panel shortcut: unfolds the panel and has the column scroll to
+    /// it. A panel this photo isn't offered (colour tools on a grey scan)
+    /// is left alone.
+    fn show_panel(&mut self, target: PanelTarget) {
+        let gray = self
+            .session
+            .view()
+            .photo
+            .as_ref()
+            .map(|p| p.scan.level0.channels == 1);
+        let offered = match (gray, target) {
+            (None, _) => false,
+            (Some(_), PanelTarget::Levels | PanelTarget::Curves) => true,
+            (Some(gray), _) => !gray,
+        };
+        if !offered {
+            return;
+        }
+        match target {
+            PanelTarget::Levels => self.levels_panel.open = true,
+            PanelTarget::Curves => self.curves.panel.open = true,
+            PanelTarget::ColourBalance => self.balance_panel.open = true,
+            PanelTarget::Saturation => self.saturation_panel.open = true,
+            PanelTarget::BlackAndWhite => self.bw_panel.open = true,
+        }
+        self.reveal = Some(target);
     }
 
     /// The tool panels down the right side, while a photo is open (design
@@ -501,6 +552,8 @@ impl PhotoEditorApp {
         keep_plot_keyboard: bool,
         effects: &mut Vec<Effect>,
     ) {
+        // Asked for once: whatever happens this frame, it is spent.
+        let reveal = self.reveal.take();
         // A frame with no mouse button down ends any open drag, and one
         // the session closed (an undo) is left alone until the button is up.
         let (button_down, pressed) = ui
@@ -619,6 +672,7 @@ impl PhotoEditorApp {
                             },
                         );
                         ui.add_space(6.0);
+                        reveal_at(ui, reveal, PanelTarget::Levels);
                         ui.add_enabled_ui(editable, |ui| {
                             let levels = LevelsView {
                                 levels: &doc.tone.levels,
@@ -641,6 +695,7 @@ impl PhotoEditorApp {
                             .default_open(false)
                             .show(ui, |ui| film_change = film_setup_ui(ui, &film));
                         ui.add_space(6.0);
+                        reveal_at(ui, reveal, PanelTarget::ColourBalance);
                         ui.add_enabled_ui(editable, |ui| {
                             let view = BalanceView {
                                 balance: &doc.tone.balance,
@@ -651,6 +706,7 @@ impl PhotoEditorApp {
                         if !gray {
                             ui.add_space(6.0);
                         }
+                        reveal_at(ui, reveal, PanelTarget::Curves);
                         ui.add_enabled_ui(editable, |ui| {
                             let view = CurvesView {
                                 curves: &doc.tone.curves,
@@ -678,6 +734,7 @@ impl PhotoEditorApp {
                         if !gray {
                             ui.add_space(6.0);
                         }
+                        reveal_at(ui, reveal, PanelTarget::Saturation);
                         ui.add_enabled_ui(editable, |ui| {
                             let view = SaturationView {
                                 saturation: &doc.tone.saturation,
@@ -688,6 +745,7 @@ impl PhotoEditorApp {
                         if !gray {
                             ui.add_space(6.0);
                         }
+                        reveal_at(ui, reveal, PanelTarget::BlackAndWhite);
                         ui.add_enabled_ui(editable, |ui| {
                             let view = BwView { bw: &doc.tone.bw };
                             (bw_header, bw_change) = bw_panel(ui, bw_open, &view, gray);
@@ -1102,179 +1160,6 @@ impl PhotoEditorApp {
         }
     }
 
-    /// The toolbar. Returns what was pressed.
-    fn toolbar(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) -> Vec<Command> {
-        let mut pressed = Vec::new();
-        let view = self.session.view();
-        let loading = view
-            .loading
-            .map(|(path, fraction)| (path.to_path_buf(), fraction));
-        let photo_name = view.photo.as_ref().map(|p| {
-            p.state
-                .scan_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
-        let saving = view.queue.busy;
-        let editable = view.photo.as_ref().is_some_and(|p| !p.frozen);
-        let can_undo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_undo());
-        let can_redo = editable && view.photo.as_ref().is_some_and(|p| p.state.can_redo());
-        let (versions, current): (Vec<String>, usize) = view
-            .photo
-            .as_ref()
-            .map(|p| {
-                let names = p.state.version_names().into_iter().map(String::from);
-                (names.collect(), p.state.current_version())
-            })
-            .unwrap_or_default();
-        let mut badges: Vec<String> = view
-            .photo
-            .as_ref()
-            .map(|p| {
-                let souped = p.state.doc().film.souped.then_some(SOUPED_TEXT);
-                p.notice
-                    .map(notice_text)
-                    .into_iter()
-                    .chain(souped)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        badges.extend(drawing_badges(
-            self.display.fell_back(),
-            &self.viewer.tile_failures(),
-            self.viewer.generation(),
-            view.photo.is_some(),
-        ));
-        drop(view);
-        let screen = self.display.profile().description().to_string();
-        let mut cancel = false;
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Open…").clicked() {
-                    pressed.push(Command::Open);
-                }
-                ui.separator();
-                let has_photo = photo_name.is_some();
-                if ui
-                    .add_enabled(has_photo, egui::Button::new("Fit"))
-                    .clicked()
-                {
-                    pressed.push(Command::Fit);
-                }
-                if ui
-                    .add_enabled(has_photo, egui::Button::new("100%"))
-                    .clicked()
-                {
-                    pressed.push(Command::ActualPixels);
-                }
-                if ui.add_enabled(has_photo, egui::Button::new("−")).clicked() {
-                    pressed.push(Command::ZoomOut);
-                }
-                if ui.add_enabled(has_photo, egui::Button::new("+")).clicked() {
-                    pressed.push(Command::ZoomIn);
-                }
-                // The before-and-after split view (Task 17).
-                if ui
-                    .add_enabled(
-                        has_photo,
-                        egui::Button::new("Before | After").selected(self.viewer.split()),
-                    )
-                    .on_hover_text("Split the view: before on the left, after on the right (Shift+\\). Hold \\ to see the whole picture as it was before.")
-                    .clicked()
-                {
-                    pressed.push(Command::ToggleSplit);
-                }
-                ui.separator();
-                let button = |ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str| {
-                    ui.add_enabled(enabled, egui::Button::new(text))
-                        .on_hover_text(tip)
-                        .clicked()
-                };
-                if button(
-                    ui,
-                    editable,
-                    "Turn left",
-                    "A quarter turn anticlockwise (Ctrl/Cmd+[)",
-                ) {
-                    pressed.push(Command::RotateCcw);
-                }
-                if button(
-                    ui,
-                    editable,
-                    "Turn right",
-                    "A quarter turn clockwise (Ctrl/Cmd+])",
-                ) {
-                    pressed.push(Command::RotateCw);
-                }
-                if button(ui, can_undo, "Undo", "Ctrl/Cmd+Z") {
-                    pressed.push(Command::Undo);
-                }
-                if button(ui, can_redo, "Redo", "Ctrl/Cmd+Shift+Z") {
-                    pressed.push(Command::Redo);
-                }
-                ui.separator();
-                if let (Some(zoom), true) = (self.viewer.zoom(), has_photo) {
-                    // Physical pixels per photo pixel: 100% is one to one.
-                    ui.label(format!("{:.0}%", zoom * 100.0))
-                        .on_hover_text(format!("Screen colour profile: {screen}"));
-                }
-                ui.separator();
-                if let Some((path, fraction)) = &loading {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy())
-                        .unwrap_or_default();
-                    ui.label(format!("Opening {name}"));
-                    ui.add(
-                        egui::ProgressBar::new(*fraction)
-                            .desired_width(160.0)
-                            .show_percentage(),
-                    );
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                } else if let Some(name) = &photo_name {
-                    ui.label(name);
-                }
-                if !versions.is_empty() {
-                    ui.separator();
-                    self.versions_bar(ui, &versions, current, editable, effects);
-                }
-                for text in &badges {
-                    badge(ui, text);
-                }
-                // Its room is always kept, shown or not: if the words came
-                // and went, the bar could wrap onto another line for the
-                // length of each save, and a fitted photo would shrink and
-                // grow back after every edit.
-                ui.separator();
-                ui.add_visible(saving, egui::Label::new(RichText::new("Saving…").weak()));
-                ui.separator();
-                let may_export = self.session.may_export();
-                let tip = may_export
-                    .as_ref()
-                    .err()
-                    .cloned()
-                    .unwrap_or_else(|| "Ctrl/Cmd+E".into());
-                if ui
-                    .add_enabled(may_export.is_ok(), egui::Button::new("Export…"))
-                    .on_hover_text(tip)
-                    .on_disabled_hover_text(may_export.err().unwrap_or_default())
-                    .clicked()
-                {
-                    pressed.push(Command::Export);
-                }
-                self.export_status(ui, effects);
-            });
-        });
-        if cancel {
-            self.act(Action::CancelLoad, effects);
-        }
-        pressed
-    }
-
     /// Every banner to show: its sentence and its answers. A banner with
     /// answers can't be closed; a refusal is news, and can.
     fn banner_list(&self) -> (Vec<(String, Vec<Answer>)>, bool) {
@@ -1305,49 +1190,6 @@ impl PhotoEditorApp {
             }
         }
         pressed
-    }
-
-    /// The versions of the photo: which one is shown, and New, Rename and
-    /// Delete. Each version keeps its own undo history.
-    fn versions_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        names: &[String],
-        current: usize,
-        editable: bool,
-        effects: &mut Vec<Effect>,
-    ) {
-        let mut switch = None;
-        ui.add_enabled_ui(editable, |ui| {
-            let shown = names.get(current).map(String::as_str).unwrap_or_default();
-            egui::ComboBox::from_id_salt("versions")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    for (i, name) in names.iter().enumerate() {
-                        if ui.selectable_label(i == current, name).clicked() && i != current {
-                            switch = Some(i);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Versions of this photo");
-            if ui.button("New version…").clicked() {
-                let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                self.version_dialog = Some(VersionDialog::New(default_version_name(&names)));
-            }
-            if ui.button("Rename…").clicked() {
-                self.version_dialog = Some(VersionDialog::Rename(current, shown.to_string()));
-            }
-            if ui
-                .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
-                .clicked()
-            {
-                self.version_dialog = Some(VersionDialog::Delete(current));
-            }
-        });
-        if let Some(i) = switch {
-            self.act(Action::SwitchVersion(i), effects);
-        }
     }
 
     /// The question being asked about versions, if any.
@@ -1517,16 +1359,16 @@ impl PhotoEditorApp {
     }
 }
 
-/// A short note that stays in the top bar while it applies.
-fn badge(ui: &mut egui::Ui, text: &str) {
-    let colour = ui.visuals().warn_fg_color;
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, colour))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(colour));
-        });
+/// Scrolls the panel column so the panel about to be drawn is at the top,
+/// when a shortcut asked for it.
+fn reveal_at(ui: &egui::Ui, asked: Option<PanelTarget>, panel: PanelTarget) {
+    if asked == Some(panel) {
+        let at = ui.cursor().min;
+        ui.scroll_to_rect(
+            egui::Rect::from_min_size(at, egui::vec2(1.0, 1.0)),
+            Some(egui::Align::TOP),
+        );
+    }
 }
 
 /// Shows `path` selected in the system's file browser.
@@ -1597,6 +1439,11 @@ impl eframe::App for PhotoEditorApp {
         self.export_window(&ctx, &mut effects);
         // Before the photo is drawn, so a turn is shown (and re-fitted) at
         // once.
+        for command in &commands {
+            if let Command::ShowPanel(target) = command {
+                self.show_panel(*target);
+            }
+        }
         for action in commands.iter().copied().filter_map(action_for) {
             self.act(action, &mut effects);
         }
@@ -1832,6 +1679,7 @@ mod tests {
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ToggleSplit,
+            Command::ShowPanel(PanelTarget::Levels),
         ] {
             assert!(action_for(view_only).is_none(), "{view_only:?}");
         }
