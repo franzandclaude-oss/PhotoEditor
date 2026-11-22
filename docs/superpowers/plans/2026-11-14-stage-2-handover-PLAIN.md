@@ -458,6 +458,7 @@ Built on the Mac (22 November).
   - Ctrl+L, Ctrl+M, Ctrl+B, Ctrl+U and Ctrl+Alt+Shift+B each open their panel. On the black-and-white scan the colour ones do nothing.
   - In *Save settings…* you can type the name straight away.
 - **One small fault, from the first stage, not this job:** in the *New version* and *Rename* windows, pressing Enter doesn't make the version. You have to click *Make it* (or *Rename*). The cause is found, and the fix is small.
+- **Fixed the same day, as you asked:** Enter now makes or renames the version. Two new automatic tests check it (995 pass on the PC), and Billy tried it in the app, with a long name too.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.

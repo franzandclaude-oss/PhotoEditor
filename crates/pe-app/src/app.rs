@@ -137,10 +137,14 @@ mod review_input_order;
 #[cfg(test)]
 #[path = "app/steady_layout.rs"]
 mod steady_layout;
+
 mod top_bar;
 #[cfg(test)]
 #[path = "app/top_bar_layout.rs"]
 mod top_bar_layout;
+#[cfg(test)]
+#[path = "app/version_enter.rs"]
+mod version_enter;
 
 /// A question about versions, with what has been typed so far.
 enum VersionDialog {
@@ -1229,9 +1233,13 @@ impl PhotoEditorApp {
                             "New name:"
                         });
                         let edit = ui.text_edit_singleline(text);
-                        edit.request_focus();
+                        // Enter first: egui reads `lost_focus` at the call,
+                        // so asking for the keyboard back before it would
+                        // hide the Enter that gave it up.
                         if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             done = Some(usable(text));
+                        } else {
+                            edit.request_focus();
                         }
                         usable(text)
                     }
