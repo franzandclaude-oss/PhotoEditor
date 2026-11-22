@@ -8,6 +8,11 @@ use crate::display_profile::{DisplayProfileRead, FallbackReason, MonitorId};
 use pe_testkit::Chan;
 use std::time::Duration;
 
+fn rect_of(w: &Window, which: &'static str) -> Option<egui::Rect> {
+    w.ctx
+        .data(|d| d.get_temp::<egui::Rect>(top_bar::rect_id(which)))
+}
+
 fn height(w: &Window) -> f32 {
     w.ctx
         .data(|d| d.get_temp::<f32>(top_bar::height_id()))
@@ -54,6 +59,47 @@ fn screen_fell_back(w: &mut Window) {
     );
 }
 
+/// The buttons from Open… to the zoom figure are all inside the room the
+/// left side has, and neither side has grown past the bar. Returns the
+/// widths for the message.
+fn assert_in_place(what: &str, w: &Window) {
+    let size = w.size;
+    let room = rect_of(w, "left_room").unwrap();
+    let left = rect_of(w, "left").unwrap();
+    let right = rect_of(w, "right").unwrap();
+    let ends: f32 = w
+        .ctx
+        .data(|d| d.get_temp(top_bar::rect_id("buttons_end")))
+        .unwrap();
+    assert!(
+        ends <= room.right() + 0.5,
+        "{what} at {}: the buttons run to {ends} but the room ends at {}",
+        size.x,
+        room.right()
+    );
+    let bar_height = height(w);
+    for (name, rect) in [("left", left), ("right", right)] {
+        assert!(
+            rect.height() <= bar_height,
+            "{what} at {}: the {name} side is {} tall",
+            size.x,
+            rect.height()
+        );
+    }
+    assert!(
+        right.left() >= -0.5,
+        "{what} at {}: the right side starts at {}",
+        size.x,
+        right.left()
+    );
+}
+
+fn at(w: &mut Window, width: f32) {
+    w.size = egui::vec2(width, 860.0);
+    w.run(Vec::new());
+    w.run(Vec::new());
+}
+
 fn long_name() -> String {
     format!("{}.tif", "a-very-long-film-scan-name-".repeat(8))
 }
@@ -76,6 +122,14 @@ fn assert_one_row(what: &str, w: &mut Window, row: f32) {
         .into_iter()
         .filter(|(_, h)| (h - row).abs() > 0.5)
         .collect();
+    for width in (640..=2000).step_by(80) {
+        at(w, width as f32);
+        let (left, right) = (rect_of(w, "left").unwrap(), rect_of(w, "right").unwrap());
+        assert!(
+            left.height() <= row && right.height() <= row && right.left() >= -0.5,
+            "{what} at {width}: left {left:?}, right {right:?}"
+        );
+    }
     assert!(
         wrong.is_empty(),
         "{what}: the bar is not {row} tall at (width, height) {wrong:?}"
@@ -160,33 +214,64 @@ fn everything_at_once_is_still_one_row() {
     w.disk.release();
 }
 
-fn rect_of(w: &Window, which: &'static str) -> Option<egui::Rect> {
-    w.ctx
-        .data(|d| d.get_temp::<egui::Rect>(top_bar::rect_id(which)))
-}
-
 /// The right side (Export… and what goes with it) ends at the window's
-/// right edge, and the notices badge is in the window, at any width the
-/// buttons leave room for.
+/// right edge at once (not a frame later), starts inside the window at any
+/// width, and the notices badge is inside the right side.
 #[test]
 fn the_right_side_keeps_to_the_right_edge() {
-    for width in [900.0_f32, 1300.0, 1700.0, 2000.0] {
+    for width in [640.0_f32, 900.0, 1300.0, 1700.0, 2000.0] {
         let mut w = Window::with_scan(&long_name(), Chan::Rgb);
         edit(&mut w, |d| d.film.souped = true);
         make_versions(&mut w, 2);
+        screen_fell_back(&mut w);
         w.size = egui::vec2(width, 860.0);
-        w.run(Vec::new());
+        // The very first frame at this width.
         w.run(Vec::new());
         let right = rect_of(&w, "right").unwrap();
-        assert!(
-            (right.right() - (width - 8.0)).abs() < 12.0,
-            "{width}: the right side ends at {}",
-            right.right()
-        );
-        assert!(right.left() > 0.0, "{width}: {right:?}");
         let badge = rect_of(&w, "badge").unwrap();
-        assert!(badge.right() <= width, "{width}: badge at {badge:?}");
+        assert!(right.left() >= -0.5, "{width}: {right:?}");
+        assert!(
+            badge.left() >= right.left() && badge.right() <= right.right() + 0.5,
+            "{width}: badge {badge:?} outside the right side {right:?}"
+        );
+        if right.width() < width - 16.0 {
+            assert!(
+                (right.right() - (width - 8.0)).abs() < 1.5,
+                "{width}: the right side ends at {}",
+                right.right()
+            );
+        }
     }
+}
+
+/// The left-hand buttons, Open… to the zoom figure, are never cut off in
+/// the usual windows (Task 19 check, I1).
+#[test]
+fn the_buttons_are_not_clipped_in_the_usual_windows() {
+    // 1280 (the default): one version and one notice.
+    let mut w = Window::with_scan(&long_name(), Chan::Rgb);
+    make_versions(&mut w, 1);
+    edit(&mut w, |d| d.film.souped = true);
+    at(&mut w, 1280.0);
+    assert_in_place("one version, one notice", &w);
+
+    // 1280: news about an export, good and bad.
+    for last in [
+        Ok(std::path::PathBuf::from(
+            "/a/very/long/folder/path/and-a-long-export-name.tif",
+        )),
+        Err("The disk is full, or something equally long and tiresome happened.".to_string()),
+    ] {
+        w.app.session.set_last_export_for_test(Some(last));
+        at(&mut w, 1280.0);
+        assert_in_place("export news", &w);
+    }
+
+    // 1100: a plain photo with one version.
+    let mut w = Window::new();
+    make_versions(&mut w, 1);
+    at(&mut w, 1100.0);
+    assert_in_place("plain, one version", &w);
 }
 
 /// A click on the badge opens the list of notices.

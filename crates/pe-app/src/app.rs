@@ -444,29 +444,29 @@ impl PhotoEditorApp {
     /// and the last result with *Show in folder*.
     fn export_status(&mut self, ui: &mut egui::Ui, effects: &mut Vec<Effect>) {
         let status = self.session.view().exports.clone();
+        let warn = ui.visuals().warn_fg_color;
         if let Some(fraction) = status.running {
-            ui.label("Exporting");
+            // One small item: the bar with Cancel; the queue is on hover.
+            let queued = match status.queued {
+                0 => String::new(),
+                n => format!(", {n} queued"),
+            };
             ui.add(
                 egui::ProgressBar::new(fraction)
-                    .desired_width(120.0)
+                    .desired_width(90.0)
                     .show_percentage(),
-            );
-            if status.queued > 0 {
-                ui.label(RichText::new(format!("{} queued", status.queued)).weak());
-            }
+            )
+            .on_hover_text(format!("Exporting{queued}"));
             if ui.button("Cancel").clicked() {
                 self.act(Action::CancelExports, effects);
             }
         }
-        // An export whose destination changed while it waited (S2-F1, B6).
+        // A question that needs its answer stays in the bar, short, with
+        // the whole text on hover: an export whose destination changed
+        // while it waited (S2-F1, B6).
         if let Some(asking) = &status.confirm_again {
-            let warn = ui.visuals().warn_fg_color;
-            top_bar::news(
-                ui,
-                &asking.text,
-                Some(warn),
-                &asking.dest.display().to_string(),
-            );
+            ui.label(RichText::new("Replace it?").color(warn))
+                .on_hover_text(format!("{}\n{}", asking.text, asking.dest.display()));
             if ui.small_button("Replace").clicked() {
                 self.act(Action::ReplaceAgain, effects);
             }
@@ -474,11 +474,15 @@ impl PhotoEditorApp {
                 self.act(Action::CancelReplaceAgain, effects);
             }
         }
+        // The rest is information: one small item, the text and the
+        // buttons in a pop-up.
         // Exports asked about again and dropped without being made.
         if let Some(text) = &status.not_exported {
-            let warn = ui.visuals().warn_fg_color;
-            top_bar::news(ui, text, Some(warn), "");
-            if status.last.is_none() && ui.small_button("Close").clicked() {
+            let buttons: &[&str] = match status.last.is_none() {
+                true => &["Close"],
+                false => &[],
+            };
+            if top_bar::info_item(ui, "Not exported", Some(warn), text, buttons) == Some(0) {
                 self.act(Action::DismissExportResult, effects);
             }
         }
@@ -488,23 +492,18 @@ impl PhotoEditorApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                top_bar::news(
-                    ui,
-                    &format!("Exported to {name}"),
-                    None,
-                    &path.display().to_string(),
-                );
-                if ui.small_button("Show in folder").clicked() {
-                    show_in_folder(path);
-                }
-                if ui.small_button("Close").clicked() {
-                    self.act(Action::DismissExportResult, effects);
+                let text = format!("Exported to {name}\n{}", path.display());
+                match top_bar::info_item(ui, "Exported", None, &text, &["Show in folder", "Close"])
+                {
+                    Some(0) => show_in_folder(path),
+                    Some(_) => self.act(Action::DismissExportResult, effects),
+                    None => {}
                 }
             }
             Some(Err(why)) => {
-                let warn = ui.visuals().warn_fg_color;
-                top_bar::news(ui, why, Some(warn), "");
-                if ui.small_button("Close").clicked() {
+                let closed =
+                    top_bar::info_item(ui, "Export failed", Some(warn), why, &["Close"]).is_some();
+                if closed {
                     self.act(Action::DismissExportResult, effects);
                 }
             }

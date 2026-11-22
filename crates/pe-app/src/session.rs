@@ -1530,6 +1530,12 @@ impl Session {
         }
     }
 
+    /// Tests: the top bar's news about the last export.
+    #[cfg(test)]
+    pub(crate) fn set_last_export_for_test(&mut self, last: Option<Result<PathBuf, String>>) {
+        self.exports.last = last;
+    }
+
     /// Queues an export of the open photo, or says why not (Task 16).
     fn export(&mut self, request: ExportRequest, now: Instant) {
         if let Err(why) = self.may_export() {

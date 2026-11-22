@@ -14,10 +14,9 @@ use super::*;
 /// a letter or two.
 pub(super) const MIN_NAME_ROOM: f32 = 24.0;
 
-/// The widest a long piece of export news may be: longer is cut short
-/// (the whole text is on hover), so it can't push the rest of the bar
-/// out of the window.
-const NEWS_WIDTH: f32 = 320.0;
+/// The width of the versions drop-down: a longer name is cut short with
+/// an ellipsis (it is in full on hover).
+const VERSION_WIDTH: f32 = 120.0;
 
 /// The widest the list of notices may be in its pop-up.
 const NOTICES_WIDTH: f32 = 380.0;
@@ -27,9 +26,10 @@ const NOTICES_WIDTH: f32 = 380.0;
 /// left side may use, and where the right side starts (counted from the
 /// bar's left edge). The left side is never given a negative width, and
 /// the right side keeps its place at the right edge whatever the left
-/// side holds.
+/// side holds. If the right side is wider than the bar it starts at the
+/// left edge (so its first item can be reached) and runs off the right.
 pub(super) fn share_bar(bar: f32, right: f32, gap: f32) -> (f32, f32) {
-    ((bar - right - gap).max(0.0), bar - right)
+    ((bar - right - gap).max(0.0), (bar - right).max(0.0))
 }
 
 /// What the file name gets, when the left side has `left` points to its
@@ -73,17 +73,39 @@ pub(super) fn rect_id(which: &'static str) -> egui::Id {
     egui::Id::unique(("top_bar_rect", which))
 }
 
-/// One piece of news about an export, never wider than [`NEWS_WIDTH`].
-pub(super) fn news(ui: &mut egui::Ui, text: &str, colour: Option<egui::Color32>, hover: &str) {
-    ui.scope(|ui| {
-        ui.set_max_width(NEWS_WIDTH);
-        let mut rich = RichText::new(text);
-        if let Some(colour) = colour {
-            rich = rich.color(colour);
-        }
-        ui.add(egui::Label::new(rich).truncate())
-            .on_hover_text(if hover.is_empty() { text } else { hover });
-    });
+/// One piece of export news that is only information (done, failed, not
+/// made): a small button with a few words, the whole text and its own
+/// buttons in a pop-up on a click. Returns the index of the pop-up's
+/// button that was pressed, if any. A warning `colour` is for bad news.
+pub(super) fn info_item(
+    ui: &mut egui::Ui,
+    words: &str,
+    colour: Option<egui::Color32>,
+    text: &str,
+    buttons: &[&str],
+) -> Option<usize> {
+    let mut rich = RichText::new(format!("{words} \u{25be}"));
+    if let Some(colour) = colour {
+        rich = rich.color(colour);
+    }
+    let response = ui.small_button(rich).on_hover_text(text);
+    let mut pressed = None;
+    egui::Popup::from_toggle_button_response(&response)
+        .width(NOTICES_WIDTH)
+        .show(|ui| {
+            ui.set_max_width(NOTICES_WIDTH);
+            ui.add(egui::Label::new(text).wrap());
+            if !buttons.is_empty() {
+                ui.horizontal(|ui| {
+                    for (i, label) in buttons.iter().enumerate() {
+                        if ui.button(*label).clicked() {
+                            pressed = Some(i);
+                        }
+                    }
+                });
+            }
+        });
+    pressed
 }
 
 /// The badge that says how many notices there are; hovering lists them,
@@ -194,6 +216,8 @@ impl PhotoEditorApp {
             // What doesn't fit is cut off here, not drawn over the right
             // side (nor can it be pressed there).
             left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+            #[cfg(test)]
+            let buttons_end: f32;
             {
                 let ui = &mut left;
                 if ui.button("Open…").clicked() {
@@ -264,6 +288,11 @@ impl PhotoEditorApp {
                     ui.label(format!("{:.0}%", zoom * 100.0))
                         .on_hover_text(format!("Screen colour profile: {screen}"));
                 }
+                // The zoom figure is the last of the buttons' side.
+                #[cfg(test)]
+                {
+                    buttons_end = ui.min_rect().right();
+                }
                 ui.separator();
                 // The name, in what is left: shortened with an ellipsis,
                 // and in full on hover.
@@ -290,6 +319,12 @@ impl PhotoEditorApp {
                 }
             }
 
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(rect_id("left"), left.min_rect());
+                d.insert_temp(rect_id("left_room"), left_rect);
+                d.insert_temp(rect_id("buttons_end"), buttons_end);
+            });
             // The right side, from where it began last frame, so that its
             // end is the bar's.
             let right_rect = egui::Rect::from_min_max(
@@ -299,10 +334,13 @@ impl PhotoEditorApp {
             let mut right = side(ui, right_rect, "bar_right");
             {
                 let ui = &mut right;
+                // The right side is tight on room, so its items sit a
+                // little closer than the left's.
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if let Some((_, fraction)) = &loading {
                     ui.add(
                         egui::ProgressBar::new(*fraction)
-                            .desired_width(160.0)
+                            .desired_width(100.0)
                             .show_percentage(),
                     );
                     if ui.button("Cancel").clicked() {
@@ -311,11 +349,9 @@ impl PhotoEditorApp {
                 }
                 if !versions.is_empty() {
                     self.versions_bar(ui, &versions, current, editable, effects);
-                    ui.separator();
                 }
                 if !notices.is_empty() {
                     notices_badge(ui, &notices);
-                    ui.separator();
                 }
                 // Its room is always kept, shown or not: if the words came
                 // and went, the right side would change its width for the
@@ -338,8 +374,9 @@ impl PhotoEditorApp {
                 }
                 self.export_status(ui, effects);
             }
-            // Next frame it starts here. A change in width is drawn again
-            // at once.
+            // Next frame it starts here. A change in width is laid out
+            // again before this frame is shown, so it is never out of
+            // place on screen.
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|d| d.insert_temp(rect_id("right"), right.min_rect()));
@@ -347,7 +384,7 @@ impl PhotoEditorApp {
             if (right_now - last_right).abs() > 0.5 {
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(right_width_id(), right_now));
-                ui.ctx().request_repaint();
+                ui.ctx().request_discard("top bar width");
             }
         });
         #[cfg(test)]
@@ -366,8 +403,10 @@ impl PhotoEditorApp {
         pressed
     }
 
-    /// The versions of the photo: which one is shown, and New, Rename and
-    /// Delete. Each version keeps its own undo history.
+    /// The versions of the photo: which one is shown, in a drop-down that
+    /// also holds New version…, Rename… and Delete…, so the group is one
+    /// small item however many versions there are. Each version keeps its
+    /// own undo history.
     fn versions_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -377,33 +416,39 @@ impl PhotoEditorApp {
         effects: &mut Vec<Effect>,
     ) {
         let mut switch = None;
+        let mut asked = None;
         ui.add_enabled_ui(editable, |ui| {
             let shown = names.get(current).map(String::as_str).unwrap_or_default();
             egui::ComboBox::from_id_salt("versions")
                 .selected_text(shown)
+                .width(VERSION_WIDTH)
                 .show_ui(ui, |ui| {
                     for (i, name) in names.iter().enumerate() {
                         if ui.selectable_label(i == current, name).clicked() && i != current {
                             switch = Some(i);
                         }
                     }
+                    ui.separator();
+                    if ui.button("New version…").clicked() {
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        asked = Some(VersionDialog::New(default_version_name(&names)));
+                    }
+                    if ui.button("Rename…").clicked() {
+                        asked = Some(VersionDialog::Rename(current, shown.to_string()));
+                    }
+                    if ui
+                        .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
+                        .clicked()
+                    {
+                        asked = Some(VersionDialog::Delete(current));
+                    }
                 })
                 .response
-                .on_hover_text("Versions of this photo");
-            if ui.button("New version…").clicked() {
-                let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                self.version_dialog = Some(VersionDialog::New(default_version_name(&names)));
-            }
-            if ui.button("Rename…").clicked() {
-                self.version_dialog = Some(VersionDialog::Rename(current, shown.to_string()));
-            }
-            if ui
-                .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
-                .clicked()
-            {
-                self.version_dialog = Some(VersionDialog::Delete(current));
-            }
+                .on_hover_text(format!("{shown}\nVersions of this photo"));
         });
+        if asked.is_some() {
+            self.version_dialog = asked;
+        }
         if let Some(i) = switch {
             self.act(Action::SwitchVersion(i), effects);
         }
@@ -427,7 +472,10 @@ mod tests {
                     let (left, right_at) = share_bar(bar, right, 8.0);
                     assert!(left >= 0.0, "{bar} {right}");
                     assert!(left + 8.0 <= bar.max(8.0) + 0.001);
-                    assert!((right_at + right - bar).abs() < 0.001);
+                    assert!(right_at >= 0.0, "starts inside the bar");
+                    if right <= bar {
+                        assert!((right_at + right - bar).abs() < 0.001);
+                    }
                     if let Some(room) = name_room(left, used, 8.0) {
                         assert!(room >= MIN_NAME_ROOM);
                         assert!(used + 8.0 + room <= left + 0.001, "{bar} {right} {used}");
