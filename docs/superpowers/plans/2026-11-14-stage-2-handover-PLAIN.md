@@ -366,6 +366,30 @@ Two things you noticed while checking, neither new: the photo jumps a little aft
 
 **Your decision for the nineteenth job: the "No colour profile in this file…" message goes** (21 November: it isn't needed). On the PC, with the window full size, a 120 black-and-white scan put that message at the very end of the top bar with almost no room left. Its words were wrapped a few letters to a line, the bar grew to most of the window's height, and the photo and side panels were pushed out of sight. Any message in the bar can do this until the nineteenth job keeps the bar on one line.
 
+## The nineteenth job: shortcuts and a top bar on one line
+
+Built on the Mac (22 November).
+
+- **New shortcuts** (Photoshop's, where it has one): **Cmd+L** opens Levels, **Cmd+M** Curves, **Cmd+B** Colour balance, **Cmd+U** Saturation and vibrance, **Cmd+Alt+Shift+B** Black-and-white. Each unfolds its panel and scrolls the right-hand column to it. On a black-and-white scan the colour ones do nothing. On the PC it's Ctrl instead of Cmd. The full list of shortcuts is in the technical handover, under *Keyboard shortcuts*.
+- **The top bar always stays on one line**, whatever the window size. A long file name is shortened with "…" (the whole name shows when you hover over it).
+- **Messages fold into one badge**, such as "⚠ 2 notices". Hover to read them, or click for a list.
+- **The "No colour profile in this file…" message is gone**, as you asked. The messages about raw scans stay.
+- **Versions are one drop-down.** *New version…*, *Rename…* and *Delete…* are now at the bottom of the versions list, not separate buttons. A long version name is shortened with "…".
+- **Export news is shorter.** While exporting: a small progress bar and *Cancel*. Afterwards: one small "Exported ▾" (or "Export failed ▾"); click it for the details, *Show in folder* and *Close*. If it asks "Replace it?", the question and its buttons stay in the bar.
+- **The Save settings and Save curves windows** let you type the name straight away, without clicking the box first.
+
+**Checked by Billy's Opus checker, then re-checked twice.** The first check found that at the normal window size the buttons on the left (Undo, Redo, the zoom figure) were being cut off, because the right-hand end of the bar had too much in it. That's why the version buttons went into the drop-down and the export news got shorter. The re-check found that a very long version name could still push things off; fixed. The last re-check approved. All the automatic tests pass on the Mac (1001 pass, none fail, 8 skipped). Nothing about how pictures look has changed.
+
+**Task 19: your hand check on the Mac.**
+1. Open a colour scan with the window at its normal size: the top bar is one line, and every button from *Open…* to the zoom figure is whole.
+2. Drag the window's edge to make it narrower and wider: the bar stays on one line, and the file name shortens with "…" (hover for the whole name). With the window not full size, make an edit: the photo doesn't jump.
+3. Open the black-and-white scan with no colour profile: no "No colour profile" message.
+4. Click the versions drop-down: the versions, then *New version…*, *Rename…*, *Delete…*. Make a version with a very long name: it ends in "…" and the bar's buttons stay whole.
+5. Open a raw scan (or a souped one): the bar shows "⚠ 1 notice"; click it and the message is listed.
+6. Export a photo: "Exported ▾" appears; click it for *Show in folder* and *Close*.
+7. On a colour scan, try **Cmd+L**, **Cmd+B**, **Cmd+U** and **Cmd+Alt+Shift+B**: each opens its panel. Then **Cmd+M**: does it open Curves, or does the Mac shrink the window to the Dock? (This one only a real Mac can tell.)
+8. *Settings ▾ → Save settings…*: type a name straight away, without clicking the box.
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -417,6 +441,8 @@ Two things you noticed while checking, neither new: the photo jumps a little aft
    - **6.** On the black-and-white scan, `Test 1` brings in the curve and the toning and leaves the black-and-white mix out. The step's wording says "Levels and Curves only", but toning is one of the things that fits a grey scan, so this is right. A colour-only set (`PC colour only`, saved on the PC for this check and now in the PC's Presets folder) is greyed out there.
    - **7.** With *Save settings…* open, → doesn't change photo, *Esc* closes it, and clicking another photo in the strip closes it.
    - **Seen on the way, for the nineteenth job:** with the window full size or at 1700 pixels wide, the black-and-white scan's "No colour profile" message squashes the bar until it fills the window; at 1300 pixels wide, on a colour scan, the version buttons stack in a column and the bar takes about a quarter of the window. In the *Save settings* window you have to click the name box before typing.
+
+22. **Shortcuts and the top bar on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **993 to pass and 4 to be skipped** (worked out from the Mac's 1001, not yet seen). Then the new tests on their own. Then, if you like, the steps of "Task 19: your hand check" on Windows (Ctrl instead of Cmd), with the window full size, at 1700 and at 1300 pixels wide, on the black-and-white HP5 scan and a colour scan: the bar must stay on one line each time.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
