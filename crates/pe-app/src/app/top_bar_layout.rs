@@ -267,6 +267,48 @@ fn the_buttons_are_not_clipped_in_the_usual_windows() {
         assert_in_place("export news", &w);
     }
 
+    // A version name of a hundred characters changes nothing: the
+    // drop-down has its own width.
+    let right_width = |w: &Window| rect_of(w, "right").unwrap().width();
+    let mut short = Window::new();
+    make_versions(&mut short, 1);
+    at(&mut short, 1280.0);
+    let mut long = Window::new();
+    make_versions(&mut long, 1);
+    let current = long
+        .app
+        .session
+        .view()
+        .photo
+        .as_ref()
+        .unwrap()
+        .state
+        .current_version();
+    long.app.session.act(
+        Action::RenameVersion(current, "v".repeat(100)),
+        Instant::now(),
+    );
+    long.run(Vec::new());
+    {
+        let view = long.app.session.view();
+        let state = &view.photo.as_ref().unwrap().state;
+        let shown = state.version_names()[state.current_version()].len();
+        assert_eq!(shown, 100, "the rename did not apply");
+    }
+    at(&mut long, 1280.0);
+    assert!(
+        (right_width(&short) - right_width(&long)).abs() < 1.0,
+        "the right side grows with the version name: {} against {}",
+        right_width(&short),
+        right_width(&long)
+    );
+    long.app
+        .session
+        .set_last_export_for_test(Some(Ok(std::path::PathBuf::from("/a/b.tif"))));
+    edit(&mut long, |d| d.film.souped = true);
+    at(&mut long, 1280.0);
+    assert_in_place("a 100-character version name", &long);
+
     // 1100: a plain photo with one version.
     let mut w = Window::new();
     make_versions(&mut w, 1);

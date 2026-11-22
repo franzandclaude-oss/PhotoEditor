@@ -385,6 +385,9 @@ impl PhotoEditorApp {
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(right_width_id(), right_now));
                 ui.ctx().request_discard("top bar width");
+                // egui turns down a discard after its second pass; the
+                // repaint then puts it right on the next frame.
+                ui.ctx().request_repaint();
             }
         });
         #[cfg(test)]
@@ -417,35 +420,45 @@ impl PhotoEditorApp {
     ) {
         let mut switch = None;
         let mut asked = None;
-        ui.add_enabled_ui(editable, |ui| {
-            let shown = names.get(current).map(String::as_str).unwrap_or_default();
-            egui::ComboBox::from_id_salt("versions")
-                .selected_text(shown)
-                .width(VERSION_WIDTH)
-                .show_ui(ui, |ui| {
-                    for (i, name) in names.iter().enumerate() {
-                        if ui.selectable_label(i == current, name).clicked() && i != current {
-                            switch = Some(i);
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("New version…").clicked() {
-                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                        asked = Some(VersionDialog::New(default_version_name(&names)));
-                    }
-                    if ui.button("Rename…").clicked() {
-                        asked = Some(VersionDialog::Rename(current, shown.to_string()));
-                    }
-                    if ui
-                        .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
-                        .clicked()
-                    {
-                        asked = Some(VersionDialog::Delete(current));
-                    }
-                })
-                .response
-                .on_hover_text(format!("{shown}\nVersions of this photo"));
-        });
+        let row = ui.spacing().interact_size.y;
+        // A fixed space, so that no name, however long, changes the width.
+        ui.allocate_ui_with_layout(
+            egui::vec2(VERSION_WIDTH, row),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add_enabled_ui(editable, |ui| {
+                    let shown = names.get(current).map(String::as_str).unwrap_or_default();
+                    egui::ComboBox::from_id_salt("versions")
+                        .selected_text(shown)
+                        .width(VERSION_WIDTH)
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for (i, name) in names.iter().enumerate() {
+                                if ui.selectable_label(i == current, name).clicked() && i != current
+                                {
+                                    switch = Some(i);
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("New version…").clicked() {
+                                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                                asked = Some(VersionDialog::New(default_version_name(&names)));
+                            }
+                            if ui.button("Rename…").clicked() {
+                                asked = Some(VersionDialog::Rename(current, shown.to_string()));
+                            }
+                            if ui
+                                .add_enabled(names.len() > 1, egui::Button::new("Delete…"))
+                                .clicked()
+                            {
+                                asked = Some(VersionDialog::Delete(current));
+                            }
+                        })
+                        .response
+                        .on_hover_text(format!("{shown}\nVersions of this photo"));
+                });
+            },
+        );
         if asked.is_some() {
             self.version_dialog = asked;
         }
