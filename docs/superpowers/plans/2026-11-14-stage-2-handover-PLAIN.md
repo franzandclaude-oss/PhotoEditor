@@ -446,6 +446,19 @@ Built on the Mac (22 November).
 
 22. **Shortcuts and the top bar on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **993 to pass and 4 to be skipped** (worked out from the Mac's 1001, not yet seen). Then the new tests on their own. Then, if you like, the steps of "Task 19: your hand check" on Windows (Ctrl instead of Cmd), with the window full size, at 1700 and at 1300 pixels wide, on the black-and-white HP5 scan and a colour scan: the bar must stay on one line each time.
 
+**Done on the PC (22 November), with the hand check.**
+- **All the automatic tests:** 993 pass, none fail, 4 are skipped, exactly as expected. The new tests on their own all pass too.
+- **Billy did the hand check himself**, on copies of the HP5 scan, `Few.tif`, a raw scan and a souped scan. **The top bar stayed on one line at every size tried**, from full size down to 1300 pixels wide.
+  - The laptop's screen is set to 150 %, so a 1300-pixel window is small as far as the editor is concerned. At that size *Redo*, the zoom figure and the file name are cut off on purpose, to keep *Export…* in reach. From 1450 pixels up every button is whole.
+  - Long names end in "…", both the file name and a long version name.
+  - An edit with the window not full size: the photo didn't move at all.
+  - The black-and-white scan has no "No colour profile" message.
+  - The raw scan shows "⚠ 1 notice", and clicking it lists the message.
+  - Exporting shows "Exported ▾", with *Show in folder* and *Close*.
+  - Ctrl+L, Ctrl+M, Ctrl+B, Ctrl+U and Ctrl+Alt+Shift+B each open their panel. On the black-and-white scan the colour ones do nothing.
+  - In *Save settings…* you can type the name straight away.
+- **One small fault, from the first stage, not this job:** in the *New version* and *Rename* windows, pressing Enter doesn't make the version. You have to click *Make it* (or *Rename*). The cause is found, and the fix is small.
+
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.
