@@ -390,7 +390,7 @@ Built on the Mac (22 November).
 7. On a colour scan, try **Cmd+L**, **Cmd+B**, **Cmd+U** and **Cmd+Alt+Shift+B**: each opens its panel. Then **Cmd+M**: does it open Curves, or does the Mac shrink the window to the Dock? (This one only a real Mac can tell.)
 8. *Settings ▾ → Save settings…*: type a name straight away, without clicking the box.
 
-**Checked on the Mac (22 November):** step 1 passes (every button whole at the normal size; the bar looks a lot cleaner), and step 7's Cmd+M opens Curves, not the Mac's Minimize. The other steps are still to try.
+**Checked on the Mac (22 November):** **all eight pass.** The bar looks a lot cleaner, and Cmd+M opens Curves, not the Mac's Minimize. Your idea from the check: pressing Cmd+M again could close the panel.
 
 ## What to do on the PC
 
