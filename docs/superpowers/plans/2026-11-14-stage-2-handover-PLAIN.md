@@ -392,6 +392,18 @@ Built on the Mac (22 November).
 
 **Checked on the Mac (22 November):** **all eight pass.** The bar looks a lot cleaner, and Cmd+M opens Curves, not the Mac's Minimize. Your idea from the check: pressing Cmd+M again could close the panel.
 
+**Your idea, built (23 November): a second press folds the panel.** Press **Cmd+M** (or Cmd+L, B, U, Alt+Shift+B) once and the panel opens; press it again and it folds away, just like clicking its title. If the panel is open but only partly in view, the first press scrolls to it instead, so nothing vanishes that you couldn't see; the next press folds it. Holding the keys down counts as one press. Billy's Opus checker found that holding the keys made the panel flick open and shut over and over; fixed, and the re-check approved. All the automatic tests pass on the Mac (1009 pass, none fail, 8 skipped).
+
+**A second press folds the panel: your hand check.**
+1. With Curves open and all of it in view, press **Cmd+M**: Curves folds away.
+2. Press **Cmd+M** again: it unfolds and the column scrolls to it.
+3. Make the window short so Curves only peeks in at the bottom. **Cmd+M** scrolls it into view (doesn't fold); **Cmd+M** again folds it.
+4. Hold **Cmd+M** down for a second or two: the panel changes once, no flicker.
+5. Keep **Cmd** held and tap **M** twice: it folds, then unfolds.
+6. **Cmd+L**, **Cmd+B**, **Cmd+U** and **Cmd+Alt+Shift+B**: each opens on the first press and folds on the second.
+
+**Checked on the Mac (23 November): all six pass.**
+
 ## What to do on the PC
 
 1. **Bring the PC up to date**, once you've said this work may be sent up.
@@ -459,6 +471,8 @@ Built on the Mac (22 November).
   - In *Save settings…* you can type the name straight away.
 - **One small fault, from the first stage, not this job:** in the *New version* and *Rename* windows, pressing Enter doesn't make the version. You have to click *Make it* (or *Rename*). The cause is found, and the fix is small.
 - **Fixed the same day, as you asked:** Enter now makes or renames the version. Two new automatic tests check it (995 pass on the PC), and Billy tried it in the app, with a long name too.
+
+23. **A second press folds the panel, on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **1001 to pass and 4 to be skipped** (worked out, not yet seen). Then, if you like, the six steps of "A second press folds the panel: your hand check" with Ctrl instead of Cmd. Steps 4 and 5 (holding the keys, and tapping M with Ctrl held) matter most, because Windows sends key presses its own way.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
