@@ -37,7 +37,7 @@ use crate::panels::settings_menu::{
     SettingsChange, SettingsMenu, SettingsView, curve_presets_row, settings_button,
     settings_windows,
 };
-use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel};
+use crate::panels::tool_panel::{PanelChange, ToolPanel, on_show, tool_panel};
 use crate::panels::versions::{default_version_name, usable};
 use crate::photo_state::{DiskStore, EditsStore};
 use crate::save_queue::SaveQueue;
@@ -515,10 +515,13 @@ impl PhotoEditorApp {
         }
     }
 
-    /// A panel shortcut: unfolds the panel and has the column scroll to
-    /// it. A panel this photo isn't offered (colour tools on a grey scan)
-    /// is left alone.
-    fn show_panel(&mut self, target: PanelTarget) {
+    /// A panel shortcut. A folded panel is unfolded and the column scrolls
+    /// to it; an open one wholly on show is folded, as a click on the
+    /// title does (nothing else changes, and nothing is undoable); an open
+    /// one cut off or out of sight is scrolled to, not folded, since
+    /// folding what the user can't see would be a surprise. A panel this
+    /// photo isn't offered (colour tools on a grey scan) is left alone.
+    fn show_panel(&mut self, ctx: &egui::Context, target: PanelTarget) {
         let gray = self
             .session
             .view()
@@ -533,14 +536,19 @@ impl PhotoEditorApp {
         if !offered {
             return;
         }
-        match target {
-            PanelTarget::Levels => self.levels_panel.open = true,
-            PanelTarget::Curves => self.curves.panel.open = true,
-            PanelTarget::ColourBalance => self.balance_panel.open = true,
-            PanelTarget::Saturation => self.saturation_panel.open = true,
-            PanelTarget::BlackAndWhite => self.bw_panel.open = true,
+        let panel = match target {
+            PanelTarget::Levels => &mut self.levels_panel,
+            PanelTarget::Curves => &mut self.curves.panel,
+            PanelTarget::ColourBalance => &mut self.balance_panel,
+            PanelTarget::Saturation => &mut self.saturation_panel,
+            PanelTarget::BlackAndWhite => &mut self.bw_panel,
+        };
+        if panel.open && on_show(ctx, panel.title) {
+            panel.open = false;
+        } else {
+            panel.open = true;
+            self.reveal = Some(target);
         }
-        self.reveal = Some(target);
     }
 
     /// The tool panels down the right side, while a photo is open (design
@@ -1448,7 +1456,7 @@ impl eframe::App for PhotoEditorApp {
         // once.
         for command in &commands {
             if let Command::ShowPanel(target) = command {
-                self.show_panel(*target);
+                self.show_panel(&ctx, *target);
             }
         }
         for action in commands.iter().copied().filter_map(action_for) {

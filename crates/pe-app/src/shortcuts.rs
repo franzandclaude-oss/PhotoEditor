@@ -163,9 +163,11 @@ pub fn take_commands_while(input: &mut InputState, typing: bool) -> Vec<Command>
         .retain(|event| match command_for(event, typing) {
             Some(command) => {
                 // Holding Shift+\ must not flip the split many times a
-                // second: its repeats are consumed and do nothing.
+                // second, nor holding a panel's shortcut fold and unfold
+                // it: their repeats are consumed and do nothing.
                 let repeat = matches!(event, Event::Key { repeat: true, .. });
-                if !(repeat && command == Command::ToggleSplit) {
+                let once = matches!(command, Command::ToggleSplit | Command::ShowPanel(_));
+                if !(repeat && once) {
                     commands.push(command);
                 }
                 false
@@ -350,6 +352,24 @@ mod tests {
             commands_for(vec![press(Key::Plus, Modifiers::COMMAND); 2]).len(),
             2
         );
+    }
+
+    /// Holding a panel's shortcut counts once, so the panel does not fold
+    /// and unfold over and over.
+    #[test]
+    fn a_held_panel_shortcut_counts_once() {
+        let cmd = Modifiers::COMMAND;
+        let repeat = Event::Key {
+            key: Key::M,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: cmd,
+        };
+        let (commands, left) =
+            commands_while(vec![press(Key::M, cmd), repeat.clone(), repeat], false);
+        assert_eq!(commands, [Command::ShowPanel(PanelTarget::Curves)]);
+        assert_eq!(left, 0, "the repeats are consumed too");
     }
 
     /// Shift+\ (which egui reports as the pipe key) opens and closes the

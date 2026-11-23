@@ -1,18 +1,23 @@
 #![allow(clippy::unwrap_used)]
 //! Cmd+L, M, B, U and Cmd+Alt+Shift+B unfold their panel and scroll the
-//! panel column to it (Task 19).
+//! panel column to it (Task 19); pressed again once it is on show, they
+//! fold it.
 use super::curve_keys::Window;
 use super::*;
 use pe_testkit::Chan;
 
+/// Presses and lets go of `key`, as a keyboard does: a press of a key egui
+/// still has down counts as a repeat, which a panel shortcut ignores.
 fn press(w: &mut Window, key: Key, modifiers: egui::Modifiers) {
-    w.run(vec![egui::Event::Key {
+    let event = |pressed| egui::Event::Key {
         key,
         physical_key: None,
-        pressed: true,
+        pressed,
         repeat: false,
         modifiers,
-    }]);
+    };
+    w.run(vec![event(true)]);
+    w.run(vec![event(false)]);
     // The scroll glides to its place over a few tenths of a second.
     for _ in 0..90 {
         w.run(Vec::new());
@@ -105,4 +110,110 @@ fn colour_panels_stay_folded_on_a_grey_scan_and_nothing_breaks() {
     w.app.curves.panel.open = false;
     press(&mut w, Key::M, cmd);
     assert!(w.app.curves.panel.open);
+}
+
+fn is_open(app: &PhotoEditorApp, target: PanelTarget) -> bool {
+    match target {
+        PanelTarget::Levels => app.levels_panel.open,
+        PanelTarget::Curves => app.curves.panel.open,
+        PanelTarget::ColourBalance => app.balance_panel.open,
+        PanelTarget::Saturation => app.saturation_panel.open,
+        PanelTarget::BlackAndWhite => app.bw_panel.open,
+    }
+}
+
+/// A second press folds the panel, as a click on its title would.
+#[test]
+fn cmd_m_twice_folds_curves() {
+    let mut w = short();
+    w.app.curves.panel.open = false;
+    w.run(Vec::new());
+    w.run(Vec::new());
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(w.app.curves.panel.open, "the first press did not unfold it");
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(!w.app.curves.panel.open, "the second press did not fold it");
+    assert!(w.app.reveal.is_none(), "a fold should not ask for a scroll");
+}
+
+/// Curves is open with its title on show but most of it below the bottom
+/// edge: the press brings it into view and leaves it open; the next one,
+/// now it can be seen, folds it.
+#[test]
+fn cmd_m_on_an_open_curves_scrolled_away_scrolls_to_it() {
+    let mut w = short();
+    assert!(w.app.curves.panel.open);
+    let start = w.app.curves.plot_rect.unwrap().top();
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(w.app.curves.panel.open, "it was folded out of sight");
+    let at_curves = w.app.curves.plot_rect.unwrap().top();
+    assert!(
+        at_curves < start - 20.0,
+        "no scroll: {start} -> {at_curves}"
+    );
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(!w.app.curves.panel.open, "now in view, it should fold");
+}
+
+/// The same for Levels, which is at the top: scrolled away by Curves, it
+/// is brought back first and folded by the next press.
+#[test]
+fn cmd_l_on_an_open_levels_scrolled_away_scrolls_to_it() {
+    let mut w = short();
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    press(&mut w, Key::L, egui::Modifiers::COMMAND);
+    assert!(w.app.levels_panel.open, "it was folded out of sight");
+    press(&mut w, Key::L, egui::Modifiers::COMMAND);
+    assert!(!w.app.levels_panel.open);
+}
+
+#[test]
+fn all_five_panels_fold_on_a_second_press() {
+    let cmd = egui::Modifiers::COMMAND;
+    let bw = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..cmd
+    };
+    for (target, key, modifiers) in [
+        (PanelTarget::Levels, Key::L, cmd),
+        (PanelTarget::Curves, Key::M, cmd),
+        (PanelTarget::ColourBalance, Key::B, cmd),
+        (PanelTarget::Saturation, Key::U, cmd),
+        (PanelTarget::BlackAndWhite, Key::B, bw),
+    ] {
+        let mut w = short();
+        w.app.levels_panel.open = false;
+        w.app.curves.panel.open = false;
+        w.app.balance_panel.open = false;
+        w.app.saturation_panel.open = false;
+        w.app.bw_panel.open = false;
+        w.run(Vec::new());
+        w.run(Vec::new());
+        press(&mut w, key, modifiers);
+        assert!(is_open(&w.app, target), "{target:?}: first press");
+        press(&mut w, key, modifiers);
+        assert!(!is_open(&w.app, target), "{target:?}: second press");
+        press(&mut w, key, modifiers);
+        assert!(is_open(&w.app, target), "{target:?}: third press");
+    }
+}
+
+/// In a window too short for all of Curves, the press scrolls its title to
+/// the top, where it fills the column; that counts as on show, so the next
+/// press folds it.
+#[test]
+fn a_curves_taller_than_the_column_folds_after_the_scroll() {
+    let mut w = Window::new();
+    w.size = egui::vec2(1280.0, 350.0);
+    w.run(Vec::new());
+    w.run(Vec::new());
+    assert!(w.app.curves.panel.open);
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(w.app.curves.panel.open, "it was folded before it was shown");
+    press(&mut w, Key::M, egui::Modifiers::COMMAND);
+    assert!(
+        !w.app.curves.panel.open,
+        "filling the column, it should fold"
+    );
 }

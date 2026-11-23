@@ -19,6 +19,31 @@ pub struct ToolPanel {
     pub open: bool,
 }
 
+/// How many points of a panel may be cut off and it still count as on
+/// show. A shortcut's scroll leaves the title 3 points below the top
+/// (the column's item spacing); 8 allows for that with room to spare.
+const SEEN_SLACK: f32 = 8.0;
+
+/// Where the last frame's note of a panel's title being in view is kept.
+fn seen_id(title: &str) -> egui::Id {
+    egui::Id::unique(("tool_panel_on_show", title))
+}
+
+/// Whether the panel called `title` was on show when it was last drawn:
+/// its title inside the visible part of its scroll area, and as much of
+/// the panel showing as the column can hold (all of it, or, for a panel
+/// taller than the column, the column filled from its title down). False
+/// for a panel that was not drawn in the frame before this one (a note
+/// left from earlier, before a different photo was opened, is not
+/// trusted).
+pub fn on_show(ctx: &egui::Context, title: &str) -> bool {
+    let now = ctx.cumulative_frame_nr();
+    match ctx.data(|data| data.get_temp::<(u64, bool)>(seen_id(title))) {
+        Some((drawn, seen)) => seen && drawn + 1 == now,
+        None => false,
+    }
+}
+
 /// What the header was used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelChange {
@@ -54,16 +79,16 @@ pub fn tool_panel_with<R>(
 ) -> (Option<PanelChange>, Option<R>) {
     let usable = unavailable.is_none();
     let mut change = None;
-    ui.horizontal(|ui| {
+    let mut title_rect = egui::Rect::NOTHING;
+    let header = ui.horizontal(|ui| {
         let arrow = match panel.open {
             true => "▾",
             false => "▸",
         };
         let title = egui::RichText::new(format!("{arrow} {}", panel.title)).strong();
-        if ui
-            .add(egui::Label::new(title).sense(egui::Sense::click()))
-            .clicked()
-        {
+        let title = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
+        title_rect = title.rect;
+        if title.clicked() {
             panel.open = !panel.open;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -90,10 +115,24 @@ pub fn tool_panel_with<R>(
     if let Some(message) = unavailable {
         ui.weak(message);
     }
+    let mut whole = header.response.rect;
     let shown = match panel.open {
-        true => Some(ui.add_enabled_ui(on && usable, body).inner),
+        true => {
+            let body = ui.add_enabled_ui(on && usable, body);
+            whole = whole.union(body.response.rect);
+            Some(body.inner)
+        }
         false => None,
     };
+    // Kept for the panel's shortcut (see `on_show`). Inside a scroll
+    // area the ui's clip rectangle is the part of the column on show.
+    let clip = ui.clip_rect();
+    let showing = clip.intersect(whole).height();
+    let seen =
+        clip.contains_rect(title_rect) && showing + SEEN_SLACK >= whole.height().min(clip.height());
+    let drawn = ui.ctx().cumulative_frame_nr();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(seen_id(panel.title), (drawn, seen)));
     (change, shown)
 }
 
