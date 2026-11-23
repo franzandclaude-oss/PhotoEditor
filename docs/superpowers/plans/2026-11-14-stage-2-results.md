@@ -266,3 +266,41 @@ The milestone check's reading with `--debug`, release build, window maximised (1
 | `BAD.tif` | 32, 39 | 0 | 0 | 61 (longest gap 18 to 19 ms) |
 
 In line with the bench at the same commit (28.6 and 34.8 with Levels alone). With the pointer moved only every 30 ms, `Lots.tif` read 24 and 25: the mouse was the limit there.
+
+## Task 20: the stage 2 checks, Mac (23 November, at `219358d`)
+
+### In plain English
+
+Everything passes on the Mac: all 1009 automatic tests, the check pictures (unchanged, to the last bit) and the 21 sample scans. Speed: dragging a tone slider is above the Mac's target of 30 updates a second with Levels alone (49 and 58) and on the long black-and-white strip (60), and short of it with five tools on at once on the colour scans (18 and 25, drawn slightly softer while you drag). That is where it was at Task 11; you chose then to record it, not lower the target, and to look at faster tone maths at the end of the stage. Opening and exporting are far inside their targets. The targets for opening, exporting, panning and memory are judged on the laptop (PC step 25).
+
+### Step 1: the gates, golden and samples
+
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check licenses`: pass.
+- `cargo test --workspace --no-fail-fast`: **1009 passed, 0 failed, 8 ignored**.
+- `cargo test --release -p pe-engine --test golden --test samples`: golden **9 of 9** (the two tone files `golden_tone_colour` and `golden_tone_bw_toned` among them), samples **pass** (all 21, 72 s). `git diff --exit-code crates/pe-engine/tests/golden/`: no output, so the stage 1 golden files are unchanged.
+
+### Step 3 on the Mac: the tone drag (`redraw_bench`)
+
+As in Task 9 (1920 × 1080 at fit, sRGB screen, histogram on, master Levels gamma dragged 60 times a second for 5 s), 10 cores, one run each, nothing else heavy running. "Full" is balance, Levels, a master curve, saturation and vibrance. The bench has no split view; the split-view figures are read in the real window (below).
+
+| Scan | Tone | Edits drawn a second (target 30) | Of them coarser | Median edit to drawn: sharp (edits) / coarser | Histogram: made, each |
+|---|---|---|---|---|---|
+| `120-colour/BAD.tif` | full | **25.4** | 125 of 127 | 133 ms (2) / 34 ms | 5, 1081 ms |
+| | Levels alone | **57.8** | 287 of 289 | 54 ms (2) / 17 ms | 15, 345 ms |
+| `35mm-colour/Lots.tif` | full | **18.0** | 88 of 90 | 217 ms (2) / 50 ms | 3, 1788 ms |
+| | Levels alone | **49.0** | 243 of 245 | 70 ms (2) / 17 ms | 9, 556 ms |
+| the strip (`souped-bw/22 - … Nico_2.tif`) | full | **59.6** | 0 of 298 | 17 ms (298) / – | 58, 87 ms |
+| | Levels alone | **59.8** | 0 of 299 | 17 ms (299) / – | 82, 61 ms |
+
+No edit was drawn with a part missing. Against Task 9's figures at `16b00a8` (17.8 / 51.4, 25.2 / 57.8, 59.6 / 59.8): the same within a run's spread, so Tasks 10 to 19 cost the drag nothing. **Against the target (30 on the Mac):** met with Levels alone and on the strip; missed with the full tone on the colour scans (18.0 and 25.4, drawn softer). Recorded, not relaxed (decision 64; Ste, 17 November); faster tone maths is for Ste's stage decision (step 6).
+
+### Step 3 on the Mac: opening, export, memory (`open_bench`)
+
+| | Target (on the laptop) | Mac |
+|---|---|---|
+| Open `Lots.tif` (35 mm 8-bit) to all levels | open to sharp < 2 s | 0.04 s, peak 19 MB |
+| Open the synthetic 120 HDRi RAW (`make_hdri_raw`, 5400 × 6800) | open to sharp < 6 s | 0.07 s, peak 370 MB |
+| Export a toned 120 frame, 16-bit LZW, original size: `BAD.tif` | < 30 s | 6.6, 6.0, 5.9 s (peak 313 to 320 MB) |
+| The same, the synthetic 120 HDRi RAW | < 30 s | 5.8, 5.9, 5.9 s (peak 520 to 523 MB) |
+
+In line with Task 9's 5.9 s for both. "Open to sharp", pan and zoom, and the peak with the histogram and split view showing are read in the real window with `--debug`, on the laptop (PC step 25).

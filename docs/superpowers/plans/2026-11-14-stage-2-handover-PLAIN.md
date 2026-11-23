@@ -473,6 +473,7 @@ Built on the Mac (22 November).
 - **Fixed the same day, as you asked:** Enter now makes or renames the version. Two new automatic tests check it (995 pass on the PC), and Billy tried it in the app, with a long name too.
 
 23. **A second press folds the panel, on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **1001 to pass and 4 to be skipped** (worked out, not yet seen). Then, if you like, the six steps of "A second press folds the panel: your hand check" with Ctrl instead of Cmd. Steps 4 and 5 (holding the keys, and tapping M with Ctrl held) matter most, because Windows sends key presses its own way.
+24. **The stage 2 checks and speed on the laptop** (Task 20). After 23, Billy runs every check (the tests, the check pictures, the 21 samples) and measures the laptop against its targets: a tone slider at least 15 updates a second (with and without the split view), a 35 mm scan sharp in under 2 seconds and the largest scan in under 6, panning and zooming at 30 frames a second or more, a toned 120 export in under 30 seconds, and memory under 2.5 GB with the largest scan, the histogram and the split view showing. Anything missed is written down for your decision at the end of the stage, not hidden.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
