@@ -475,6 +475,18 @@ Built on the Mac (22 November).
 23. **A second press folds the panel, on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **1001 to pass and 4 to be skipped** (worked out, not yet seen). Then, if you like, the six steps of "A second press folds the panel: your hand check" with Ctrl instead of Cmd. Steps 4 and 5 (holding the keys, and tapping M with Ctrl held) matter most, because Windows sends key presses its own way.
 24. **The stage 2 checks and speed on the laptop** (Task 20). After 23, Billy runs every check (the tests, the check pictures, the 21 samples) and measures the laptop against its targets: a tone slider at least 15 updates a second (with and without the split view), a 35 mm scan sharp in under 2 seconds and the largest scan in under 6, panning and zooming at 30 frames a second or more, a toned 120 export in under 30 seconds, and memory under 2.5 GB with the largest scan, the histogram and the split view showing. Anything missed is written down for your decision at the end of the stage, not hidden.
 
+**Done on the PC (23 and 24 November): both.**
+- **All the automatic tests:** 1001 pass, none fail, 4 are skipped, exactly as expected. The check pictures are unchanged and all 21 samples pass.
+- **A second press folds the panel: all six steps pass on Windows**, with Billy driving the editor. Holding Ctrl+M for two seconds changed the panel once, with no flicker; with Ctrl held, tapping M twice folded it and then opened it again. Ctrl+L, Ctrl+B, Ctrl+U and Ctrl+Alt+Shift+B each open on the first press and fold on the second.
+- **Speed in the editor: every target met.**
+  - Dragging a tone slider with five tools on: 28 to 41 updates a second on the colour scans, with or without the split view (target 15). The long strip: 42 to 44.
+  - Opening: the 35 mm scan sharp in about a quarter of a second (target 2), the big 120 test scan in under a second (target 6).
+  - Panning and zooming: 60 frames a second (target 30).
+  - Memory: at most 725 MB with the big scan, the histogram and the split view showing (target under 2.5 GB).
+  - Exporting a toned 120 scan: 9 to 12 seconds (target 30).
+- **One miss, in the speed test program only:** it draws a bigger picture than the editor's window does, and with five tools on the 35 mm colour scan it makes 13.6 updates a second against 15, the same as at the eleventh job.
+- **Your decision (24 November), after trying it yourself:** keep the target at 15 and accept this shortfall for stage 2. Faster tone maths is the fix when speed work comes.
+
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.

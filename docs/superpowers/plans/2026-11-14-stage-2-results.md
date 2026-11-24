@@ -304,3 +304,82 @@ No edit was drawn with a part missing. Against Task 9's figures at `16b00a8` (17
 | The same, the synthetic 120 HDRi RAW | < 30 s | 5.8, 5.9, 5.9 s (peak 520 to 523 MB) |
 
 In line with Task 9's 5.9 s for both. "Open to sharp", pan and zoom, and the peak with the histogram and split view showing are read in the real window with `--debug`, on the laptop (PC step 25).
+
+## Task 20: the stage 2 checks, Windows (23 and 24 November, at `2f47fd4`)
+
+### In plain English
+
+Everything passes on the laptop: all 1001 automatic tests, the check pictures (unchanged) and the 21 sample scans. **In the editor itself every target is met:** dragging a tone slider with five tools on draws 28 to 41 updates a second on the colour scans, with or without the split view (target 15); scans open sharp in a quarter to just under a second (targets 2 and 6 seconds); panning and zooming run at 60 frames a second (target 30); and the editor peaked at 725 MB with the largest scan, the histogram and the split view showing (target under 2.5 GB). Exports take 9 to 12 seconds (target 30). The one miss is in the bench, which draws a bigger picture than the editor's window does: a 35 mm colour scan with five tools on, 13.6 a second against 15, as at Task 11. Ste, 24 November: keep the target at 15 and accept that shortfall for stage 2 knowingly (decision 164).
+
+### Step 2: the gates, golden and samples
+
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check licenses`: pass.
+- `cargo test --workspace --no-fail-fast`: **1001 passed, 0 failed, 4 ignored**, exactly as worked out. `cargo test -p pe-app --lib -- shortcuts panel_shortcuts`: 21 pass.
+- `cargo test --release -p pe-engine --test golden --test samples`: golden **9 of 9** (`golden_tone_colour` and `golden_tone_bw_toned` within `golden.rs`'s tolerance), samples **pass** (all 21, 94 s). `identity_tone_leaves_every_stage_1_output_alone` passes (not ignored). `git diff --exit-code crates/pe-engine/tests/golden/`: no output.
+
+### Step 3 on the laptop: the tone drag (`redraw_bench`)
+
+1920 × 1080 at fit, sRGB screen, histogram on, master Levels gamma dragged 60 times a second for 5 s; 12 cores (11 drawing tiles), one run each.
+
+| Scan | Tone | Edits drawn a second (target 15) | Of them coarser | Median edit to drawn: sharp (edits) / coarser | Histogram: made, each |
+|---|---|---|---|---|---|
+| `120-colour/BAD.tif` | full | **18.6** | 91 of 93 | 167 ms (2) / 50 ms | 4, 1493 ms |
+| | Levels alone | **47.4** | 235 of 237 | 84 ms (2) / 17 ms | 8, 636 ms |
+| `35mm-colour/Lots.tif` | full | **13.6** | 66 of 68 | 233 ms (2) / 67 ms | 2, 2507 ms |
+| | Levels alone | **28.4** | 140 of 142 | 100 ms (2) / 33 ms | 6, 944 ms |
+| the strip (`souped-bw/22 - … Nico_2.tif`) | full | **58.8** | 0 of 294 | 17 ms (294) / – | 33, 151 ms |
+| | Levels alone | **59.8** | 0 of 299 | 17 ms (299) / – | 46, 109 ms |
+
+No edit was drawn with a part missing. Against Task 11 on the laptop (Lots 13.4 full, BAD 18–19 full, Levels alone 28 to 33, the strip 42 to 59): the same or better, so Tasks 12 to 19 cost the drag nothing. **Against the target (15 on the laptop):** met everywhere but `Lots.tif` with the full tone, **13.6, missed**. Recorded, not relaxed (decision 64). Lots' fit view uses its full-size level (3.47 Mpx, more than `BAD.tif`'s 2.28), and the full tone stage costs about 450 ns a pixel on one core against about 170 with Levels alone.
+
+### Step 3 on the laptop: opening, export, memory (`open_bench`)
+
+| | Target | Laptop |
+|---|---|---|
+| Open `Lots.tif` to all levels | open to sharp < 2 s | 0.06 s, peak 19 MB |
+| Open the synthetic 120 HDRi RAW (`make_hdri_raw`, 5400 × 6800, 318 MB, made in the scratch folder) | open to sharp < 6 s | 0.18 s, peak 372 MB |
+| Export a toned 120 frame, 16-bit LZW, original size: `BAD.tif` | < 30 s | 11.5, 12.0, 12.0 s (peak 258 to 259 MB) |
+| The same, the synthetic 120 HDRi RAW | < 30 s | 9.3, 9.2, 9.2 s (peak 467 to 469 MB) |
+
+### Step 3 on the laptop: the real window (24 November)
+
+Release build at `2f47fd4` with `--debug`, window maximised (1942 × 1102 pixels; the display is at 150 %), on copies of the scans in the scratch folder. Billy drove it from PowerShell (synthetic mouse and keys); the readout was read from screenshots taken mid-drag. Each sweep: the Levels grey handle pressed and swept back and forth without a pause for 4 s, a move every 8 ms or more (37 to 46 moves a second, so about 40 edits a second is the most the mouse could ask for); readings at 1.6 s and 3 s.
+
+**(a) Open to sharp** (targets: 35 mm < 2 s, the largest 120 < 6 s)
+
+| Scan | First opening after start-up | A later opening |
+|---|---|---|
+| `Lots.tif` | 0.27 s | 0.22, 0.25 s |
+| the synthetic 120 HDRi RAW (5400 × 6800, 16-bit, 318 MB) | 0.44 s | 0.85 s (first opening in that session, after three other scans), 0.33 s |
+| `BAD.tif` (for reference) | – | 1.05, 1.12 s |
+
+**(b) The tone drag in the window** (target 15 a second). Colour scans: balance (tint 8), Levels (the gamma swept), a master curve point (168 → 190), saturation 15, vibrance 15. The strip: Levels and a master curve point (168 → 190).
+
+| Scan | Split view | Edits drawn a second (two readings) | Coarser | A part missing | Window frames a second, longest gap |
+|---|---|---|---|---|---|
+| `BAD.tif` | off | **36, 38** | all | 0 | 60, 18 ms |
+| | on | **41, 38** | all | 0 | 60, 19 ms |
+| `Lots.tif` | off | **31, 33** | all | 0 | 60 to 61, 19 to 20 ms |
+| | on | **29, 28** | all but one | 0 | 60 to 61, 20 to 33 ms |
+| the strip | off | **42, 43** | 0 | 0 | 60, 18 to 19 ms |
+| | on | **44, 43** | 0 | 0 | 60, 18 ms |
+| the synthetic 120 (Levels alone, for the memory reading) | on | 32, 31 | 0 | 0 | 60, 19 ms |
+
+Met everywhere, with or without the split view. The window's photo area (about 1530 × 780 pixels) is smaller than the bench's 1920 × 1080, so a redraw has fewer pixels to tone; that is why `Lots.tif` reads 28 to 33 here and 13.6 in the bench. The strip's figures, and probably the colour ones with the split view off, are near what the synthetic mouse asks for.
+
+**(c) Pan and zoom on `BAD.tif` at 100 %** (target 30 frames a second). Space-drag back and forth across the photo for 4 s: **61, 61 frames a second, longest gap 19 to 20 ms**. Ctrl+= and Ctrl+- pressed alternately every 60 ms (three in, three out; then two and two) for 4 to 7 s: **60 to 61 frames a second, longest gap 18 to 19 ms**, in five readings of six; the sixth read 63 frames with one 192 ms gap, not seen again in four further readings (most likely Billy's own screenshot, taken 1.2 s before). Met.
+
+**(d) Peak memory** (target < 2.5 GB). A fresh start on the synthetic 120 file, the histogram showing, split view on, the tone sweep above, then 100 % and a Space-drag pan for 4 s: **peak working set 725 MB** (`Get-Process` PeakWorkingSet64; photo buffers 367 MB). The session before, which opened `Lots.tif`, the synthetic 120, `BAD.tif` and the strip in turn with the split view and all the drags above, peaked at 748 MB. Met.
+
+### Against the targets, Windows
+
+| Target (on the laptop) | Result | |
+|---|---|---|
+| Tone drag ≥ 15 a second (bench) | 13.6 to 59.8 | **missed** for `Lots.tif` full tone (13.6); met elsewhere |
+| Tone drag ≥ 15 a second (window, split view on and off) | 28 to 44 | met |
+| Open to sharp: 35 mm < 2 s, largest < 6 s | 0.22 to 0.27 s; 0.33 to 0.85 s | met |
+| Pan and zoom ≥ 30 frames a second | 60 to 61 | met |
+| Toned 120 export < 30 s | 9.2 to 12.0 s | met |
+| Peak memory < 2.5 GB | 725 MB (748 MB with four scans) | met |
+
+The bench miss is recorded, not relaxed (decision 64). Ste's decision (24 November, decision 164): the target stays at 15, the shortfall is accepted for stage 2, and faster tone maths is the fix when speed work comes.
