@@ -194,7 +194,10 @@ fn js_pts(p: &Pts) -> String {
 /// The Photoshop script. Each case once as one Curves step (what its dialog
 /// does); case a also as two steps each way round, to show the order.
 fn jsx(outdir: &Path) -> Res<String> {
-    let dir = outdir.display().to_string().replace('\\', "/");
+    // On Windows, canonicalize gives a `\\?\C:\...` path, which Photoshop
+    // cannot open; drop that prefix before writing the script.
+    let dir = outdir.display().to_string();
+    let dir = dir.strip_prefix(r"\\?\").unwrap_or(&dir).replace('\\', "/");
     let mut s = String::new();
     writeln!(
         s,

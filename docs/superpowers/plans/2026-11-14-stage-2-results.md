@@ -425,3 +425,22 @@ Met everywhere, with or without the split view. The window's photo area (about 1
 | Peak memory < 2.5 GB | 725 MB (748 MB with four scans) | met |
 
 The bench miss is recorded, not relaxed (decision 64). Ste's decision (24 November, decision 164): the target stays at 15, the shortfall is accepted for stage 2, and faster tone maths is the fix when speed work comes.
+
+### Step 4 on the PC: Curves against Photoshop (call C6) (24 November, at `061197c`)
+
+**In plain English.** The PC gives exactly the Mac's figures: the editor's Curves and Photoshop's are about two hundredths of a brightness step apart on average and never more than a twentieth of one, and the other order (overall curve first) is up to 10 steps away. So call C6 holds for Curves on both machines.
+
+**What was run.** As on the Mac (above), with `spikes/photoshop-curves` built outside the workspace (`--target-dir target\spikes`), `export samples\35mm-colour\Lots.tif` into a scratch folder outside the repository, and Photoshop 2026 (Windows, 28.2.0) running the script it writes, driven by Billy through Photoshop's scripting interface (`DoJavaScriptFile`) rather than File → Scripts. One fix was needed first: on Windows the spike wrote the folder into the script as `//?/C:/...` (Windows' long-path form, from `canonicalize`), which Photoshop cannot open; it now drops that prefix.
+
+| Photoshop, against the editor's export | Mean | 99% within | Worst |
+|---|---|---|---|
+| a, one Curves step (as its dialog) | 0.018 | 0.03 | 0.04 |
+| a, colours then master (two steps) | 0.018 | 0.04 | 0.04 |
+| a, master then colours (two steps) | 3.725 | 10.03 | 10.05 |
+| b, one Curves step | 0.007 | 0.03 | 0.04 |
+
+The untouched export against the editor's a: 19.841 on average (worst 45.30); against b: 55.901 (worst 76.66). Every figure matches the Mac's.
+
+**By eye on the PC (Ste, 24 November): passes.** `base.tif` open in the editor (release build at `061197c`) and in Photoshop 2026 (Windows), with the same numbers in both, read back from each to confirm: Levels as decision 103 (master 20 / 0.80 / 220, output 10 to 245; red 30 / 1.40 / 230; blue gamma 0.70) and Curves case a (master 0/0, 64/50, 180/205, 255/255; red 0/0, 128/150, 255/255; blue 0/15, 120/110, 255/240), Levels below Curves in Photoshop's layers. Compared side by side at 100 %: the same. Seen along the way: the panel's scroll bar covers the curve's white end point (open items).
+
+Still to do for step 4: Ste's look by eye on the Mac.

@@ -502,6 +502,12 @@ Built on the Mac (22 November).
 - The small program that made this check is kept with the project, so anyone can repeat it.
 - **Still to do:** your look by eye at 100 % (the editor and Photoshop side by side), and the same check on the PC.
 
+**Done on the PC (24 November): Curves against Photoshop, by number.** Billy ran the same check with Photoshop on the laptop, driving it from the command line.
+- **The same result as the Mac, to the last figure:** two hundredths of a step apart on average, never more than a twentieth; the other order up to 10 steps away.
+- **One small fix:** the check program wrote the folder's name in a Windows-only form that Photoshop couldn't open. It now writes it plainly.
+- **Your look by eye on the PC: passes** (24 November). The same Levels and Curves numbers in the editor and in Photoshop, side by side at 100 %, looked the same.
+- **Still to do:** the same look by eye on the Mac.
+
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.
@@ -575,3 +581,4 @@ Built on the Mac (22 November).
 - Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next. The histogram's workings are built (the tenth job); the Levels panel that shows it is next.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.
+- **To fix later (you, 24 November): the side panel's scroll bar gets in the way of the curve.** When the mouse nears the panel's right edge, its scroll bar slides out over the top-right corner of the curve, where the white end point is, so you can't click that point. Until it's fixed: click another point and press **+** or **−** to step to the end point, then type in the boxes under the curve.
