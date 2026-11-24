@@ -324,6 +324,29 @@ Open to sharp, as the readout showed: `Lots.tif` 2.38 s (the first opening, stra
 
 **Against the target (30 on the Mac):** met on the strip and, just, on `BAD.tif`; missed on `Lots.tif` with five tools on (23 to 24), with and without the split view. Recorded, not relaxed (decision 64); it is the shortfall Ste accepted for stage 2 (decision 164), with faster tone maths as the fix when speed work is taken up. Against the milestone's reading with Levels alone (`Lots.tif` 28 and 29, `BAD.tif` 32 and 39), five tools cost `Lots.tif` about a fifth.
 
+### Step 4 on the Mac: Curves against Photoshop (call C6) (24 November, at `b940067`)
+
+**In plain English.** The same curves were put on the same photo by the editor and by Photoshop. The two pictures differ by about two hundredths of one step of brightness (out of 255) on average, and never by more than a twentieth of a step. That includes a steep curve that bends past its points, so the shape between the points is the same in both programs, not only the points themselves. Applied in the other order (the overall curve first, then the colours) they would be up to 10 steps apart, so the editor also applies Curves in Photoshop's order: each colour first, then the overall curve. With Levels already checked on the PC (decision 103), call C6 is confirmed for both tools.
+
+**What was run.** `spikes/photoshop-curves` (kept in the repository so the numbers can be repeated; the milestone review asked for this):
+- A profile made for the check, as for Levels: ProPhoto RGB's primaries and D50 white with the sRGB curve (ICC parametric type 3), made in code. A file in it holds exactly the perceptual values the editor's Curves works on, so Photoshop's Curves sees the same numbers.
+- `Lots.tif` (2285 × 1517, 8-bit colour) exported by the engine at original size, 16-bit, uncompressed, in that profile: once with no tone, once for each case. Points as typed into Photoshop's Input and Output boxes (0 to 255):
+  - **a**, colours and master together, with moved end points: master 0/0, 64/50, 180/205, 255/255; red 0/0, 128/150, 255/255; green untouched; blue 0/15, 120/110, 255/240.
+  - **b**, a steep master curve whose spline overshoots (tests the shape between points and the clamp at 0 and 255): 0/0, 60/30, 128/200, 200/230, 255/255.
+- Photoshop 2026 (Mac), by the script the spike writes, opened the untouched export (profile kept, 16-bit) and applied the same points: each case as one Curves step (what its dialog does); case a also as two steps each way round. Saved as 16-bit uncompressed TIFF.
+- Compared pixel by pixel, all three channels (10,399,035 values), in 8-bit steps.
+
+| Photoshop, against the editor's export | Mean | 99% within | Worst |
+|---|---|---|---|
+| a, one Curves step (as its dialog) | 0.018 | 0.03 | 0.04 |
+| a, colours then master (two steps) | 0.018 | 0.04 | 0.04 |
+| a, master then colours (two steps) | 3.725 | 10.03 | 10.05 |
+| b, one Curves step | 0.007 | 0.03 | 0.04 |
+
+The curves do change the picture: the untouched export against the editor's a is 19.8 on average (worst 45.3), against b 55.9 (worst 76.7). The remaining difference is within Photoshop's own 15-bit working precision. Decision 103 expected Photoshop's Curves spline to differ from the editor's natural spline; on these two cases, one with a curve that overshoots, it does not.
+
+Still to do for step 4: the same on the PC (On the PC, step 26), and Ste's look by eye at 100 % on both machines.
+
 ## Task 20: the stage 2 checks, Windows (23 and 24 November, at `2f47fd4`)
 
 ### In plain English

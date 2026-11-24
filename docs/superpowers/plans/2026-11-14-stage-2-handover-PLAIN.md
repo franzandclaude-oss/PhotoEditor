@@ -474,6 +474,7 @@ Built on the Mac (22 November).
 
 23. **A second press folds the panel, on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **1001 to pass and 4 to be skipped** (worked out, not yet seen). Then, if you like, the six steps of "A second press folds the panel: your hand check" with Ctrl instead of Cmd. Steps 4 and 5 (holding the keys, and tapping M with Ctrl held) matter most, because Windows sends key presses its own way.
 24. **The stage 2 checks and speed on the laptop** (Task 20). After 23, Billy runs every check (the tests, the check pictures, the 21 samples) and measures the laptop against its targets: a tone slider at least 15 updates a second (with and without the split view), a 35 mm scan sharp in under 2 seconds and the largest scan in under 6, panning and zooming at 30 frames a second or more, a toned 120 export in under 30 seconds, and memory under 2.5 GB with the largest scan, the histogram and the split view showing. Anything missed is written down for your decision at the end of the stage, not hidden.
+25. **Curves against Photoshop on the laptop.** Billy repeats the Mac's check (the same curves on the same photo in both programs, every pixel compared) with the small program kept in the project. Then your look by eye: the same Levels and Curves numbers typed into both programs, side by side at 100 %.
 
 **Done on the PC (23 and 24 November): both.**
 - **All the automatic tests:** 1001 pass, none fail, 4 are skipped, exactly as expected. The check pictures are unchanged and all 21 samples pass.
@@ -493,6 +494,13 @@ Built on the Mac (22 November).
 - **The long black-and-white strip:** 60 to 61.
 - No update was drawn with a part missing, and the window kept up at 120 frames a second.
 - **Opening:** the 35 mm scan sharp in 2.4 seconds the first time after starting the editor, the 120 scan in 1.1 seconds, the strip in a quarter of a second.
+
+**Done on the Mac (24 November): Curves against Photoshop, by number.** Billy put the same curves on `Lots.tif` in the editor and in Photoshop, on exactly the same starting picture, and compared every pixel.
+- **They match:** about two hundredths of one brightness step (out of 255) apart on average, and never more than a twentieth of a step. That includes a steep curve that bends past its points, so the shape between the points is the same too.
+- **Same order as Photoshop:** each colour's curve first, then the overall curve. The other way round they'd be up to 10 steps apart.
+- With Levels already matched on the PC, both tools now work the way Photoshop's do.
+- The small program that made this check is kept with the project, so anyone can repeat it.
+- **Still to do:** your look by eye at 100 % (the editor and Photoshop side by side), and the same check on the PC.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
