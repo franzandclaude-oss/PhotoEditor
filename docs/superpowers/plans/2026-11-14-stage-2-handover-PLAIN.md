@@ -487,6 +487,13 @@ Built on the Mac (22 November).
 - **One miss, in the speed test program only:** it draws a bigger picture than the editor's window does, and with five tools on the 35 mm colour scan it makes 13.6 updates a second against 15, the same as at the eleventh job.
 - **Your decision (24 November), after trying it yourself:** keep the target at 15 and accept this shortfall for stage 2. Faster tone maths is the fix when speed work comes.
 
+**Done on the Mac (24 November): the speed in the editor's own window, with and without the split view.** Billy drove the editor with a synthetic mouse on the Mac's own screen. The Mac's target is 30 updates a second.
+- **The split view costs nothing:** every figure is the same with it on or off.
+- **With five tools on:** the 120 colour scan draws 30 to 31 updates a second, just at the target; the 35 mm colour scan draws 23 to 24, short of it. That is the same shortfall you accepted for stage 2.
+- **The long black-and-white strip:** 60 to 61.
+- No update was drawn with a part missing, and the window kept up at 120 frames a second.
+- **Opening:** the 35 mm scan sharp in 2.4 seconds the first time after starting the editor, the 120 scan in 1.1 seconds, the strip in a quarter of a second.
+
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.

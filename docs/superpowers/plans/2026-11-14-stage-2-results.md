@@ -305,6 +305,25 @@ No edit was drawn with a part missing. Against Task 9's figures at `16b00a8` (17
 
 In line with Task 9's 5.9 s for both. "Open to sharp", pan and zoom, and the peak with the histogram and split view showing are read in the real window with `--debug`, on the laptop (PC step 25).
 
+### Step 3 on the Mac: the real window, with and without the split view (24 November, at `f4532e9`)
+
+**In plain English.** In the editor itself, the split view costs nothing: every figure is the same with it on or off. With five tools on, `BAD.tif` draws 30 to 31 updates a second, just at the Mac's target of 30; `Lots.tif` draws 23 to 24, short of it, the same shortfall as in the bench, which Ste accepted for stage 2 (decision 164). The black-and-white strip draws 60 to 61. No update was drawn with a part missing, and the window kept up at 120 frames a second throughout.
+
+Release build at `f4532e9` (no code change since `49d1acf`) with `--debug`, window filling the Mac's own screen (1728 × 1117 points, 3456 × 2234 pixels, 120 Hz; the external screen was not attached, so the photo area is smaller than in the earlier 1920 × 1080 reading), on copies of the scans in a scratch folder. Billy drove it with a synthetic mouse (macOS events); the readout was read from screenshots taken mid-drag. Each sweep: the Levels grey handle pressed and swept back and forth without a pause for 4 s, a move every 10 ms or so (96 to 101 moves a second, well above what the editor drew, so the editor, not the mouse, was the limit); readings at 1.6 s and 3 s. The tools were set by a saved setting made for the test and deleted after: on the colour scans balance (tint 8), Levels (the gamma swept), a master curve point (168 → 190), saturation 15 and vibrance 15, as on the PC; on the strip Levels and the same curve point.
+
+| Scan | Split view | Edits drawn a second (two readings, target 30) | Coarser | A part missing | Window frames a second, longest gap |
+|---|---|---|---|---|---|
+| `Lots.tif` | off | **24, 23** | all | 0 | 120 to 121, 9 ms |
+| | on | **24, 23** | all | 0 | 120 to 121, 9 ms |
+| `BAD.tif` | off | **30, 31** | all | 0 | 120, 9 to 10 ms |
+| | on | **30, 30** | all | 0 | 120 to 121, 9 ms |
+| the strip | off | **61, 60** | 0 | 0 | 120, 9 ms |
+| | on | **60, 60** | 0 | 0 | 120 to 121, 9 ms |
+
+Open to sharp, as the readout showed: `Lots.tif` 2.38 s (the first opening, straight after start-up), `BAD.tif` 1.10 s, the strip 0.25 s.
+
+**Against the target (30 on the Mac):** met on the strip and, just, on `BAD.tif`; missed on `Lots.tif` with five tools on (23 to 24), with and without the split view. Recorded, not relaxed (decision 64); it is the shortfall Ste accepted for stage 2 (decision 164), with faster tone maths as the fix when speed work is taken up. Against the milestone's reading with Levels alone (`Lots.tif` 28 and 29, `BAD.tif` 32 and 39), five tools cost `Lots.tif` about a fifth.
+
 ## Task 20: the stage 2 checks, Windows (23 and 24 November, at `2f47fd4`)
 
 ### In plain English
