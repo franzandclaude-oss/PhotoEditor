@@ -669,110 +669,120 @@ impl PhotoEditorApp {
                 .resizable(false)
                 .default_size(260.0)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add_space(6.0);
-                        settings_changes.extend(settings_button(ui, settings, &settings_view));
-                        ui.add_space(6.0);
-                        histogram_change = histogram_ui(
-                            ui,
-                            &HistogramView {
-                                histogram,
-                                current: histogram_current,
-                                gray,
-                                clipping,
-                            },
-                        );
-                        ui.add_space(6.0);
-                        reveal_at(ui, reveal, PanelTarget::Levels);
-                        ui.add_enabled_ui(editable, |ui| {
-                            let levels = LevelsView {
-                                levels: &doc.tone.levels,
-                                pick,
-                                histogram: levels_graph,
-                                histogram_current: levels_graph_current,
-                                gray,
-                                eyedropper,
-                                note,
-                            };
-                            let (changed, body) =
-                                tool_panel(ui, levels_panel, doc.tone.levels.on, |ui| {
-                                    levels_ui(ui, &levels)
-                                });
-                            panel_change = changed;
-                            levels_change = body.flatten();
-                        });
-                        ui.separator();
-                        egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
-                            .default_open(false)
-                            .show(ui, |ui| film_change = film_setup_ui(ui, &film));
-                        ui.add_space(6.0);
-                        reveal_at(ui, reveal, PanelTarget::ColourBalance);
-                        ui.add_enabled_ui(editable, |ui| {
-                            let view = BalanceView {
-                                balance: &doc.tone.balance,
-                            };
-                            (balance_header, balance_change) =
-                                balance_panel(ui, balance_open, &view, gray);
-                        });
-                        if !gray {
+                    // A permanent bar beside the panels, not egui's floating one:
+                    // that one widened over the content when the mouse came near
+                    // the edge and covered the curve's white end point (PC,
+                    // 24 November).
+                    ui.spacing_mut().scroll = panel_scroll_style();
+                    egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .show(ui, |ui| {
                             ui.add_space(6.0);
-                        }
-                        reveal_at(ui, reveal, PanelTarget::Curves);
-                        ui.add_enabled_ui(editable, |ui| {
-                            let view = CurvesView {
-                                curves: &doc.tone.curves,
-                                histogram: curves_graph,
-                                histogram_current: curves_graph_current,
-                                gray,
-                                eyedropper: eyedropper_of(ToolKind::Curves),
-                                on_image: curve_tools.on_image,
-                                marker: curve_tools.marker_input(curves.editor.channel),
-                                keep_keyboard: keep_plot_keyboard,
-                            };
-                            let mut header = curves.panel;
-                            let (changed, body) =
-                                tool_panel(ui, &mut header, doc.tone.curves.on, |ui| {
-                                    let preset = curve_presets_row(ui, settings, &settings_view);
-                                    (curves_ui(ui, curves, &view), preset)
-                                });
-                            curves.panel = header;
-                            curves_header = changed;
-                            if let Some((edit, preset)) = body {
-                                curves_change = edit;
-                                settings_changes.extend(preset);
+                            settings_changes.extend(settings_button(ui, settings, &settings_view));
+                            ui.add_space(6.0);
+                            histogram_change = histogram_ui(
+                                ui,
+                                &HistogramView {
+                                    histogram,
+                                    current: histogram_current,
+                                    gray,
+                                    clipping,
+                                },
+                            );
+                            ui.add_space(6.0);
+                            reveal_at(ui, reveal, PanelTarget::Levels);
+                            ui.add_enabled_ui(editable, |ui| {
+                                let levels = LevelsView {
+                                    levels: &doc.tone.levels,
+                                    pick,
+                                    histogram: levels_graph,
+                                    histogram_current: levels_graph_current,
+                                    gray,
+                                    eyedropper,
+                                    note,
+                                };
+                                let (changed, body) =
+                                    tool_panel(ui, levels_panel, doc.tone.levels.on, |ui| {
+                                        levels_ui(ui, &levels)
+                                    });
+                                panel_change = changed;
+                                levels_change = body.flatten();
+                            });
+                            ui.separator();
+                            egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
+                                .default_open(false)
+                                .show(ui, |ui| film_change = film_setup_ui(ui, &film));
+                            ui.add_space(6.0);
+                            reveal_at(ui, reveal, PanelTarget::ColourBalance);
+                            ui.add_enabled_ui(editable, |ui| {
+                                let view = BalanceView {
+                                    balance: &doc.tone.balance,
+                                };
+                                (balance_header, balance_change) =
+                                    balance_panel(ui, balance_open, &view, gray);
+                            });
+                            if !gray {
+                                ui.add_space(6.0);
                             }
+                            reveal_at(ui, reveal, PanelTarget::Curves);
+                            ui.add_enabled_ui(editable, |ui| {
+                                let view = CurvesView {
+                                    curves: &doc.tone.curves,
+                                    histogram: curves_graph,
+                                    histogram_current: curves_graph_current,
+                                    gray,
+                                    eyedropper: eyedropper_of(ToolKind::Curves),
+                                    on_image: curve_tools.on_image,
+                                    marker: curve_tools.marker_input(curves.editor.channel),
+                                    keep_keyboard: keep_plot_keyboard,
+                                };
+                                let mut header = curves.panel;
+                                let (changed, body) =
+                                    tool_panel(ui, &mut header, doc.tone.curves.on, |ui| {
+                                        let preset =
+                                            curve_presets_row(ui, settings, &settings_view);
+                                        (curves_ui(ui, curves, &view), preset)
+                                    });
+                                curves.panel = header;
+                                curves_header = changed;
+                                if let Some((edit, preset)) = body {
+                                    curves_change = edit;
+                                    settings_changes.extend(preset);
+                                }
+                            });
+                            if !gray {
+                                ui.add_space(6.0);
+                            }
+                            reveal_at(ui, reveal, PanelTarget::Saturation);
+                            ui.add_enabled_ui(editable, |ui| {
+                                let view = SaturationView {
+                                    saturation: &doc.tone.saturation,
+                                };
+                                (saturation_header, saturation_change) =
+                                    saturation_panel(ui, saturation_open, &view, gray);
+                            });
+                            if !gray {
+                                ui.add_space(6.0);
+                            }
+                            reveal_at(ui, reveal, PanelTarget::BlackAndWhite);
+                            ui.add_enabled_ui(editable, |ui| {
+                                let view = BwView { bw: &doc.tone.bw };
+                                (bw_header, bw_change) = bw_panel(ui, bw_open, &view, gray);
+                            });
+                            if !gray {
+                                ui.add_space(6.0);
+                            }
+                            ui.add_enabled_ui(editable, |ui| {
+                                let view = ToningView {
+                                    toning: &doc.tone.toning,
+                                };
+                                let offered = toning_offered(gray, doc.tone.bw.on);
+                                (toning_header, toning_change) =
+                                    toning_panel(ui, toning_open, &view, offered);
+                            });
                         });
-                        if !gray {
-                            ui.add_space(6.0);
-                        }
-                        reveal_at(ui, reveal, PanelTarget::Saturation);
-                        ui.add_enabled_ui(editable, |ui| {
-                            let view = SaturationView {
-                                saturation: &doc.tone.saturation,
-                            };
-                            (saturation_header, saturation_change) =
-                                saturation_panel(ui, saturation_open, &view, gray);
-                        });
-                        if !gray {
-                            ui.add_space(6.0);
-                        }
-                        reveal_at(ui, reveal, PanelTarget::BlackAndWhite);
-                        ui.add_enabled_ui(editable, |ui| {
-                            let view = BwView { bw: &doc.tone.bw };
-                            (bw_header, bw_change) = bw_panel(ui, bw_open, &view, gray);
-                        });
-                        if !gray {
-                            ui.add_space(6.0);
-                        }
-                        ui.add_enabled_ui(editable, |ui| {
-                            let view = ToningView {
-                                toning: &doc.tone.toning,
-                            };
-                            let offered = toning_offered(gray, doc.tone.bw.on);
-                            (toning_header, toning_change) =
-                                toning_panel(ui, toning_open, &view, offered);
-                        });
-                    });
                 });
             settings_changes.extend(settings_windows(ui.ctx(), settings, &settings_view));
         }
@@ -1386,6 +1396,27 @@ fn reveal_at(ui: &egui::Ui, asked: Option<PanelTarget>, panel: PanelTarget) {
     }
 }
 
+/// How far the tool panels stop short of the scroll bar's strip. Things
+/// at a panel's right edge reach past it (the Levels white handles by 5
+/// points plus their outline, a curve's end point by half its 7-point
+/// square), and anything past the edge is cut off (PC, 25 November).
+const PANEL_RIGHT_GAP: i8 = 8;
+
+/// The tool panels' scroll bar: solid (it has its own strip beside the
+/// panels, so it never covers them) and always drawn, faintly when the
+/// mouse is elsewhere.
+fn panel_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        dormant_background_opacity: 0.2,
+        dormant_handle_opacity: 0.4,
+        content_margin: egui::Margin {
+            right: PANEL_RIGHT_GAP,
+            ..egui::Margin::ZERO
+        },
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 /// Shows `path` selected in the system's file browser.
 fn show_in_folder(path: &Path) {
     #[cfg(target_os = "macos")]
@@ -1612,6 +1643,20 @@ fn window_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_scroll_bar_has_its_own_strip_and_always_shows() {
+        let style = panel_scroll_style();
+        // Not floating: the bar takes space beside the panels rather than
+        // widening over them (it covered the curve's white end point).
+        assert!(!style.floating);
+        assert!(style.bar_width > 0.0);
+        // Drawn even when the mouse is away from it.
+        assert!(style.dormant_handle_opacity > 0.0);
+        // Room on the right for the Levels white handles (5 points and
+        // a 1-point outline past their strip): they were cut in half.
+        assert!(style.content_margin.right >= 6);
+    }
 
     #[test]
     fn closing_the_export_window_wins_over_an_answer_arriving() {
