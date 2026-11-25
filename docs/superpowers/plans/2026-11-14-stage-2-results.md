@@ -446,3 +446,9 @@ The untouched export against the editor's a: 19.841 on average (worst 45.30); ag
 **By eye on the Mac (Ste, 25 November): passes.** The spike's `export` re-run on `Lots.tif` (release build at `3b64420`); two copies of its `base.tif`, one open in the editor and one in Photoshop 2026 (Mac). The same numbers as the PC's look: Levels as decision 103 and Curves case a. Billy set them: in the editor through a temporary saved setting picked from *Settings ▾ → Apply settings…* (since deleted), in Photoshop by script as two adjustment layers, Levels below Curves. Ste read them back in both programs and compared the two side by side at 100 %: the same ("a resounding pass").
 
 Step 4 is done on both machines.
+
+## Stage review, Mac (25 November, code at `bbcb435`)
+
+- **Gates:** 1010 passed, 0 failed, 8 ignored, as worked out (1009 plus decision 166's test); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. (PC with the same code: 1002/0/4, decision 166.)
+- **Near-black round trip** (stage 1's IH-15 decision: run by hand at each stage review on each machine): `cargo test --release -p pe-color --test color measure_near_black_roundtrip -- --ignored --nocapture` at `0a773f0`, macOS aarch64. Every row is exactly the stage 1 table (`2026-11-11-stage-1-results.md`, Task 5 step 5): Adobe RGB with the others at 0, held channels up to 19 / 15 / 19; at 32768 the swept channel up to 6 / 7 / 4, thresholds 19 / 14 / 9; at 65535 up to 15 / 14 / 12, thresholds 120 / 63 / 29; sRGB, ProPhoto and Gray Gamma 2.2 all 0.
+
