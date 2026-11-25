@@ -22,3 +22,7 @@
 - **Some document tidying**, done or listed.
 
 **Speed, recorded honestly:** with five tools on, the 35 mm colour scan is a little under its target (as you accepted), and the 120 colour scan is too in the Mac's speed test. While you drag, the picture is drawn one step softer to keep up, then sharpens.
+
+## Since this review (25 November)
+
+You asked for all of these to be fixed now, and for "Copy from previous photo" to follow the design. All are done, each with a test, and checked. The handover's plain notes list them.

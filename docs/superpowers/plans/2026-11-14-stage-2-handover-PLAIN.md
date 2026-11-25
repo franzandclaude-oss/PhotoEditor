@@ -512,6 +512,15 @@ Built on the Mac (22 November).
 
 **Your acceptance of stage 2: given** (25 November). Next: the stage reviews and the outside review.
 
+**Fixed (25 November, on the Mac): the faults the Mac's stage review found.** You said fix them all. Each fault got a test that failed first, and the test passes now.
+- **A number typed for one curve point no longer lands on another.** Say you typed a number into *Output* and then clicked a different point without pressing Enter. The number used to go to the point you clicked. Now it is just dropped.
+- **Esc in a number box only cancels the number.** It no longer puts the eyedropper down as well. A second Esc still puts it down.
+- **Switching Levels off only puts down Levels' own eyedropper.** It used to put down a Curves eyedropper too.
+- **Saved settings can't freeze the menu.** If something odd, such as a special system file, sits in the Presets folder, the editor now refuses it straight away instead of waiting for ever.
+- **"Copy from previous photo" now means the last photo whose colours or brightness you changed today, as the design says.** A photo you only looked at, or only turned or cropped, doesn't count. Adding or switching versions afterwards doesn't lose it.
+- **One sentence in the notes was wrong and is corrected.** It said the Curves eyedroppers round their numbers the same way as Levels'. They don't, and the difference is far too small to see.
+- **Tidied:** a few old lines in the notes; the four speed misses are now all named; and a note that a refused preset save can leave an empty hidden file in the Presets folder. That's harmless and can be deleted by hand.
+
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
 - **One small fix was needed first.** The tidiness check failed on Windows only: one of the reviewer's new test files holds only Mac tests (they use a kind of file Windows doesn't have), so on Windows its opening lines went unused, and the check counts that as an error. The file is now marked Mac-only as a whole. Nothing changes on the Mac.

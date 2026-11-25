@@ -176,3 +176,7 @@ fn a_photo_only_looked_at_is_not_the_last_photo_edited() {
     assert_eq!(previous, Some(a), "the last photo edited in this session");
 }
 ```
+
+## Since this review (25 November)
+
+Ste asked for every finding to be fixed now, and for B-2 to match the design. All are done: C-1 to C-3, B-1 and B-2 in the code (decisions 167 to 171, each with its test, failing first), C-4 by correcting decision 105, and the documents of section 5 tidied. B-2 counts a photo once its tone is edited in this session; a turn or crop alone does not. One combined check of the fixes, then a re-check: approved, with one more small fix (deleting a version moved the remembered one).

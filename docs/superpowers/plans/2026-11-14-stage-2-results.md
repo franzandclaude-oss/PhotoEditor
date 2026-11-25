@@ -452,3 +452,7 @@ Step 4 is done on both machines.
 - **Gates:** 1010 passed, 0 failed, 8 ignored, as worked out (1009 plus decision 166's test); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. (PC with the same code: 1002/0/4, decision 166.)
 - **Near-black round trip** (stage 1's IH-15 decision: run by hand at each stage review on each machine): `cargo test --release -p pe-color --test color measure_near_black_roundtrip -- --ignored --nocapture` at `0a773f0`, macOS aarch64. Every row is exactly the stage 1 table (`2026-11-11-stage-1-results.md`, Task 5 step 5): Adobe RGB with the others at 0, held channels up to 19 / 15 / 19; at 32768 the swept channel up to 6 / 7 / 4, thresholds 19 / 14 / 9; at 65535 up to 15 / 14 / 12, thresholds 120 / 63 / 29; sRGB, ProPhoto and Gray Gamma 2.2 all 0.
 
+
+## Fixes from the Mac's stage 2 review (Mac, 25 November, at `231a3e6`)
+
+- **Gates:** 1019 passed, 0 failed, 8 ignored (1010 plus nine tests: decisions 167 to 171); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1010/0/4 (step 27).
