@@ -301,3 +301,29 @@ fn on_image_goes_down_with_curves_off_and_with_a_version_switch() {
     w.run(Vec::new());
     assert!(!w.app.curve_tools.on_image);
 }
+
+/// C-3: Levels' switch ends only the Levels eyedropper's use (as Curves'
+/// switch ends only its own, decision 123).
+#[test]
+fn levels_switched_off_ends_only_the_levels_eyedropper() {
+    for (begun, ends) in [(ToolKind::Curves, false), (ToolKind::Levels, true)] {
+        let mut w = Window::new();
+        w.app.session.act(
+            Action::BeginToolUse(SamplePurpose::Eyedropper(begun, Eyedropper::Black)),
+            Instant::now(),
+        );
+        w.run(Vec::new());
+        let in_use = |w: &Window| {
+            let view = w.app.session.view();
+            let photo = view.photo.unwrap();
+            crate::tools::eyedropper_in_use(&photo.tool_uses)
+        };
+        let mut effects = Vec::new();
+        w.app.levels_switched_off(in_use(&w), &mut effects);
+        assert_eq!(
+            in_use(&w).is_none(),
+            ends,
+            "a {begun:?} eyedropper in use, Levels switched off"
+        );
+    }
+}

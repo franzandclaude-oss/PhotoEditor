@@ -808,7 +808,7 @@ impl PhotoEditorApp {
         if let Some(change) = panel_change {
             // A tool that is switched off has no eyedropper in use.
             if change == PanelChange::On(false) {
-                self.act(Action::EndImageTools, effects);
+                self.levels_switched_off(eyedropper_use, effects);
             }
             let edit: Box<dyn FnOnce(&mut EditDoc)> = match change {
                 PanelChange::On(on) => Box::new(move |doc| doc.tone.levels.on = on),
@@ -1053,6 +1053,19 @@ impl PhotoEditorApp {
             .marker(&mut self.session, want, !down, now, effects);
         if !made.is_empty() || self.curve_tools.pressed() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Levels is switched off: the Levels eyedropper, if it is the one in
+    /// use, is put down, and only it (decision 123). A Curves eyedropper
+    /// or marker is not Levels' to end.
+    fn levels_switched_off(
+        &mut self,
+        in_use: Option<(ToolUse, ToolKind, Eyedropper)>,
+        effects: &mut Vec<Effect>,
+    ) {
+        if let Some((used, ToolKind::Levels, _)) = in_use {
+            self.act(Action::EndToolUse(used), effects);
         }
     }
 
