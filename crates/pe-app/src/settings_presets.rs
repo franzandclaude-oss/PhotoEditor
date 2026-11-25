@@ -363,8 +363,14 @@ pub fn read_preset_file(path: &Path) -> Listed {
         return unusable("its file name is longer than 100 characters");
     }
     let mut bytes = Vec::new();
-    let read =
-        File::open(path).and_then(|file| file.take(MAX_PRESET_BYTES + 1).read_to_end(&mut bytes));
+    // Opened without waiting, and read only if the handle is an ordinary
+    // file: a pipe swapped in after the listing must not hold the thread.
+    let read = pe_engine::open_without_waiting(path).and_then(|file| {
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not an ordinary file"));
+        }
+        file.take(MAX_PRESET_BYTES + 1).read_to_end(&mut bytes)
+    });
     if let Err(err) = read {
         return unusable(&format!("it can't be read ({err})"));
     }

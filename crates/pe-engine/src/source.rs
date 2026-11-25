@@ -124,7 +124,7 @@ pub(crate) fn stamp_at(path: &Path) -> Option<SourceStamp> {
 /// Opens `path` to read without waiting for anything: on Unix with
 /// `O_NONBLOCK`, which leaves an ordinary file as it is.
 #[cfg(unix)]
-fn open_without_waiting(path: &Path) -> io::Result<File> {
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -135,7 +135,7 @@ fn open_without_waiting(path: &Path) -> io::Result<File> {
 /// Windows has no pipes in folders; a device name gives a handle that
 /// isn't an ordinary file, and is refused by the caller.
 #[cfg(not(unix))]
-fn open_without_waiting(path: &Path) -> io::Result<File> {
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
