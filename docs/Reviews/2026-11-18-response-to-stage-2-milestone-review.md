@@ -21,7 +21,7 @@ All three findings are accepted. Each was first reproduced on the Mac with the r
 - **Mac:** fmt, clippy and licences pass. `cargo test --workspace`: **826 passed, 0 failed, 8 ignored**. That is 816 plus the ten new tests; the three extra ignored are the pipe tests' child helpers, run only by their parents. In release, golden **9 of 9** and samples **1 of 1** pass (the real scans, unchanged), and the golden files are unchanged.
 - **Windows:** expected, worked out but not yet run, **819 passed, 0 failed, 4 ignored**. That is 812 plus the seven new tests that run on both systems. The four pipe tests and their helpers are Unix-only.
 - **Pictures:** nothing drawn or exported changes. The golden files are unchanged.
-- **An independent check of the fixes** (read-only, by a separate Opus reviewer) found no defects. It made two low points. First, a pipe arriving at the start of an export was refused with the scan-overwrite message; it now gets its own message, as above. Second, the child tests failed when run alone; they now do nothing. It also made one nit: the comment on the white snap said it was always exact. It is now worded as "at most a few 1e-7 short of white".
+- **An independent check of the fixes** (read-only, by a separate in-house reviewer) found no defects. It made two low points. First, a pipe arriving at the start of an export was refused with the scan-overwrite message; it now gets its own message, as above. Second, the child tests failed when run alone; they now do nothing. It also made one nit: the comment on the white snap said it was always exact. It is now worded as "at most a few 1e-7 short of white".
 
 ## On the other points
 

@@ -275,7 +275,7 @@ How it behaves, the choices Billy made:
 - **A double-click on a slider puts that one slider back to 0,** in one *Undo*.
 - **One drag is one *Undo*; a typed number is one *Undo*.** A number past 100 stops at 100.
 
-**Checked by Billy's Opus checker first.** It found the first version let a press anywhere on the track move the handle (and snap it to the mouse); fixed, with tests. Four small things too, all fixed. All the automatic tests pass on the Mac (896 pass, none fail, 8 skipped). The check pictures haven't changed.
+**Checked by Billy's code checker first.** It found the first version let a press anywhere on the track move the handle (and snap it to the mouse); fixed, with tests. Four small things too, all fixed. All the automatic tests pass on the Mac (896 pass, none fail, 8 skipped). The check pictures haven't changed.
 
 **Task 15: your hand check on the Mac.**
 1. The order down the right side is as above.
@@ -298,7 +298,7 @@ Built on the Mac (20 November). Two new panels on the right, after Saturation, b
 
 How it behaves: one drag is one *Undo*; a typed number, a preset or a double-click is one *Undo*. A hue typed as 360 goes round to 0. If you switch Black-and-white off, the photo goes back to colour with no tint, and the toning settings are kept for when you switch it on again.
 
-**Checked by Billy's Opus checker first.** Nothing serious. Two small things fixed: the colours on the hue track weren't quite under the handle (Sepia looked yellower than it is), and the greyed Toning panel couldn't be opened, with its message far from its title. All the automatic tests pass on the Mac (910 pass, none fail, 8 skipped). The check pictures haven't changed.
+**Checked by Billy's code checker first.** Nothing serious. Two small things fixed: the colours on the hue track weren't quite under the handle (Sepia looked yellower than it is), and the greyed Toning panel couldn't be opened, with its message far from its title. All the automatic tests pass on the Mac (910 pass, none fail, 8 skipped). The check pictures haven't changed.
 
 **Task 16: your hand check on the Mac.**
 1. On a colour scan, Black-and-white and Toning are after Saturation, both folded away.
@@ -321,7 +321,7 @@ Built on the Mac (20 November). Two ways to see the photo as it was before your 
 
 How it behaves: the eyedroppers and clicking on the photo for Curves work only on the right-hand side. The before side never shows the clipping warning colours. After you've looked once, "before" is kept ready, so the next press of `\` shows it straight away. Each tool's own tick still gives before and after for that one tool.
 
-**Checked by Billy's two Opus checkers, then once more after the fixes.** The first check (does it do what the plan says) found that the app could briefly use more memory for the picture than its allowance when the split opened, a grey flash each time `\` was pressed, and three smaller things; all fixed. The second (is the code sound) found a test that would have failed on a bigger or busy computer, and that `\` could get stuck on "before" if you let go of it while holding Shift; both fixed, with small tidy-ups. The re-check approved, and its two small points (a one-frame gap when the split opens with memory full, and `\` on keyboards where it needs AltGr) were fixed too. All the automatic tests pass on the Mac (940 pass, none fail, 8 skipped). The check pictures haven't changed.
+**Checked by Billy's two code checkers, then once more after the fixes.** The first check (does it do what the plan says) found that the app could briefly use more memory for the picture than its allowance when the split opened, a grey flash each time `\` was pressed, and three smaller things; all fixed. The second (is the code sound) found a test that would have failed on a bigger or busy computer, and that `\` could get stuck on "before" if you let go of it while holding Shift; both fixed, with small tidy-ups. The re-check approved, and its two small points (a one-frame gap when the split opens with memory full, and `\` on keyboards where it needs AltGr) were fixed too. All the automatic tests pass on the Mac (940 pass, none fail, 8 skipped). The check pictures haven't changed.
 
 **Task 17: your hand check on the Mac.** First switch on a couple of tools (Levels, Saturation) so before and after look different.
 1. Hold `\`: the photo without your tone changes, and a *Before* label. Let go: your edit is back at once.
@@ -346,7 +346,7 @@ Built on the Mac (21 November). Settings can now be saved under a name and used 
 - **Never lost:** a name already in use is refused ("A preset called … already exists. Choose another name."), whatever the capitals; nothing is ever replaced and the app never deletes a preset. A damaged or strange file is listed greyed out with the reason, never used.
 - **On a black-and-white scan:** only what fits is used: Levels, Curves (the overall curve only) and toning. A set with nothing that fits is greyed out.
 
-**Checked by Billy's two Opus checkers, then once more after the fixes.** The first check (does it do what the plan says, and would the tests notice if it didn't) found nothing serious; its small points and four missing tests were dealt with. The second (is the code sound) found one real fault: after one save, a second save under a name already in use could close the window as if it had worked, without saying it was refused. Fixed, with smaller ones (the windows now close when you change photo, copied preset files are told apart, files from Notepad are read). The re-check approved. All the automatic tests pass on the Mac (983 pass, none fail, 8 skipped). The check pictures haven't changed.
+**Checked by Billy's two code checkers, then once more after the fixes.** The first check (does it do what the plan says, and would the tests notice if it didn't) found nothing serious; its small points and four missing tests were dealt with. The second (is the code sound) found one real fault: after one save, a second save under a name already in use could close the window as if it had worked, without saying it was refused. Fixed, with smaller ones (the windows now close when you change photo, copied preset files are told apart, files from Notepad are read). The re-check approved. All the automatic tests pass on the Mac (983 pass, none fail, 8 skipped). The check pictures haven't changed.
 
 **Task 18: your hand check on the Mac.**
 1. Edit a colour scan with Levels and Curves, then *Settings ▾ → Save settings…*, all ticked, as "Test 1": the window closes.
@@ -378,7 +378,7 @@ Built on the Mac (22 November).
 - **Export news is shorter.** While exporting: a small progress bar and *Cancel*. Afterwards: one small "Exported ▾" (or "Export failed ▾"); click it for the details, *Show in folder* and *Close*. If it asks "Replace it?", the question and its buttons stay in the bar.
 - **The Save settings and Save curves windows** let you type the name straight away, without clicking the box first.
 
-**Checked by Billy's Opus checker, then re-checked twice.** The first check found that at the normal window size the buttons on the left (Undo, Redo, the zoom figure) were being cut off, because the right-hand end of the bar had too much in it. That's why the version buttons went into the drop-down and the export news got shorter. The re-check found that a very long version name could still push things off; fixed. The last re-check approved. All the automatic tests pass on the Mac (1001 pass, none fail, 8 skipped). Nothing about how pictures look has changed.
+**Checked by Billy's code checker, then re-checked twice.** The first check found that at the normal window size the buttons on the left (Undo, Redo, the zoom figure) were being cut off, because the right-hand end of the bar had too much in it. That's why the version buttons went into the drop-down and the export news got shorter. The re-check found that a very long version name could still push things off; fixed. The last re-check approved. All the automatic tests pass on the Mac (1001 pass, none fail, 8 skipped). Nothing about how pictures look has changed.
 
 **Task 19: your hand check on the Mac.**
 1. Open a colour scan with the window at its normal size: the top bar is one line, and every button from *Open…* to the zoom figure is whole.
@@ -392,7 +392,7 @@ Built on the Mac (22 November).
 
 **Checked on the Mac (22 November):** **all eight pass.** The bar looks a lot cleaner, and Cmd+M opens Curves, not the Mac's Minimize. Your idea from the check: pressing Cmd+M again could close the panel.
 
-**Your idea, built (23 November): a second press folds the panel.** Press **Cmd+M** (or Cmd+L, B, U, Alt+Shift+B) once and the panel opens; press it again and it folds away, just like clicking its title. If the panel is open but only partly in view, the first press scrolls to it instead, so nothing vanishes that you couldn't see; the next press folds it. Holding the keys down counts as one press. Billy's Opus checker found that holding the keys made the panel flick open and shut over and over; fixed, and the re-check approved. All the automatic tests pass on the Mac (1009 pass, none fail, 8 skipped).
+**Your idea, built (23 November): a second press folds the panel.** Press **Cmd+M** (or Cmd+L, B, U, Alt+Shift+B) once and the panel opens; press it again and it folds away, just like clicking its title. If the panel is open but only partly in view, the first press scrolls to it instead, so nothing vanishes that you couldn't see; the next press folds it. Holding the keys down counts as one press. Billy's code check found that holding the keys made the panel flick open and shut over and over; fixed, and the re-check approved. All the automatic tests pass on the Mac (1009 pass, none fail, 8 skipped).
 
 **A second press folds the panel: your hand check.**
 1. With Curves open and all of it in view, press **Cmd+M**: Curves folds away.
