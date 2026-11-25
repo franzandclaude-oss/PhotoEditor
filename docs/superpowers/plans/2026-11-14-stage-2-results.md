@@ -443,4 +443,6 @@ The untouched export against the editor's a: 19.841 on average (worst 45.30); ag
 
 **By eye on the PC (Ste, 24 November): passes.** `base.tif` open in the editor (release build at `061197c`) and in Photoshop 2026 (Windows), with the same numbers in both, read back from each to confirm: Levels as decision 103 (master 20 / 0.80 / 220, output 10 to 245; red 30 / 1.40 / 230; blue gamma 0.70) and Curves case a (master 0/0, 64/50, 180/205, 255/255; red 0/0, 128/150, 255/255; blue 0/15, 120/110, 255/240), Levels below Curves in Photoshop's layers. Compared side by side at 100 %: the same. Seen along the way: the panel's scroll bar covers the curve's white end point (open items).
 
-Still to do for step 4: Ste's look by eye on the Mac.
+**By eye on the Mac (Ste, 25 November): passes.** The spike's `export` re-run on `Lots.tif` (release build at `3b64420`); two copies of its `base.tif`, one open in the editor and one in Photoshop 2026 (Mac). The same numbers as the PC's look: Levels as decision 103 and Curves case a. Billy set them: in the editor through a temporary saved setting picked from *Settings ▾ → Apply settings…* (since deleted), in Photoshop by script as two adjustment layers, Levels below Curves. Ste read them back in both programs and compared the two side by side at 100 %: the same ("a resounding pass").
+
+Step 4 is done on both machines.

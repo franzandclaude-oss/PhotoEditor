@@ -506,7 +506,8 @@ Built on the Mac (22 November).
 - **The same result as the Mac, to the last figure:** two hundredths of a step apart on average, never more than a twentieth; the other order up to 10 steps away.
 - **One small fix:** the check program wrote the folder's name in a Windows-only form that Photoshop couldn't open. It now writes it plainly.
 - **Your look by eye on the PC: passes** (24 November). The same Levels and Curves numbers in the editor and in Photoshop, side by side at 100 %, looked the same.
-- **Still to do:** the same look by eye on the Mac.
+- **Your look by eye on the Mac: passes** (25 November). Billy put the same numbers into both programs for you; you read them back in each and compared the two side by side at 100 %. They looked the same.
+- **So this check is done on both computers.**
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
