@@ -39,7 +39,7 @@ use std::time::Instant;
 pub struct ToolUse(pub u64);
 
 /// The curve editor's picked channel; used by Task 13.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CurveChannel {
     #[default]
     Master,

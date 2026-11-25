@@ -406,3 +406,58 @@ fn esc_leaves_a_settings_window_open_while_another_field_has_the_keyboard() {
         "Esc closed it from another field"
     );
 }
+
+/// C-1: a number typed (not committed) for one curve point is not put on
+/// the next point clicked.
+#[test]
+fn a_typed_output_is_not_put_on_the_next_point_clicked() {
+    let mut w = Window::new();
+    let s = |v: f32| v / 255.0;
+    let set = vec![
+        [0.0, 0.0],
+        [s(64.0), s(128.0)],
+        [s(192.0), s(128.0)],
+        [1.0, 1.0],
+    ];
+    let pts = set.clone();
+    w.app.session.act(
+        Action::Edit(Box::new(move |d: &mut EditDoc| {
+            d.tone.curves.master.points = pts
+        })),
+        Instant::now(),
+    );
+    w.run(Vec::new());
+    w.run(Vec::new());
+    let rect = w.app.curves.plot_rect.unwrap();
+    let at = |p: [f32; 2]| {
+        egui::pos2(
+            rect.left() + p[0] * rect.width(),
+            rect.bottom() - p[1] * rect.height(),
+        )
+    };
+    w.click(at(set[1]));
+    w.run(Vec::new());
+    assert_eq!(w.app.curves.editor.selected, Some(1));
+    w.press(Key::Tab, false);
+    w.run(Vec::new());
+    w.press(Key::Tab, false);
+    w.run(Vec::new()); // the Output field
+    w.run(vec![egui::Event::Text("200".into())]);
+    w.run(Vec::new());
+    w.click(at(set[2]));
+    w.run(Vec::new());
+    let after = w
+        .app
+        .session
+        .view()
+        .photo
+        .unwrap()
+        .state
+        .doc()
+        .tone
+        .curves
+        .master
+        .points
+        .clone();
+    assert_eq!(after[2], set[2], "point B was changed by the number typed for A");
+}
