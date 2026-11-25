@@ -852,15 +852,12 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
             let (input, output) = (step_of(point[0]) as u8, step_of(point[1]) as u8);
             ui.label("Input");
             let salt = (channel, state.editor.selected);
-            let (typed_input, input_id, input_rect) = ui
-                .push_id((salt, "input"), |ui| number(ui, input))
-                .inner;
+            let (typed_input, input_id, input_rect) =
+                ui.push_id((salt, "input"), |ui| number(ui, input)).inner;
             state.input_field = Some(input_id);
             state.input_rect = Some(input_rect);
             ui.label("Output");
-            let (typed_output, _, _) = ui
-                .push_id((salt, "output"), |ui| number(ui, output))
-                .inner;
+            let (typed_output, _, _) = ui.push_id((salt, "output"), |ui| number(ui, output)).inner;
             if !edited && (typed_input.is_some() || typed_output.is_some()) {
                 let dragged =
                     typed_input.is_some_and(|(_, d)| d) || typed_output.is_some_and(|(_, d)| d);

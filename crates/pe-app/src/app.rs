@@ -112,6 +112,10 @@ pub struct PhotoEditorApp {
     eyedropper_note: Option<&'static str>,
     /// Whether `\` is held (Task 17), kept from the key events.
     held_key: HeldKey,
+    /// Whether a text field had the keyboard at the end of the last frame:
+    /// egui clears the focus on Esc before `ui` runs, so Esc reads this
+    /// (decision 99).
+    text_had_keyboard: bool,
     /// The Curves tools on the image: the on-image button, the press under
     /// way and the marker (Task 14).
     curve_tools: CurveTools,
@@ -261,6 +265,7 @@ impl PhotoEditorApp {
             curve_tools: CurveTools::default(),
             settings: SettingsMenu::default(),
             held_key: HeldKey::default(),
+            text_had_keyboard: false,
             reveal: None,
         }
     }
@@ -1122,7 +1127,8 @@ impl PhotoEditorApp {
         }
         let free = self.version_dialog.is_none()
             && self.export_window.is_none()
-            && !ctx.egui_wants_keyboard_input();
+            && !ctx.egui_wants_keyboard_input()
+            && !self.text_had_keyboard;
         if !(free && ctx.input(|input| input.key_pressed(Key::Escape))) {
             return;
         }
@@ -1585,6 +1591,7 @@ impl eframe::App for PhotoEditorApp {
         self.debug_readout(&ctx, frame);
 
         self.settings.note_focus(&ctx);
+        self.text_had_keyboard = ctx.text_edit_focused();
         // Something under way is looked at again soon.
         let view = self.session.view();
         let busy = view.loading.is_some()

@@ -75,6 +75,7 @@ impl Window {
             curve_tools: CurveTools::default(),
             settings: Default::default(),
             held_key: crate::before_after::HeldKey::default(),
+            text_had_keyboard: false,
             reveal: None,
         };
         let mut window = Window {
@@ -459,5 +460,40 @@ fn a_typed_output_is_not_put_on_the_next_point_clicked() {
         .master
         .points
         .clone();
-    assert_eq!(after[2], set[2], "point B was changed by the number typed for A");
+    assert_eq!(
+        after[2], set[2],
+        "point B was changed by the number typed for A"
+    );
+}
+
+/// C-2 (decision 99): Esc that gives up a typed number leaves the
+/// eyedropper in use (egui clears the focus before `ui` runs, so the app
+/// must remember that a text field had the keyboard).
+#[test]
+fn esc_that_cancels_a_typed_number_leaves_the_eyedropper_in_use() {
+    let mut w = Window::new();
+    let rect = w.app.curves.plot_rect.unwrap();
+    w.click(rect.left_bottom());
+    w.run(Vec::new());
+    let field = w.app.curves.input_rect.unwrap().center();
+    w.click(field);
+    w.run(Vec::new());
+    assert!(
+        w.ctx.egui_wants_keyboard_input(),
+        "the field has the keyboard"
+    );
+    let purpose = SamplePurpose::Eyedropper(ToolKind::Curves, Eyedropper::Black);
+    w.app
+        .session
+        .act(Action::BeginToolUse(purpose), Instant::now());
+    w.run(vec![egui::Event::Text("120".into())]);
+    w.press(Key::Escape, false);
+    w.run(Vec::new());
+    let view = w.app.session.view();
+    let photo = view.photo.unwrap();
+    assert_eq!(photo.state.doc().tone.curves.master.points[0], [0.0, 0.0]);
+    assert!(
+        crate::tools::eyedropper_in_use(&photo.tool_uses).is_some(),
+        "Esc in a number field put the eyedropper down (decision 99 says it must not)"
+    );
 }

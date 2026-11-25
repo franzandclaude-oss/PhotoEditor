@@ -75,6 +75,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         curve_tools: CurveTools::default(),
         settings: Default::default(),
         held_key: crate::before_after::HeldKey::default(),
+        text_had_keyboard: false,
         reveal: None,
     };
     let mut frame = eframe::Frame::_new_kittest();
