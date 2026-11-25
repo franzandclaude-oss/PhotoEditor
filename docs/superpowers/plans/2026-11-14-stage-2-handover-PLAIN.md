@@ -475,6 +475,7 @@ Built on the Mac (22 November).
 23. **A second press folds the panel, on the laptop.** Billy brings the PC up to date and runs all the automatic tests: he expects **1001 to pass and 4 to be skipped** (worked out, not yet seen). Then, if you like, the six steps of "A second press folds the panel: your hand check" with Ctrl instead of Cmd. Steps 4 and 5 (holding the keys, and tapping M with Ctrl held) matter most, because Windows sends key presses its own way.
 24. **The stage 2 checks and speed on the laptop** (Task 20). After 23, Billy runs every check (the tests, the check pictures, the 21 samples) and measures the laptop against its targets: a tone slider at least 15 updates a second (with and without the split view), a 35 mm scan sharp in under 2 seconds and the largest scan in under 6, panning and zooming at 30 frames a second or more, a toned 120 export in under 30 seconds, and memory under 2.5 GB with the largest scan, the histogram and the split view showing. Anything missed is written down for your decision at the end of the stage, not hidden.
 25. **Curves against Photoshop on the laptop.** Billy repeats the Mac's check (the same curves on the same photo in both programs, every pixel compared) with the small program kept in the project. Then your look by eye: the same Levels and Curves numbers typed into both programs, side by side at 100 %.
+26. **The PC's own review of stage 2.** Billy runs every check once more on the laptop and writes the PC's stage review, as for stage 1: does stage 2 do what the design says it should, on Windows, and does anything differ from the Mac's review? The outside review runs at the same time.
 
 **Done on the PC (23 and 24 November): both.**
 - **All the automatic tests:** 1001 pass, none fail, 4 are skipped, exactly as expected. The check pictures are unchanged and all 21 samples pass.
@@ -508,6 +509,8 @@ Built on the Mac (22 November).
 - **Your look by eye on the PC: passes** (24 November). The same Levels and Curves numbers in the editor and in Photoshop, side by side at 100 %, looked the same.
 - **Your look by eye on the Mac: passes** (25 November). Billy put the same numbers into both programs for you; you read them back in each and compared the two side by side at 100 %. They looked the same.
 - **So this check is done on both computers.**
+
+**Your acceptance of stage 2: given** (25 November). Next: the stage reviews and the outside review.
 
 **Done on the PC (18 November): everything but the hand checks.**
 - **All the automatic tests:** 850 pass, none fail, 4 are skipped, exactly as expected.
@@ -582,4 +585,4 @@ Built on the Mac (22 November).
 - Both stage-1 jobs, the groundwork for tone, the tone sums, the tone stage and its connection to the screen, exports and previews are built and wait for review and the PC run. The screen now keeps redrawing while a slider moves, and has been made faster (the second half of the ninth job); it still misses 30 a second with several tools on. You chose to keep the picture sharp while it keeps up, softer only when needed, and to go on to the histogram, the Levels panel and the eyedroppers next. The histogram's workings are built (the tenth job); the Levels panel that shows it is next.
 - Two small things still read files while you use the window, and stay that way for this stage: the list of export presets (and saving one), and the list of scans in the thumbnail strip. Everything new in stage 2 reads files in the background.
 - Nothing in stage 2 deletes files. Tidying up the small pictures the strip keeps waits for a later stage.
-- **Fixed (25 November, on the PC): the side panel's scroll bar no longer gets in the way of the curve.** It now has its own thin strip down the right edge, always faintly shown, so it never slides over the panels. The panels stop a little short of it, so the white triangles under Levels and the curve's white end point are whole and can be dragged (checked in the window; you spotted the half-cut triangles on the first try). Still to check on the Mac.
+- **Fixed (25 November, on the PC): the side panel's scroll bar no longer gets in the way of the curve.** It now has its own thin strip down the right edge, always faintly shown, so it never slides over the panels. The panels stop a little short of it, so the white triangles under Levels and the curve's white end point are whole and can be dragged (checked in the window; you spotted the half-cut triangles on the first try). **You checked it on the Mac too (25 November): passes.**
