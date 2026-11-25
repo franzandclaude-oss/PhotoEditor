@@ -456,3 +456,10 @@ Step 4 is done on both machines.
 ## Fixes from the Mac's stage 2 review (Mac, 25 November, at `231a3e6`)
 
 - **Gates:** 1019 passed, 0 failed, 8 ignored (1010 plus nine tests: decisions 167 to 171); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1010/0/4 (step 27).
+
+
+## Stage review, PC (25 November, at `cb3c920`)
+
+- **Gates:** fmt, clippy and licences pass. `cargo test --workspace`: **1010 passed, 0 failed, 4 ignored**, exactly as worked out, in the second and third full runs (the third on the code exactly as pulled). The first full run had one failure, `remembered_film::the_last_film_chosen_is_the_one_remembered`: timed out after 30 s waiting for the folder's memory to hold the last of four film choices (queue idle, no banner, no refusal). Not reproduced: 3 of 3 alone, 48 of 48 with 16 copies at once, and both later full runs. A failed folder-memory write is dropped without a retry by design (`worker.rs`, `RememberFolder`), which would give exactly this; renaming over a file while it is read was tested and is not the cause (2,000 of 2,000 renames succeeded). Cause not found, nothing changed (the PC's stage review, section 5, item 1).
+- **Release:** golden 9 of 9, samples pass (21, 92 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.
+- **Near-black round trip** at `cb3c920`, `platform: windows x86_64`: every row exactly the stage 1 table and the Mac's run above (Adobe RGB held channels up to 19 / 15 / 19 with the others at 0; at 32768 up to 6 / 7 / 4, thresholds 19 / 14 / 9; at 65535 up to 15 / 14 / 12, thresholds 120 / 63 / 29; sRGB, ProPhoto and Gray Gamma 2.2 all 0).
