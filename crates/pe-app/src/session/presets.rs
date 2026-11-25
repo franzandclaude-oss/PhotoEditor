@@ -11,6 +11,7 @@ use crate::settings_presets::{
 };
 use crate::worker::Job;
 use pe_engine::Tone;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -25,8 +26,19 @@ pub struct PreviousPhoto {
 }
 
 impl PreviousPhoto {
-    /// The photo as it is now, if there is anything in its tone to copy.
-    pub(super) fn of(photo: &OpenPhoto) -> Option<PreviousPhoto> {
+    /// The photo as it is now, if it was edited in this session (while
+    /// open this time: its version has an undo step, an edit undone back
+    /// to the start not counting; or in `edited`, the photos left edited
+    /// earlier in this session) and there is anything in its tone to copy.
+    /// A photo only looked at, with tone saved in an earlier session, is
+    /// not "the last photo edited in this session" (design 5.4).
+    pub(super) fn of(photo: &OpenPhoto, edited: &mut HashSet<PathBuf>) -> Option<PreviousPhoto> {
+        if photo.state.can_undo() {
+            edited.insert(photo.state.scan_path.clone());
+        }
+        if !edited.contains(&photo.state.scan_path) {
+            return None;
+        }
         let gray = photo.scan.level0.channels == 1;
         let tone = photo.state.doc().tone.clone();
         (!tone.is_identity(gray)).then(|| PreviousPhoto {
@@ -57,6 +69,8 @@ pub(super) struct Presets {
     /// How many replies have come back, used or not.
     pub(super) replies: u64,
     pub(super) previous: Option<PreviousPhoto>,
+    /// The scans edited while open at some time in this session.
+    pub(super) edited: HashSet<PathBuf>,
     /// The photo that was let go to make room for a load, until it lands.
     pub(super) released: Option<PreviousPhoto>,
 }

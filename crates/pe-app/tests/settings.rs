@@ -582,6 +582,29 @@ fn a_reload_is_not_a_previous_photo() {
     assert_eq!(previous_of(&w), Some(b.clone()));
 }
 
+/// B-2: the design says "the last photo edited in this session": a photo
+/// that only has tone saved from an earlier session, and was looked at,
+/// is not the previous photo.
+#[test]
+fn a_photo_only_looked_at_is_not_the_last_photo_edited() {
+    let (mut w, a, b, c) = three_photos();
+    w.open(&b);
+    let mut old = Tone::default();
+    old.saturation.saturation = 40.0;
+    set_tone(&mut w, old);
+    w.save();
+    w.restart();
+    w.open(&a);
+    set_tone(&mut w, busy_tone());
+    w.open(&b);
+    w.open(&c);
+    assert_eq!(
+        previous_of(&w),
+        Some(a),
+        "the last photo edited in this session"
+    );
+}
+
 // ------------------------------------------------------------- tokens
 
 #[test]

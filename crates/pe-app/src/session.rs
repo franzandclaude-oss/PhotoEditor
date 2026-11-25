@@ -2222,7 +2222,7 @@ impl Session {
                     loading.released = Some(photo.state.scan_path.clone());
                     // It is gone before its replacement lands, so what
                     // there is to remember of it is kept now.
-                    self.presets.released = PreviousPhoto::of(&photo);
+                    self.presets.released = PreviousPhoto::of(&photo, &mut self.presets.edited);
                     if let Some(carried) = &mut self.carried {
                         carried.in_open_photo = false;
                     }
@@ -2356,7 +2356,7 @@ impl Session {
         }
         let outgoing = outgoing
             .as_ref()
-            .and_then(PreviousPhoto::of)
+            .and_then(|photo| PreviousPhoto::of(photo, &mut self.presets.edited))
             .or_else(|| self.presets.released.take());
         self.presets.released = None;
         self.remember_outgoing(outgoing, &loaded.state.scan_path);
