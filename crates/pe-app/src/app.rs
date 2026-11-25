@@ -1127,8 +1127,10 @@ impl PhotoEditorApp {
     /// Esc puts down the image tool in use and ends the drag that is open,
     /// so an Alt-drag's overlay goes off with it (what the drag has done so
     /// far stays, as one undo step). Not while a text field or a dialog
-    /// wants the key: `egui_wants_keyboard_input` (egui 0.37's name for `wants_keyboard_input`) is egui's own word for that
-    /// (decision 99).
+    /// wants the key (decision 99). A field's focus is cleared by egui on a
+    /// plain Escape before `ui()` runs, so the guard uses `text_had_keyboard`,
+    /// remembered from the end of the previous frame, as well as
+    /// `egui_wants_keyboard_input`.
     fn escape(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
         // Esc closes a settings window first, and goes no further, unless
         // some other text field has the keyboard.

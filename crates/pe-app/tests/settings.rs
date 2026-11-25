@@ -605,6 +605,47 @@ fn a_photo_only_looked_at_is_not_the_last_photo_edited() {
     );
 }
 
+/// B-2 (check): the previous photo is the last one whose *tone* was edited
+/// while open in this session, whatever happened to its versions.
+#[test]
+fn a_tone_edit_then_a_new_version_still_makes_the_photo_previous() {
+    let (mut w, _, b, c) = three_photos();
+    w.open(&b);
+    set_tone(&mut w, busy_tone());
+    w.act(Action::AddVersion("v2".into()));
+    w.open(&c);
+    assert_eq!(previous_of(&w), Some(b));
+}
+
+#[test]
+fn a_tone_edit_then_another_version_still_makes_the_photo_previous() {
+    let (mut w, _, b, c) = three_photos();
+    w.open(&b);
+    w.act(Action::AddVersion("v2".into()));
+    w.act(Action::SwitchVersion(0));
+    set_tone(&mut w, busy_tone());
+    w.act(Action::SwitchVersion(1));
+    w.open(&c);
+    assert_eq!(previous_of(&w), Some(b));
+}
+
+#[test]
+fn rotating_a_photo_whose_tone_was_saved_earlier_does_not_make_it_previous() {
+    let (mut w, a, b, c) = three_photos();
+    w.open(&b);
+    let mut old = Tone::default();
+    old.saturation.saturation = 40.0;
+    set_tone(&mut w, old);
+    w.save();
+    w.restart();
+    w.open(&a);
+    set_tone(&mut w, busy_tone());
+    w.open(&b);
+    w.rotate();
+    w.open(&c);
+    assert_eq!(previous_of(&w), Some(a), "a rotate is not a tone edit");
+}
+
 // ------------------------------------------------------------- tokens
 
 #[test]

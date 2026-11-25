@@ -11,7 +11,7 @@ use crate::settings_presets::{
 };
 use crate::worker::Job;
 use pe_engine::Tone;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -26,21 +26,21 @@ pub struct PreviousPhoto {
 }
 
 impl PreviousPhoto {
-    /// The photo as it is now, if it was edited in this session (while
-    /// open this time: its version has an undo step, an edit undone back
-    /// to the start not counting; or in `edited`, the photos left edited
-    /// earlier in this session) and there is anything in its tone to copy.
-    /// A photo only looked at, with tone saved in an earlier session, is
-    /// not "the last photo edited in this session" (design 5.4).
-    pub(super) fn of(photo: &OpenPhoto, edited: &mut HashSet<PathBuf>) -> Option<PreviousPhoto> {
-        if photo.state.can_undo() {
-            edited.insert(photo.state.scan_path.clone());
-        }
-        if !edited.contains(&photo.state.scan_path) {
-            return None;
-        }
+    /// The photo as it is now, if its tone was edited while open at some
+    /// time in this session (`edited`, kept by `Session::change`) and
+    /// there is anything in its tone to copy. A photo only looked at, or
+    /// only rotated, with tone saved in an earlier session, is not "the
+    /// last photo edited in this session" (design 5.4). The tone is that
+    /// of the version whose tone was edited last (the open one if that
+    /// version has since gone).
+    pub(super) fn of(photo: &OpenPhoto, edited: &HashMap<PathBuf, usize>) -> Option<PreviousPhoto> {
+        let version = *edited.get(&photo.state.scan_path)?;
         let gray = photo.scan.level0.channels == 1;
-        let tone = photo.state.doc().tone.clone();
+        let doc = match photo.state.histories.get(version) {
+            Some(history) => history.current(),
+            None => photo.state.doc(),
+        };
+        let tone = doc.tone.clone();
         (!tone.is_identity(gray)).then(|| PreviousPhoto {
             scan: photo.state.scan_path.clone(),
             tone,
@@ -69,8 +69,9 @@ pub(super) struct Presets {
     /// How many replies have come back, used or not.
     pub(super) replies: u64,
     pub(super) previous: Option<PreviousPhoto>,
-    /// The scans edited while open at some time in this session.
-    pub(super) edited: HashSet<PathBuf>,
+    /// The scans whose tone was edited while open at some time in this
+    /// session, each with the version edited last.
+    pub(super) edited: HashMap<PathBuf, usize>,
     /// The photo that was let go to make room for a load, until it lands.
     pub(super) released: Option<PreviousPhoto>,
 }

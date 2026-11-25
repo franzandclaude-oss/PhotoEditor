@@ -302,6 +302,9 @@ pub struct PhotoState {
     /// Goes up by one on every change that must reach disk. Only ever
     /// compared with revisions of the same `PhotoId`.
     pub revision: u64,
+    /// An edit changed the tone since the session last asked
+    /// ([`PhotoState::take_tone_edited`]).
+    tone_edited: bool,
     /// Newest revision of this `PhotoId` known to be on disk.
     pub saved_revision: u64,
     pub scan_match: ScanMatch,
@@ -483,6 +486,7 @@ impl PhotoState {
             last_saved: disk.sidecar,
             saved_to: disk.saved_to,
             revision: 0,
+            tone_edited: false,
             saved_revision: 0,
             scan_match: disk.scan_match,
             base_match: disk.scan_match,
@@ -664,9 +668,16 @@ impl PhotoState {
         f(&mut doc);
         doc.tone.make_valid();
         if doc != **self.doc() {
+            self.tone_edited |= doc.tone != self.doc().tone;
             self.history_mut().commit(doc);
             self.revision += 1;
         }
+    }
+
+    /// The version whose tone an edit has changed since this was last
+    /// asked, if any (undo, redo and version switches are not edits).
+    pub fn take_tone_edited(&mut self) -> Option<usize> {
+        std::mem::take(&mut self.tone_edited).then(|| self.current_version())
     }
 
     /// One step of a drag (Task 11): as [`PhotoState::edit`], but steps
@@ -677,6 +688,7 @@ impl PhotoState {
         f(&mut doc);
         doc.tone.make_valid();
         if doc != **self.doc() {
+            self.tone_edited |= doc.tone != self.doc().tone;
             self.history_mut().commit_coalesced(doc, tag);
             self.revision += 1;
         }

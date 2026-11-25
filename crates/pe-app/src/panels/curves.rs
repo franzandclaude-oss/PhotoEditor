@@ -632,6 +632,8 @@ const MARK: f32 = 7.0;
 
 /// A whole-number field on 0..=255, changing its value when Enter is
 /// pressed or the field is left; and whether it came from dragging it.
+/// Text typed and not committed is dropped when another point is selected,
+/// because the field's id (salted by the caller) belongs to the point.
 /// With the field's widget id and where it was drawn.
 fn number(ui: &mut Ui, current: u8) -> (Option<(u8, bool)>, egui::Id, Rect) {
     let mut value = i32::from(current);

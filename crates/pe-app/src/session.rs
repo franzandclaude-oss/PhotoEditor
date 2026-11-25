@@ -1806,6 +1806,14 @@ impl Session {
             Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
             Some(photo) => {
                 change(&mut photo.state);
+                // The one place a committed edit passes through: a scan
+                // whose tone an edit changed is "edited in this session",
+                // even if it is undone later (B-2).
+                if let Some(version) = photo.state.take_tone_edited() {
+                    self.presets
+                        .edited
+                        .insert(photo.state.scan_path.clone(), version);
+                }
                 self.after_change(now);
             }
             None => self.refusal = Some(Refusal::NotNow),
@@ -2222,7 +2230,7 @@ impl Session {
                     loading.released = Some(photo.state.scan_path.clone());
                     // It is gone before its replacement lands, so what
                     // there is to remember of it is kept now.
-                    self.presets.released = PreviousPhoto::of(&photo, &mut self.presets.edited);
+                    self.presets.released = PreviousPhoto::of(&photo, &self.presets.edited);
                     if let Some(carried) = &mut self.carried {
                         carried.in_open_photo = false;
                     }
@@ -2356,7 +2364,7 @@ impl Session {
         }
         let outgoing = outgoing
             .as_ref()
-            .and_then(|photo| PreviousPhoto::of(photo, &mut self.presets.edited))
+            .and_then(|photo| PreviousPhoto::of(photo, &self.presets.edited))
             .or_else(|| self.presets.released.take());
         self.presets.released = None;
         self.remember_outgoing(outgoing, &loaded.state.scan_path);
