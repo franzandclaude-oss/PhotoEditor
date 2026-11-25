@@ -1251,7 +1251,22 @@ impl Session {
             Action::RenameVersion(i, name) => {
                 self.change(now, |state| state.rename_version(i, &name));
             }
-            Action::DeleteVersion(i) => self.change(now, |state| state.delete_version(i)),
+            Action::DeleteVersion(i) => {
+                let count = self.open.as_ref().map(|p| p.state.histories.len());
+                self.change(now, |state| state.delete_version(i));
+                // The later versions moved down one place: the version
+                // remembered as edited moves with them (B-2).
+                if let Some(photo) = &self.open
+                    && Some(photo.state.histories.len()) != count
+                    && let Some(kept) = self.presets.edited.get_mut(&photo.state.scan_path)
+                {
+                    match (*kept).cmp(&i) {
+                        std::cmp::Ordering::Greater => *kept -= 1,
+                        std::cmp::Ordering::Equal => *kept = photo.state.current_version(),
+                        std::cmp::Ordering::Less => {}
+                    }
+                }
+            }
             Action::SwitchVersion(i) => {
                 self.change(now, |state| state.switch_version(i));
                 // Leaving a version is a moment to save.

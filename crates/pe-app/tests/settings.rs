@@ -646,6 +646,27 @@ fn rotating_a_photo_whose_tone_was_saved_earlier_does_not_make_it_previous() {
     assert_eq!(previous_of(&w), Some(a), "a rotate is not a tone edit");
 }
 
+/// B-2: deleting a version moves the later ones down; the version
+/// remembered as edited moves with them.
+#[test]
+fn deleting_an_earlier_version_keeps_the_edited_version_remembered() {
+    let (mut w, a, b, c) = three_photos();
+    w.open(&a);
+    set_tone(&mut w, busy_tone());
+    w.open(&b);
+    w.act(Action::AddVersion("v2".into()));
+    w.act(Action::AddVersion("v3".into()));
+    w.act(Action::SwitchVersion(1));
+    let mut mine = Tone::default();
+    mine.saturation.saturation = 55.0;
+    set_tone(&mut w, mine.clone());
+    w.act(Action::DeleteVersion(0));
+    w.open(&c);
+    let previous = w.session.view().presets.previous.cloned();
+    assert_eq!(previous.as_ref().map(|p| p.scan.clone()), Some(b));
+    assert_eq!(previous.map(|p| p.tone), Some(mine), "v2's tone");
+}
+
 // ------------------------------------------------------------- tokens
 
 #[test]
