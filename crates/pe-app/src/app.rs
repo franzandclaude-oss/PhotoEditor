@@ -1772,3 +1772,7 @@ mod tests {
         assert!(total_ram() >= 1024 * 1024 * 1024);
     }
 }
+
+#[cfg(test)]
+#[path = "app/review_mac_crosscheck.rs"]
+mod review_mac_crosscheck;

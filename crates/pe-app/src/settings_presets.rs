@@ -11,13 +11,13 @@
 use crate::dirs::AppDirs;
 use pe_engine::{
     Balance, BwMix, Curves, EditDoc, Left, Levels, NotPlaced, Saturation, Tone, Toning,
-    copy_into_new, move_no_replace,
+    copy_into_new, copy_reader_into_new, move_no_replace,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
@@ -340,6 +340,8 @@ pub fn list_presets(folder: &Path) -> Vec<Listed> {
         .collect();
     files.sort();
     files.truncate(MAX_PRESET_FILES);
+    #[cfg(test)]
+    review_acceptance::after_inventory();
     files.iter().map(|path| read_preset_file(path)).collect()
 }
 
@@ -364,8 +366,9 @@ pub fn read_preset_file(path: &Path) -> Listed {
     }
     let mut bytes = Vec::new();
     // Opened without waiting, and read only if the handle is an ordinary
-    // file: a pipe swapped in after the listing must not hold the thread.
-    let read = pe_engine::open_without_waiting(path).and_then(|file| {
+    // file: a pipe swapped in after the listing must not hold the thread
+    // (B-1, S2-A2). Nor is a link followed, as the listing follows none.
+    let read = pe_engine::open_without_waiting_or_following(path).and_then(|file| {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("not an ordinary file"));
         }
@@ -598,6 +601,18 @@ pub fn save_preset_cant_move(
     save_inner(folder, preset, &|| {}, Some(failing))
 }
 
+/// [`save_preset_cant_move`] (copying, and not failing), with `between`
+/// run as in [`save_preset_hooked`]: tests put another file at the
+/// temporary file's name there (S2-A1).
+#[doc(hidden)]
+pub fn save_preset_cant_move_hooked(
+    folder: &Path,
+    preset: &SettingsPreset,
+    between: &dyn Fn(),
+) -> Result<PathBuf, String> {
+    save_inner(folder, preset, between, Some(false))
+}
+
 /// A name as it is compared for a clash: composed (a Mac writes é as two
 /// characters, a keyboard types one) and without regard to case.
 fn fold(name: &str) -> String {
@@ -651,7 +666,9 @@ fn save_inner(
         let _ = file.set_len(0);
         return Err(failed(err));
     }
-    drop(file);
+    // The temporary file's own handle is kept to the end (S2-A1): it is
+    // emptied, or copied from, through that handle only. Its name is never
+    // opened again: another file could have been put at it in between.
     between();
     let moved = match cant_move {
         Some(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "forced")),
@@ -660,24 +677,25 @@ fn save_inner(
     if moved.is_ok() {
         return Ok(to);
     }
-    // Not moved: the temporary file is left, but emptied through a handle
-    // made for it (it is this save's own, by its random name), not full.
-    let empty_temp = || {
-        if let Ok(file) = OpenOptions::new().write(true).open(&temp) {
-            let _ = file.set_len(0);
-        }
+    // Not moved: the temporary file is left, but emptied, not full.
+    let empty_temp = |file: &File| {
+        let _ = file.set_len(0);
     };
     let err = match moved {
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
             // A folder opens for reading on Unix and fails at the first
             // read: a copy that fails part-way, for the test.
-            let from = if cant_move == Some(true) {
-                folder
+            let copied = if cant_move == Some(true) {
+                copy_into_new(folder, &to)
             } else {
-                &temp
+                file.rewind()
+                    .map_err(|err| NotPlaced {
+                        err,
+                        left: Left::Nothing,
+                    })
+                    .and_then(|()| copy_reader_into_new(&mut file, &to))
             };
-            let copied = copy_into_new(from, &to);
-            empty_temp();
+            empty_temp(&file);
             match copied {
                 Ok(()) => return Ok(to),
                 Err(NotPlaced {
@@ -694,7 +712,7 @@ fn save_inner(
             }
         }
         Err(err) => {
-            empty_temp();
+            empty_temp(&file);
             err
         }
         Ok(_) => return Ok(to),
@@ -714,7 +732,12 @@ fn new_temp(folder: &Path) -> io::Result<(PathBuf, File)> {
         name.push(format!("{:016x}", random_u64()));
         name.push(".tmp");
         let path = folder.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => return Ok((path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => last = err,
             Err(err) => return Err(err),
@@ -795,3 +818,7 @@ mod tests {
         assert!(check_name(&"x".repeat(100)).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "settings_presets/review_acceptance.rs"]
+mod review_acceptance;

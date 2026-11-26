@@ -139,6 +139,26 @@ pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// [`open_without_waiting`], refusing a link at `path` rather than
+/// following it: on Unix with `O_NOFOLLOW` as well. For readers that skip
+/// links when they list a folder (the presets, S2-A2), so a link put at a
+/// listed name afterwards isn't followed either.
+#[cfg(unix)]
+pub fn open_without_waiting_or_following(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// On Windows a link needs rights a user's folder doesn't give by default;
+/// the caller checks that the handle is an ordinary file all the same.
+#[cfg(not(unix))]
+pub fn open_without_waiting_or_following(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
 pub(crate) fn stamp_of(file: &File) -> io::Result<SourceStamp> {
     let meta = file.metadata()?;
     let modified_ms = meta

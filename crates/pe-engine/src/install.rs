@@ -146,12 +146,19 @@ fn unsupported(_err: &io::Error) -> bool {
 /// The failure says whether a file was made, and whether it was emptied.
 pub fn copy_into_new(from: &Path, to: &Path) -> Result<(), NotPlaced> {
     let mut src = File::open(from).map_err(NotPlaced::nothing)?;
+    copy_reader_into_new(&mut src, to)
+}
+
+/// As [`copy_into_new`], from an open file or other reader the caller
+/// owns (S2-A1): nothing is opened again by name, so a file put at the
+/// source's name in between is never read.
+pub fn copy_reader_into_new(src: &mut impl io::Read, to: &Path) -> Result<(), NotPlaced> {
     let mut dst = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(to)
         .map_err(NotPlaced::nothing)?;
-    let copied = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
+    let copied = io::copy(src, &mut dst).and_then(|_| dst.sync_all());
     match copied {
         Ok(()) => Ok(()),
         Err(err) => {

@@ -1763,6 +1763,7 @@ fn traced(tone: &Tone, channels: u8, avg: [f32; 3]) -> ToneTrace {
                 levels_in: e,
                 levels_in_exact: avg.map(|v| pe_engine::encode::encode_f64(f64::from(v))),
                 curves_in: e,
+                curves_in_exact: avg.map(|v| pe_engine::encode::encode_f64(f64::from(v))),
                 out: e,
             }
         }

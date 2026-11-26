@@ -527,6 +527,7 @@ impl Renderer {
                     levels_in: seen,
                     levels_in_exact: exact,
                     curves_in: seen,
+                    curves_in_exact: exact,
                     out: seen,
                 }
             }

@@ -226,7 +226,7 @@ pub fn handle_sample(
         SamplePurpose::Eyedropper(ToolKind::Levels, _) => {
             finite(&trace.levels_in) && trace.levels_in_exact.iter().all(|v| v.is_finite())
         }
-        _ => finite(&trace.curves_in),
+        _ => finite(&trace.curves_in) && trace.curves_in_exact.iter().all(|v| v.is_finite()),
     };
     if !usable {
         return SampleOutcome::Nothing;
@@ -290,8 +290,10 @@ pub fn curve_input(trace: &ToneTrace, channel: CurveChannel, gray: bool) -> f32 
 /// alone on a grey scan, which is offered *Black* and *White* only.
 /// - Black moves the curve's first point to the sample, with output 0, and
 ///   drops the points that leaves behind it; it stops 1/255 short of the
-///   last point.
-/// - White is the same at the other end, with output 1.
+///   last point. The sample is the exact one (`curves_in_exact`), rounded
+///   up to the next f32, so the pixel chosen is at or below the point and
+///   comes out black however steep the curves after it (S2-A3).
+/// - White is the same at the other end, with output 1 (rounded down).
 /// - Grey puts a point at the sample with the sample's luminance as its
 ///   output (the Levels grey point's meaning, decision 116), so all three
 ///   come out equal. A point within 1/255 is moved there, not doubled; an
@@ -300,8 +302,21 @@ pub fn curve_input(trace: &ToneTrace, channel: CurveChannel, gray: bool) -> f32 
 ///
 /// The result goes through `make_valid` before it is returned (R-C5).
 pub fn curves_eyedropper(curves: &mut Curves, gray: bool, which: Eyedropper, trace: &ToneTrace) {
-    let sample = trace.curves_in.map(unit);
-    let target = luminance_of(sample);
+    let rounded = trace.curves_in.map(unit);
+    let target = luminance_of(rounded);
+    // Black and white work from the exact input, rounded towards the clip
+    // (as Levels' do, S2-I2): a black point up, a white point down, so the
+    // pixel chosen comes out black or white however steep the curves after
+    // it (S2-A3). Grey works from the sample as it is.
+    let exact = trace.curves_in_exact.map(unit_f64);
+    let sample = match which {
+        Eyedropper::Black => exact.map(at_or_above),
+        Eyedropper::White => exact.map(|v| match v >= 1.0 - 1e-9 {
+            true => 1.0,
+            false => at_or_below(v),
+        }),
+        Eyedropper::Grey => rounded,
+    };
     let picked: Vec<(&mut Curve, f32)> = {
         let Curves {
             master,
@@ -1005,6 +1020,7 @@ mod tests {
             levels_in,
             levels_in_exact: levels_in.map(f64::from),
             curves_in: levels_in,
+            curves_in_exact: levels_in.map(f64::from),
             out: levels_in,
         }
     }
@@ -1412,6 +1428,7 @@ mod tests {
             levels_in: curves_in,
             levels_in_exact: curves_in.map(f64::from),
             curves_in,
+            curves_in_exact: curves_in.map(f64::from),
             out: curves_in,
         }
     }

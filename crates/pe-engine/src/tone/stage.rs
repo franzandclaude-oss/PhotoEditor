@@ -185,6 +185,13 @@ pub struct ToneTrace {
     /// clipped (S2-I2).
     pub levels_in_exact: [f64; 3],
     pub curves_in: [f32; 3],
+    /// What Curves' input is, in f64, exactly as the stage works it out
+    /// once Curves counts (`levels_in_exact` through Levels where Levels
+    /// counts), whether or not it counts now. `curves_in` is this rounded,
+    /// either way. For the Curves eyedroppers, which round a black point
+    /// up from it and a white point down, so the pixel chosen is clipped
+    /// however steep the curves after it (S2-A3).
+    pub curves_in_exact: [f64; 3],
     pub out: [f32; 3],
 }
 
@@ -396,6 +403,7 @@ impl ToneStage {
             levels_in: [f32::NAN; 3],
             levels_in_exact: [f64::NAN; 3],
             curves_in: [f32::NAN; 3],
+            curves_in_exact: [f64::NAN; 3],
             out: [f32::NAN; 3],
         };
         let tables = Encoding::get();
@@ -413,6 +421,7 @@ impl ToneStage {
             trace.levels_in = [trace.levels_in[0]; 3];
             trace.levels_in_exact = [trace.levels_in_exact[0]; 3];
             trace.curves_in = [trace.curves_in[0]; 3];
+            trace.curves_in_exact = [trace.curves_in_exact[0]; 3];
         }
         trace
     }
@@ -477,12 +486,18 @@ impl ToneStage {
         into_curves: Option<&mut [f32; 3]>,
     ) -> [f32; 3] {
         let gain = |c: usize| self.gains[c];
-        // Levels' input as the exact path works it out, for the trace
-        // alone (S2-I2).
+        // Levels' and Curves' inputs as the exact path works them out, for
+        // the trace alone (S2-I2, S2-A3).
         let mut trace = trace;
         if let Some(t) = trace.as_deref_mut() {
-            for (c, (exact, v)) in t.levels_in_exact.iter_mut().zip(px).enumerate() {
-                *exact = encode_f64(f64::from(*v) * f64::from(gain(c)));
+            for (c, v) in px.iter().enumerate() {
+                let enc = encode_f64(f64::from(*v) * f64::from(gain(c)));
+                let levels = self.master_levels.is_some() || self.own_levels[c].is_some();
+                t.levels_in_exact[c] = enc;
+                t.curves_in_exact[c] = match levels {
+                    true => self.levels_part(c, enc),
+                    false => enc,
+                };
             }
         }
         // Steps 1 to 5.
