@@ -469,3 +469,9 @@ Step 4 is done on both machines.
 
 - **The review's regressions, first run at `4e1b22f`:** S2-A2's pipe listing test and S2-A4's real-window test pass (fixed as B-1 and C-1); S2-A1's save test and S2-A3's Curves test fail as the review says.
 - **Gates after the fixes (decisions 173 to 175):** 1029 passed, 0 failed, 9 ignored (1019 plus ten tests; the extra ignored is the review's pipe child helper); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1016/0/4 (step 28).
+
+## The outside reviewer's check of the fixes (26 November, at `09fddd9`)
+
+- **Mac 9/10, up from 8:** S2-A1 to S2-A4 verified and closed for the Mac; no new blocker (`docs/Reviews/PhotoEditor-stage-2-acceptance-fixes-verification.md`).
+- **The reviewer's own run** (macOS 26.5.1, Apple silicon, `cargo test --workspace --offline --locked`, with the 21 samples): 1029 passed, 0 failed, 9 ignored. The five golden files match the acceptance snapshot; the three from stage 1 match stage 1 byte for byte. The review's four regressions are byte-identical in the project.
+- **Windows:** waits for PC step 28's actual results.

@@ -1110,8 +1110,8 @@ Choices the design leaves open, made here so building can start. Each can be cha
 | UI-thread file work in the export window | Yes, Task 1 (the preset list and the strip's folder listing stay named exceptions) |
 | `quick_preview_reads_little` (needs a counting reader) | No: stays open |
 | The Windows half of `scan_swapped_in_before_rename_is_refused` | No: stays open |
-| The OneDrive turn-and-close check | No: stays open (needs OneDrive running, and Ste's say-so) |
-| An independent read of stage 1's Tasks 5 and 6 | Offered to the stage 2 independent review |
+| The OneDrive turn-and-close check | No: stays open (needs OneDrive running, and Ste's say-so). **Dropped (Ste, 26 November):** OneDrive is not used with the editor; a Google Drive round trip takes its place (handover, Open items) |
+| An independent read of stage 1's Tasks 5 and 6 | Offered to the stage 2 independent review. **Found already done (26 November):** round 5 covered both (handover, Open items) |
 | The stage 1 handover ("delete when stage 1 is finished") | Kept until Ste says; stage 2 has its own (Task 1) |
 
 ## Coverage of the design
