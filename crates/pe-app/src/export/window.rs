@@ -427,6 +427,12 @@ impl ExportWindow {
         self.save_clicked()
     }
 
+    /// Whether *Save as preset* can be pressed: not while a save is out.
+    #[doc(hidden)]
+    pub fn save_button_enabled(&self) -> bool {
+        self.saving.is_none()
+    }
+
     /// Save as preset pressed: the worker saves it, and the answer comes
     /// back to [`Self::preset_answers`]. One save at a time.
     fn save_clicked(&mut self) -> Option<ExportWindowResult> {
@@ -772,8 +778,16 @@ impl ExportWindow {
                     .hint_text("Preset name")
                     .desired_width(160.0),
             );
-            if ui.button("Save as preset").clicked() {
+            // Greyed while a save is out, as Export is while it checks.
+            let free = self.save_button_enabled();
+            if ui
+                .add_enabled(free, egui::Button::new("Save as preset"))
+                .clicked()
+            {
                 save_asked = self.save_clicked();
+            }
+            if !free {
+                ui.label(RichText::new("Saving…").weak());
             }
         });
         if let Some(message) = self.message() {

@@ -1108,3 +1108,18 @@ fn an_older_list_does_not_hide_a_save_from_an_earlier_window() {
     assert!(names(&second).contains(&"Web".to_string()));
     assert_eq!(second.message(), None);
 }
+
+#[test]
+fn save_as_preset_is_off_while_a_save_is_out() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    assert!(window.save_button_enabled());
+    let save = window.press_save_preset("Web").unwrap();
+    assert!(!window.save_button_enabled());
+    // A press meanwhile asks for nothing.
+    assert!(window.press_save_preset("Web 2").is_none());
+    ask_worker(&mut w, &mut window, save);
+    assert!(window.save_button_enabled());
+}
