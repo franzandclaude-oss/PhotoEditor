@@ -463,3 +463,9 @@ Step 4 is done on both machines.
 - **Gates:** fmt, clippy and licences pass. `cargo test --workspace`: **1010 passed, 0 failed, 4 ignored**, exactly as worked out, in the second and third full runs (the third on the code exactly as pulled). The first full run had one failure, `remembered_film::the_last_film_chosen_is_the_one_remembered`: timed out after 30 s waiting for the folder's memory to hold the last of four film choices (queue idle, no banner, no refusal). Not reproduced: 3 of 3 alone, 48 of 48 with 16 copies at once, and both later full runs. A failed folder-memory write is dropped without a retry by design (`worker.rs`, `RememberFolder`), which would give exactly this; renaming over a file while it is read was tested and is not the cause (2,000 of 2,000 renames succeeded). Cause not found, nothing changed (the PC's stage review, section 5, item 1).
 - **Release:** golden 9 of 9, samples pass (21, 92 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.
 - **Near-black round trip** at `cb3c920`, `platform: windows x86_64`: every row exactly the stage 1 table and the Mac's run above (Adobe RGB held channels up to 19 / 15 / 19 with the others at 0; at 32768 up to 6 / 7 / 4, thresholds 19 / 14 / 9; at 65535 up to 15 / 14 / 12, thresholds 120 / 63 / 29; sRGB, ProPhoto and Gray Gamma 2.2 all 0).
+
+
+## Fixes from the independent acceptance review (Mac, 26 November, at `62ac0a0`)
+
+- **The review's regressions, first run at `4e1b22f`:** S2-A2's pipe listing test and S2-A4's real-window test pass (fixed as B-1 and C-1); S2-A1's save test and S2-A3's Curves test fail as the review says.
+- **Gates after the fixes (decisions 173 to 175):** 1029 passed, 0 failed, 9 ignored (1019 plus ten tests; the extra ignored is the review's pipe child helper); fmt, clippy and licences pass. In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1016/0/4 (step 28).
