@@ -475,3 +475,8 @@ Step 4 is done on both machines.
 - **Mac 9/10, up from 8:** S2-A1 to S2-A4 verified and closed for the Mac; no new blocker (`docs/Reviews/PhotoEditor-stage-2-acceptance-fixes-verification.md`).
 - **The reviewer's own run** (macOS 26.5.1, Apple silicon, `cargo test --workspace --offline --locked`, with the 21 samples): 1029 passed, 0 failed, 9 ignored. The five golden files match the acceptance snapshot; the three from stage 1 match stage 1 byte for byte. The review's four regressions are byte-identical in the project.
 - **Windows:** waits for PC step 28's actual results.
+
+## The loose ends (Mac, 26 November, code at `e7d1f28`, branch `stage-2-loose-ends`)
+
+- **Gates:** fmt, clippy and licences pass. `cargo test --workspace`: **1075 passed, 0 failed, 9 ignored** (1029 plus 46 new tests; one more, Windows-only, makes 47). In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1059/0/4 (step 29).
+- Each batch had an in-house independent check (read only), and its findings were fixed before the next (decisions 176 to 187).
