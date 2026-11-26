@@ -152,7 +152,8 @@ fn lookup(file: &Path, validity: &[u8; 32]) -> Option<Thumb> {
 ///
 /// A new entry is made with `create_new`. One already there is opened
 /// without following a link, and rewritten in place only if it begins like
-/// one of ours (or is empty, or cut short inside our first bytes): a file
+/// one of ours (or is empty, zero-filled at the start, or cut short
+/// inside our first bytes): a file
 /// that isn't ours is left as it is and the store fails. Nothing is
 /// renamed or removed; a write cut short leaves a torn entry, which the
 /// checksum turns into a miss next time. Two writers at once (the worker
@@ -184,7 +185,10 @@ fn write_entry(file: &Path, validity: &[u8; 32], jpeg: &[u8]) -> std::io::Result
     (&mut old)
         .take(MAGIC.len() as u64)
         .read_to_end(&mut start)?;
-    if !MAGIC.starts_with(&start) {
+    // Ours: empty, cut short inside the magic, or zero-filled at the start
+    // (left so by a power cut after the file was sized, before data landed).
+    let ours = MAGIC.starts_with(&start) || start.iter().all(|&b| b == 0);
+    if !ours {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "not a thumbnail entry of ours",
@@ -653,6 +657,23 @@ mod tests {
         assert!(store(&file, &key(1), &solid(8, 8, [0; 3])).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"somebody else's notes");
         assert!(lookup(&file, &key(1)).is_none());
+    }
+
+    #[test]
+    fn a_zero_filled_entry_is_rewritten() {
+        let cache = tempfile::tempdir().unwrap();
+        let file = entry_file(cache.path(), Path::new("/scans/a.tif"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, [0u8; 100]).unwrap();
+        store(&file, &key(1), &solid(8, 8, [5; 3])).unwrap();
+        assert!(lookup(&file, &key(1)).is_some());
+
+        // Zeros and then something else is not ours.
+        let mut other = vec![0u8; 3];
+        other.extend_from_slice(b"notes");
+        fs::write(&file, &other).unwrap();
+        assert!(store(&file, &key(1), &solid(8, 8, [5; 3])).is_err());
+        assert_eq!(fs::read(&file).unwrap(), other);
     }
 
     #[cfg(unix)]

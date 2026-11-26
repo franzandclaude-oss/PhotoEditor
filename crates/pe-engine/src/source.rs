@@ -218,6 +218,20 @@ fn refuse_unless_ordinary(file: File) -> io::Result<File> {
             "not an ordinary file",
         ));
     }
+    // On Unix a hard link is an ordinary file with a second name, so the
+    // handle cannot tell it from a link to a file elsewhere: refuse any
+    // file with other than exactly one name. (On Windows hard links are
+    // not checked; left as is.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file with more than one hard link",
+            ));
+        }
+    }
     Ok(file)
 }
 
@@ -362,6 +376,18 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         assert!(open_to_rewrite_without_following(&link).is_err());
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_file_is_refused_to_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere.bin");
+        std::fs::write(&elsewhere, b"keep").unwrap();
+        let entry = dir.path().join("entry.bin");
+        std::fs::hard_link(&elsewhere, &entry).unwrap();
+        assert!(open_to_rewrite_without_following(&entry).is_err());
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
     }
 
     fn stamp(modified_ms: Option<i64>, file_id: Option<(u64, u64)>) -> SourceStamp {
