@@ -888,6 +888,33 @@ fn the_windows_message_goes_when_what_it_was_about_changes() {
     assert_eq!(window.message(), None, "size changed");
 }
 
+/// Spaces round the name don't change what the line is about: `dest()`
+/// trims them, so the same file is meant. And a line that has gone because
+/// the name changed stays gone when the name is changed back.
+#[test]
+fn the_windows_message_ignores_spaces_round_the_name_and_goes_for_good() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let folder = scan.parent().unwrap().to_path_buf();
+    let name = scan.file_name().unwrap().to_string_lossy().into_owned();
+
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    // A trailing space: the same name, the same line.
+    window.set_destination(&folder, &format!("{name} "));
+    window.forget_stale_message();
+    assert!(window.message().is_some(), "a space hid the line");
+
+    // A different name takes the line away for good.
+    window.set_destination(&folder, "other.tif");
+    window.forget_stale_message();
+    window.set_destination(&folder, &name);
+    assert_eq!(window.message(), None, "the line came back");
+}
+
 // ---- the preset list and Save as preset go through the worker ----
 
 use pe_app::export::presets::{ExportPreset, builtin_presets, save_preset};
@@ -998,6 +1025,28 @@ fn a_failed_save_says_why_and_leaves_the_list_alone() {
         window.message()
     );
     assert_eq!(names(&window), before);
+}
+
+/// "Couldn't save the preset" is about the name that was tried.
+#[test]
+fn a_failed_save_message_goes_when_the_preset_name_changes() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    w.jobs.fail(JobKind::SaveExportPreset, "the disk is full");
+    let asked = window.press_save_preset("Web").unwrap();
+    ask_worker(&mut w, &mut window, asked);
+    assert!(window.message().is_some());
+    // The same name with spaces round it: still that name.
+    window.set_preset_name(" Web ");
+    assert!(window.message().is_some());
+    window.set_preset_name("Web 2");
+    assert_eq!(window.message(), None);
+    // Back to the old name: gone for good.
+    window.forget_stale_message();
+    window.set_preset_name("Web");
+    assert_eq!(window.message(), None);
 }
 
 #[test]

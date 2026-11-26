@@ -52,8 +52,9 @@ pub struct ExportWindow {
     /// Asking "Replace <name>?" about this file, the one the worker found.
     confirm_replace: Option<SourceStamp>,
     new_preset_name: String,
-    /// A line the window shows, with what it was said about.
-    message: Option<(String, About)>,
+    /// A line the window shows, with what it was said about, and the
+    /// preset name it is about, if it is about one.
+    message: Option<(String, About, Option<String>)>,
     scan: PathBuf,
     /// The opening of the photo the window was opened for.
     photo: PhotoId,
@@ -65,7 +66,8 @@ pub struct ExportWindow {
 
 /// What a line in the window is about: the name, the folder and the
 /// settings (format, size, profile). When any of them changes the line no
-/// longer applies and goes.
+/// longer applies and goes. The name is as it will be used, without the
+/// spaces around it.
 #[derive(Clone, PartialEq)]
 struct About {
     folder: PathBuf,
@@ -290,6 +292,14 @@ impl ExportWindow {
         self.channels_seen = now;
     }
 
+    /// Drops the line if what it was about has changed.
+    #[doc(hidden)]
+    pub fn forget_stale_message(&mut self) {
+        if self.message().is_none() {
+            self.message = None;
+        }
+    }
+
     /// Draws the window for `photo`, the photo it was opened for.
     pub fn show(
         &mut self,
@@ -298,9 +308,7 @@ impl ExportWindow {
     ) -> Option<ExportWindowResult> {
         // A line about something since changed goes for good, so changing
         // it back doesn't bring the line back.
-        if self.message().is_none() {
-            self.message = None;
-        }
+        self.forget_stale_message();
         let mut result = None;
         let mut open = true;
         egui::Window::new("Export")
@@ -355,8 +363,12 @@ impl ExportWindow {
                     let Some(saving) = self.saving.take_if(|s| s.token == token) else {
                         continue;
                     };
+                    // A failure is about the name that was tried; a save
+                    // that worked is about the window as a whole.
+                    let mut about_name = Some(saving.name.clone());
                     let text = match result {
                         Ok(presets) => {
+                            about_name = None;
                             // This list is newer than any asked for before.
                             self.list_token = None;
                             self.set_presets(presets);
@@ -372,7 +384,7 @@ impl ExportWindow {
                         Err(err) => format!("Couldn't save the preset: {err}."),
                     };
                     // About the window as it was when Save was pressed.
-                    self.message = Some((text, saving.about));
+                    self.message = Some((text, saving.about, about_name));
                 }
             }
         }
@@ -391,6 +403,12 @@ impl ExportWindow {
     #[doc(hidden)]
     pub fn preset_names(&self) -> Vec<String> {
         self.presets.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// Tests: `name` typed in the preset name box.
+    #[doc(hidden)]
+    pub fn set_preset_name(&mut self, name: &str) {
+        self.new_preset_name = name.to_string();
     }
 
     /// Tests: *Save as preset* pressed with `name` typed.
@@ -519,14 +537,19 @@ impl ExportWindow {
     pub fn message(&self) -> Option<&str> {
         self.message
             .as_ref()
-            .filter(|(_, about)| *about == self.about())
-            .map(|(text, _)| text.as_str())
+            .filter(|(_, about, name)| {
+                *about == self.about()
+                    && name
+                        .as_ref()
+                        .is_none_or(|name| *name == self.new_preset_name.trim())
+            })
+            .map(|(text, _, _)| text.as_str())
     }
 
     fn about(&self) -> About {
         About {
             folder: self.folder.clone(),
-            file_name: self.file_name.clone(),
+            file_name: self.file_name.trim().to_string(),
             spec: self.spec.clone(),
             suffix: self.suffix.clone(),
         }
@@ -534,7 +557,7 @@ impl ExportWindow {
 
     /// Shows `text`, about the name and settings as they are now.
     fn say(&mut self, text: String) {
-        self.message = Some((text, self.about()));
+        self.message = Some((text, self.about(), None));
     }
 
     fn settings(
