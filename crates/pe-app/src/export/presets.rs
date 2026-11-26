@@ -2,10 +2,11 @@
 //! JSON files in `Documents/PhotoEditor/Export Presets/`. A preset holds
 //! what to export only, never the photo's details.
 
+use crate::settings_presets::new_temp;
 use pe_engine::{ExportFormat, ExportSize, ExportSpec, OutputProfile, validate_spec};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// More than any preset needs; a larger file is not one.
@@ -140,10 +141,18 @@ pub fn save_preset(dir: &Path, p: &ExportPreset) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", safe_name(p.name.trim())));
     let json = serde_json::to_vec_pretty(&preset).map_err(io::Error::from)?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, json)?;
+    // Written whole under a new name that is ours alone (`create_new`), so
+    // two saves at once can't touch each other's file, and then renamed.
+    // If the save fails nothing is deleted by name: our own file is
+    // emptied through the handle that made it and left, since another
+    // file could have been put at its name meanwhile.
+    let (temp, mut file) = new_temp(dir, ".export-preset-")?;
+    if let Err(err) = file.write_all(&json) {
+        let _ = file.set_len(0);
+        return Err(err);
+    }
     fs::rename(&temp, &path).inspect_err(|_| {
-        let _ = fs::remove_file(&temp);
+        let _ = file.set_len(0);
     })
 }
 
@@ -253,6 +262,34 @@ mod tests {
         assert_eq!(load_presets(dir.path())[3], smaller);
         // No folder yet: the built-ins.
         assert_eq!(load_presets(&dir.path().join("none")).len(), 3);
+    }
+
+    #[test]
+    fn a_failed_save_deletes_nothing_it_did_not_make() {
+        let dir = tempfile::tempdir().unwrap();
+        // The rename can't succeed: a folder is where the file should go.
+        fs::create_dir(dir.path().join("Web.json")).unwrap();
+        // Files someone else put beside it, one at the name the temporary
+        // file used to have.
+        let theirs = [
+            dir.path().join("Web.json.tmp"),
+            dir.path().join(".export-preset-someone-else.tmp"),
+        ];
+        for t in &theirs {
+            fs::write(t, b"not ours").unwrap();
+        }
+        assert!(save_preset(dir.path(), &user("Web", ExportSize::Original)).is_err());
+        for t in &theirs {
+            assert_eq!(fs::read(t).unwrap(), b"not ours", "{}", t.display());
+        }
+        // Our own file is left, but emptied: no full copy lies about.
+        let ours: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path() != dir.path().join("Web.json") && !theirs.contains(&e.path()))
+            .collect();
+        assert_eq!(ours.len(), 1, "{ours:?}");
+        assert_eq!(ours[0].metadata().unwrap().len(), 0);
     }
 
     #[test]
