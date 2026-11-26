@@ -498,7 +498,7 @@ Step 4 is done on both machines.
 
 ### In plain English
 
-On the laptop, dragging a slider with five tools on redraws `Lots.tif` 13.6 times a second, against a target of 15. Two things make it slow. First, the tone work for each pixel does about 17 slow, very precise sums (powers, in 64-bit), and those take about two-thirds of the time; saturation and vibrance alone are half of it. Second, the picture is shared out between the laptop's cores in big squares (tiles), and there are fewer squares than cores, so some cores sit idle: when moving a slider the editor uses a smaller view of 6 squares for 11 cores. Nothing has been changed; the choices are below, for you.
+On the laptop, dragging a slider with five tools on redraws `Lots.tif` 13.6 times a second, against a target of 15. Two things make it slow. First, the tone work for each pixel does about 17 slow, very precise sums (powers, in 64-bit), and those take about two-thirds of the time; saturation and vibrance alone are half of it. (A second idea, that cores sat idle, turned out wrong: the editor already shares each square of the picture out in thin bands, and the laptop's 6 real cores are fully used.) Each edit while dragging takes 4 screen frames, sometimes 5; to reach 15 a second every edit has to fit in 4, so the work per pixel has to come down. Nothing has been changed; the choice is below, for you.
 
 ### What was run
 
@@ -538,18 +538,21 @@ On the laptop, dragging a slider with five tools on redraws `Lots.tif` 13.6 time
 
 **Where the full tone's ~450 ns go:** about 17 f64 `powf` a pixel at ~17 ns each, about 290 ns, two-thirds: the exact encode 3 (~51 ns, 11%); Levels' gammas 4 (master on each channel, red's own; ~112 ns, 25%); saturation 7 (`decode_f64` ×3 for the linear pixel, `encode_f64` of `Y`, `decode_f64` ×3 of the moved channels; ~170 ns); vibrance's hue 3 (`encode_f64` of the sRGB channels; ~64 ns). Then the curve (~30 ns), and decodes by table, clamps and copying (~40 ns).
 
-### Sharing the work between cores (the full stage, 11 threads, `rayon`)
+### Sharing the work between cores: already as fine as it helps (corrected the same day)
 
-| Split | ms | Faster than one core |
+A first try split the bare tone stage over 11 threads by tile (5.9×, 267 ms) or by 64-row strip (8.0×, 197 ms), and suggested sharing the work in smaller pieces. **That was wrong for the real path:** `display_tile_and_path_with` already draws each tile in bands of 32 rows (`BAND_ROWS`) with `par_chunks_mut` on the tile pool, so free threads take bands of busy tiles. Measured on the real path (display tiles, the full tone, sRGB, an 11-thread pool, one task per tile as the worker does, working tiles cached, best of 7):
+
+| View | Full tone | No tone |
 |---|---|---|
-| One core | 1567.3 | 1 |
-| By tile, as now (15 tiles) | 267.2 | 5.9× |
-| By 64-row strip (108 strips) | 196.7 | 8.0× |
+| Level 0, the fit view, 15 tiles | **210.9 ms** (2123 ms of tile tasks open) | 14.1 ms |
+| Level 1, the drag's coarser view, 6 tiles | **54.5 ms** (280 ms open) | 3.8 ms |
+| One level-0 tile alone | 19.5 ms on 11 threads, 124.5 ms on one | |
 
-Level 0 is 15 tiles of 512; **level 1, which the drag draws at (66 of the bench's 68 edits), is 6 tiles** (1143 × 759), level 2 is 2 and level 3 one: at the coarser level at most 6 of the 11 drawing threads have work, so one tile's time (about 65 ms at level 1 with the full tone) bounds the redraw, near the 66.7 ms median the bench gives.
+The fit view's stage is 1558 ms on one thread, so the real path is about **8× faster on 11 threads**, the same as the strips. **The laptop (AMD Ryzen 5 5500U) has 6 physical cores, 12 logical**: 6 cores with two threads each give about 8× at best, so smaller pieces have nothing left to gain here. **The histogram doesn't hold the drag back either:** `redraw_bench --no-histogram` gives 13.8 and 13.6 a second, against 13.6 and 13.6 with it.
+
+**Why 13.6 and not 15:** during the drag each edit takes a median **66.7 ms to be drawn, exactly 4 frames at 60 Hz**; the coarser redraw itself is ~55 ms of work, so each edit takes 4 frames, some 5, giving 13.6 a second. 15 a second needs every edit within 4 frames, so the work per pixel has to come down; how it is shared out can't do it.
 
 ### What this points to (not decided; for Ste)
 
-- **Share the work in smaller pieces** (rows within a tile) during a redraw. No pixel changes at all, and the one CPU path for screen and export stays. The fit view's stage went from 267 to 197 ms here; at the coarser level, with 6 tiles for 11 threads, the gain should be larger. The likeliest single step to 15 a second on the laptop; to be measured in the bench before it is claimed.
-- **Fewer exact powers.** Saturation and vibrance are half the time: their decodes and encodes could use the `Encoding` tables, as `colour.rs` already says was for Task 7 to settle "against its accuracy rule". The exact encode before Levels is there on purpose (S2-B1-R1, black points), as are Levels' gammas; any change there needs the accuracy rules kept and checked by the tests. These change pixels within the rules, so screen and export change together.
+- **Fewer exact powers** is the way. Saturation and vibrance are half the time: their decodes and encodes could use the `Encoding` tables, as `colour.rs` already says was for Task 7 to settle "against its accuracy rule". The exact encode before Levels is there on purpose (S2-B1-R1, black points), as are Levels' gammas; any change there needs the accuracy rules kept and checked by the tests. These change pixels within the rules, so screen and export change together.
 - Balance and the curve are small; nothing to gain there.
