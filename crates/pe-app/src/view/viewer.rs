@@ -148,6 +148,7 @@ pub fn click_on_image(
     t: &ViewTransform,
     screen: [f32; 2],
     image: [u32; 2],
+    geometry: &Geometry,
     level: u8,
 ) -> Option<ImageClick> {
     let [x, y] = t.image_at(screen);
@@ -158,9 +159,19 @@ pub fn click_on_image(
     if !inside(x, image[0]) || !inside(y, image[1]) {
         return None;
     }
+    // The levels are made from the photo as scanned, each the size before
+    // it halved and rounded up, and a sample is placed in the level's own
+    // turned picture. So find the level-0 scanned pixel pressed, take the
+    // level pixel that holds it, and turn that pixel as the level is turned.
+    // Shifting the turned coordinate instead can pick a neighbour when the
+    // size is not a multiple of the level's step.
+    let (src_w, src_h) = geometry.output_size(image[0], image[1]);
+    let (sx, sy) = geometry.source_of(x as u32, y as u32, src_w, src_h);
+    let (level_w, level_h) = (src_w.div_ceil(1 << level), src_h.div_ceil(1 << level));
+    let (ax, ay) = geometry.output_of(sx >> level, sy >> level, level_w, level_h);
     Some(ImageClick {
         level,
-        at: [(x as u32) >> level, (y as u32) >> level],
+        at: [ax, ay],
     })
 }
 
@@ -684,7 +695,7 @@ impl Viewer {
         };
         if !space && let Some(at) = response.hover_pos().filter(|at| on_after(*at)) {
             let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
-            let under = click_on_image(&t, screen, image, level_for(t.zoom, levels));
+            let under = click_on_image(&t, screen, image, &doc.geometry, level_for(t.zoom, levels));
             if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
@@ -911,7 +922,8 @@ mod tests {
     #[test]
     fn a_press_gives_the_pixel_of_the_level_on_screen() {
         let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
-        let click = |screen, level| click_on_image(&t, screen, [4500, 3000], level);
+        let click =
+            |screen, level| click_on_image(&t, screen, [4500, 3000], &Geometry::default(), level);
         // The middle of the viewport is the middle of the image.
         assert_eq!(
             click([600.0, 450.0], 0),
@@ -938,10 +950,50 @@ mod tests {
         assert_eq!(click(end, 0).map(|c| c.at), Some([4499, 2999]));
     }
 
+    /// The level pixel holding the level-0 source pixel under a press, for
+    /// every turn and level: found by brute force from the pyramid's sizes
+    /// (each level is the size before it, halved and rounded up).
+    #[test]
+    fn a_press_gives_the_level_pixel_holding_the_clicked_pixel_after_a_turn() {
+        for (src_w, src_h) in [(5u32, 3u32), (7, 5), (6, 4), (9, 7)] {
+            for turns in 0..4u8 {
+                let geometry = Geometry {
+                    quarter_turns: turns,
+                };
+                let (ow, oh) = geometry.output_size(src_w, src_h);
+                let t = ViewTransform::actual_pixels([ow, oh], [100.0, 100.0]);
+                for level in 1..=2u8 {
+                    let (lw, lh) = (src_w.div_ceil(1 << level), src_h.div_ceil(1 << level));
+                    let (low, loh) = geometry.output_size(lw, lh);
+                    for y in 0..oh {
+                        for x in 0..ow {
+                            let screen =
+                                [t.offset[0] + x as f32 + 0.5, t.offset[1] + y as f32 + 0.5];
+                            let got = click_on_image(&t, screen, [ow, oh], &geometry, level)
+                                .unwrap()
+                                .at;
+                            let (sx, sy) = geometry.source_of(x, y, src_w, src_h);
+                            let held = (sx >> level, sy >> level);
+                            let want = (0..low)
+                                .flat_map(|lx| (0..loh).map(move |ly| (lx, ly)))
+                                .find(|&(lx, ly)| geometry.source_of(lx, ly, lw, lh) == held)
+                                .unwrap();
+                            assert_eq!(
+                                (got[0], got[1]),
+                                want,
+                                "{src_w}x{src_h}, {turns} turns, level {level}, click {x},{y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_press_off_the_image_samples_nothing() {
         let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
-        let off = |screen| click_on_image(&t, screen, [4500, 3000], 0);
+        let off = |screen| click_on_image(&t, screen, [4500, 3000], &Geometry::default(), 0);
         let corner = t.offset;
         assert_eq!(off([corner[0] - 0.5, corner[1] + 10.0]), None);
         assert_eq!(off([corner[0] + 10.0, corner[1] - 0.5]), None);
@@ -949,8 +1001,13 @@ mod tests {
         assert_eq!(off([corner[0] + 10.0, corner[1] + 3000.0]), None);
         // A fitted photo has a margin round it.
         let fit = ViewTransform::fit([4500, 3000], [1200.0, 900.0]);
-        assert_eq!(click_on_image(&fit, [3.0, 3.0], [4500, 3000], 2), None);
-        assert!(click_on_image(&fit, [600.0, 450.0], [4500, 3000], 2).is_some());
+        assert_eq!(
+            click_on_image(&fit, [3.0, 3.0], [4500, 3000], &Geometry::default(), 2),
+            None
+        );
+        assert!(
+            click_on_image(&fit, [600.0, 450.0], [4500, 3000], &Geometry::default(), 2).is_some()
+        );
     }
 
     #[test]

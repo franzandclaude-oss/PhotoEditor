@@ -630,3 +630,20 @@ fn doc_reads_older_and_newer_files() {
         serde_json::from_str::<EditDoc>(r#"{ "geometry": { "quarter_turns": 300 } }"#).is_err()
     );
 }
+
+#[test]
+fn output_of_undoes_source_of() {
+    let (w, h) = (5u32, 3u32);
+    for turns in 0..4u8 {
+        let geometry = Geometry {
+            quarter_turns: turns,
+        };
+        let (ow, oh) = geometry.output_size(w, h);
+        for y in 0..oh {
+            for x in 0..ow {
+                let (sx, sy) = geometry.source_of(x, y, w, h);
+                assert_eq!(geometry.output_of(sx, sy, w, h), (x, y), "{turns} turns");
+            }
+        }
+    }
+}
