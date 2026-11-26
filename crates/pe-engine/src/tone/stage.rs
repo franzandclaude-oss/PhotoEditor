@@ -187,8 +187,11 @@ pub struct ToneTrace {
     pub curves_in: [f32; 3],
     /// What Curves' input is, in f64, exactly as the stage works it out
     /// once Curves counts (`levels_in_exact` through Levels where Levels
-    /// counts), whether or not it counts now. `curves_in` is this rounded,
-    /// either way. For the Curves eyedroppers, which round a black point
+    /// counts), whether or not it counts now. Where Levels counts, it is
+    /// clamped to 0..=1 as Curves sees it; where not, it is not, and the
+    /// eyedroppers clamp it. `curves_in` is this rounded to the nearest
+    /// f32, except where saturation is the only perceptual step (the table
+    /// encoding there). For the Curves eyedroppers, which round a black point
     /// up from it and a white point down, so the pixel chosen is clipped
     /// however steep the curves after it (S2-A3).
     pub curves_in_exact: [f64; 3],

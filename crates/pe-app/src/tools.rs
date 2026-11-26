@@ -311,10 +311,9 @@ pub fn curves_eyedropper(curves: &mut Curves, gray: bool, which: Eyedropper, tra
     let exact = trace.curves_in_exact.map(unit_f64);
     let sample = match which {
         Eyedropper::Black => exact.map(at_or_above),
-        Eyedropper::White => exact.map(|v| match v >= 1.0 - 1e-9 {
-            true => 1.0,
-            false => at_or_below(v),
-        }),
+        // Unlike Levels, no snap to 1 near the top: a curve can be steeper
+        // than any gamma, so the point is always at or below the pixel.
+        Eyedropper::White => exact.map(at_or_below),
         Eyedropper::Grey => rounded,
     };
     let picked: Vec<(&mut Curve, f32)> = {

@@ -21,13 +21,19 @@ fn near_black() -> Vec<f32> {
     v
 }
 
-/// Linear working values from about 0.6 up to just below 1.
+/// Linear working values from about 0.6 up to 1, and the few f32s just
+/// below 1.
 fn near_white() -> Vec<f32> {
     let mut v = Vec::new();
     let mut x = 0.6_f32;
     while x < 0.9999 {
         v.push(x);
         x += (1.0 - x) * 0.013 + 1.0e-6;
+    }
+    let mut top = 1.0_f32;
+    for _ in 0..8 {
+        v.push(top);
+        top = top.next_down();
     }
     v
 }
@@ -43,20 +49,22 @@ fn master(which: Eyedropper, steep: bool) -> Vec<[f32; 2]> {
 }
 
 /// Steep or unchanged Curves, under Levels (gamma 3, 0.3 or none) and,
-/// on colour, balance or none. A tone with nothing in it has no stage and
-/// is left out.
+/// on colour, balance, saturation alone, or neither. A tone with nothing
+/// in it has no stage and is left out.
 fn tones(gray: bool, which: Eyedropper) -> Vec<Tone> {
     let mut out = Vec::new();
     for steep in [true, false] {
         for gamma in [1.0_f32, 3.0, 0.3] {
-            for temperature in [0.0_f32, 37.0] {
-                if gray && temperature != 0.0 {
+            for (temperature, saturation) in [(0.0_f32, 0.0_f32), (37.0, 0.0), (0.0, 40.0)] {
+                if gray && (temperature != 0.0 || saturation != 0.0) {
                     continue;
                 }
                 let mut tone = Tone::default();
                 tone.curves.master.points = master(which, steep);
                 tone.levels.master.gamma = gamma;
                 tone.balance.temperature = temperature;
+                tone.saturation.on = saturation != 0.0;
+                tone.saturation.saturation = saturation;
                 tone.validate().unwrap();
                 let channels = if gray { 1 } else { 3 };
                 if ToneStage::new(&tone, channels).is_some() {

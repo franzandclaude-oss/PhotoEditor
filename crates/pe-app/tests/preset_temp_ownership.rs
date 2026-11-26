@@ -6,8 +6,8 @@
 #![allow(clippy::unwrap_used)]
 
 use pe_app::settings_presets::{
-    GroupValues, PRESET_FORMAT, SettingsPreset, read_preset_file, save_preset_cant_move_hooked,
-    save_preset_hooked,
+    GroupValues, PRESET_FORMAT, SettingsPreset, name_in_use, read_preset_file,
+    save_preset_cant_move_hooked, save_preset_hooked,
 };
 use pe_engine::Levels;
 use std::fs;
@@ -48,7 +48,11 @@ fn a_refused_move_never_empties_a_file_put_at_the_temporary_name() {
         *swapped.borrow_mut() = Some(swap_temp(&presets, b"someone else's"));
         fs::write(presets.join("mine.json"), b"another preset").unwrap();
     });
-    assert!(result.is_err(), "the name was taken first");
+    assert_eq!(
+        result.unwrap_err(),
+        name_in_use("mine"),
+        "the name was taken first"
+    );
     let swapped = swapped.into_inner().unwrap();
     assert_eq!(fs::read(&swapped).unwrap(), b"someone else's");
     assert_eq!(
