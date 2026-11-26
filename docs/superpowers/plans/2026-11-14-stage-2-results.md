@@ -486,3 +486,10 @@ Step 4 is done on both machines.
 
 - **Gates:** fmt, clippy and licences pass. `cargo test --workspace`: **1075 passed, 0 failed, 9 ignored** (1029 plus 46 new tests; one more, Windows-only, makes 47). In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1059/0/4 (step 29).
 - Each batch had an in-house independent check (read only), and its findings were fixed before the next (decisions 176 to 187).
+
+## PC step 29: the loose ends on Windows (26 November, at `9117d76`)
+
+- **Gates:** fmt, clippy and licences pass, no Windows fix. `cargo test --workspace`: **1059 passed, 0 failed, 4 ignored**, exactly as worked out, first full run; `remembered_film` and the Windows-only held-file test pass. No sharing or access error.
+- **The destination-link test on Windows:** soft link not made (no permission), export went through; hard link made, `DestinationChanged`, as on the Mac.
+- **Release:** golden 9 of 9, samples pass (74 s); golden files unchanged.
+- **Hand checks:** the overwrite line goes on the first key; a copied-in scan appears within 4.5 s; *Save as preset* saves in under 0.17 s (the greyed state too brief to see); the eyedropper after a turn at 22 % agrees with the screen across a two-tone edge (handover, step 29).
