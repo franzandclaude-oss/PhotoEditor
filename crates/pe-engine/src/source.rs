@@ -159,6 +159,82 @@ pub fn open_without_waiting_or_following(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// Opens the ordinary file at `path` to read and rewrite it in place,
+/// refusing a link there rather than following it. For a file the app
+/// owns and keeps up to date by rewriting (the thumbnail cache): never
+/// created, replaced or deleted here, and nothing outside it is touched.
+#[cfg(unix)]
+pub fn open_to_rewrite_without_following(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // `O_NOFOLLOW` refuses a link at the name; `O_NONBLOCK` keeps a pipe
+    // from making the open wait. What was opened is checked through the
+    // handle, so nothing can change between the check and the use.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    refuse_unless_ordinary(file)
+}
+
+/// On Windows the file is opened as itself even if it is a link
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`), and refused if it is one.
+#[cfg(windows)]
+pub fn open_to_rewrite_without_following(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    refuse_unless_ordinary(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn open_to_rewrite_without_following(_path: &Path) -> io::Result<File> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// The handle must be an ordinary file (not a folder, a device or a pipe),
+/// and on Windows not a link.
+fn refuse_unless_ordinary(file: File) -> io::Result<File> {
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a link, not an ordinary file",
+            ));
+        }
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    // On Unix a hard link is an ordinary file with a second name, so the
+    // handle cannot tell it from a link to a file elsewhere: refuse any
+    // file with other than exactly one name. (On Windows hard links are
+    // not checked; left as is.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file with more than one hard link",
+            ));
+        }
+    }
+    Ok(file)
+}
+
 pub(crate) fn stamp_of(file: &File) -> io::Result<SourceStamp> {
     let meta = file.metadata()?;
     let modified_ms = meta
@@ -257,6 +333,62 @@ mod tests {
     use super::*;
 
     const ID: Option<(u64, u64)> = Some((1, 42));
+
+    #[test]
+    fn an_ordinary_file_opens_to_rewrite() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        let mut file = open_to_rewrite_without_following(&path).unwrap();
+        let mut got = String::new();
+        file.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "abc");
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(b"xyz").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn a_missing_file_is_not_created_to_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("none.bin");
+        assert_eq!(
+            open_to_rewrite_without_following(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_folder_is_not_opened_to_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(open_to_rewrite_without_following(dir.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_to_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.bin");
+        std::fs::write(&outside, b"keep").unwrap();
+        let link = dir.path().join("link.bin");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(open_to_rewrite_without_following(&link).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_file_is_refused_to_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere.bin");
+        std::fs::write(&elsewhere, b"keep").unwrap();
+        let entry = dir.path().join("entry.bin");
+        std::fs::hard_link(&elsewhere, &entry).unwrap();
+        assert!(open_to_rewrite_without_following(&entry).is_err());
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
+    }
 
     fn stamp(modified_ms: Option<i64>, file_id: Option<(u64, u64)>) -> SourceStamp {
         SourceStamp {

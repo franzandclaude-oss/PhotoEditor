@@ -2,11 +2,13 @@
 //! on and the details written into exports. Kept in the app's own settings
 //! folder, never in the folder of scans.
 
+use crate::settings_presets::new_temp;
 use pe_engine::FilmSetup;
 use pe_io::ExportMeta;
+use pe_sidecar::retrying;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// More than any remembered folder needs; a larger file is not ours.
@@ -26,7 +28,8 @@ pub struct FolderMemory {
 /// letter case on Windows, `.` and `..`, links), so one folder is one
 /// memory however it was reached; a folder that can't be resolved is named
 /// as given.
-fn memory_path(config_dir: &Path, folder: &Path) -> PathBuf {
+#[doc(hidden)]
+pub fn memory_path(config_dir: &Path, folder: &Path) -> PathBuf {
     let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     let hash = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
     config_dir
@@ -51,17 +54,36 @@ pub fn load_folder_memory(config_dir: &Path, folder: &Path) -> FolderMemory {
 
 /// Remembers `m` for `folder`. The file is written whole under another
 /// name and then renamed, so a save that is cut short leaves the old one.
+/// The other name is new and ours alone (`create_new`), so two copies of
+/// the app saving at once can't touch each other's. Only the rename is
+/// tried again while another program (a virus scanner, an indexer) is
+/// holding the file, as with the edits file: a held rename leaves the
+/// written file as it was.
+///
+/// If the save fails for good, nothing is deleted by name (S2-A1): our own
+/// file is emptied through the handle that made it and left, since another
+/// file could have been put at its name meanwhile.
 pub fn save_folder_memory(config_dir: &Path, folder: &Path, m: &FolderMemory) -> io::Result<()> {
     let path = memory_path(config_dir, folder);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    let Some(parent) = path.parent() else {
+        return Err(io::Error::other("no folder for the memory file"));
+    };
+    fs::create_dir_all(parent)?;
     let json = serde_json::to_vec_pretty(m).map_err(io::Error::from)?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, json)?;
-    fs::rename(&temp, &path).inspect_err(|_| {
-        let _ = fs::remove_file(&temp);
+    let (temp, mut file) = new_temp(parent, ".memory-")?;
+    if let Err(err) = file.write_all(&json) {
+        let _ = file.set_len(0);
+        return Err(err);
+    }
+    retrying(|| fs::rename(&temp, &path)).inspect_err(|_| {
+        let _ = file.set_len(0);
     })
+}
+
+/// The line for the log when remembering `folder` failed for good. The
+/// user isn't told: the folder just starts from the defaults next time.
+pub fn failure_note(folder: &Path, err: &io::Error) -> String {
+    format!("Couldn't remember the film for {}: {err}", folder.display())
 }
 
 #[cfg(test)]
@@ -166,5 +188,53 @@ mod tests {
             load_folder_memory(config.path(), folder),
             FolderMemory::default()
         );
+    }
+
+    #[test]
+    fn a_failed_save_is_an_error_and_is_described() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/goa");
+        // Something that is not a folder where the memory's folder should be.
+        fs::write(config.path().join("folders"), b"in the way").unwrap();
+        let err = save_folder_memory(config.path(), folder, &FolderMemory::default()).unwrap_err();
+        let note = failure_note(folder, &err);
+        assert!(note.contains("/scans/goa"), "{note}");
+        assert!(note.contains(&err.to_string()), "{note}");
+    }
+
+    #[test]
+    fn a_failed_save_deletes_nothing_it_did_not_make() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/goa");
+        let path = memory_path(config.path(), folder);
+        // The rename can't succeed: a folder is where the file should go.
+        fs::create_dir_all(&path).unwrap();
+        // Files someone else put beside it, one at the name the temporary
+        // file used to have.
+        let dir = path.parent().unwrap().to_path_buf();
+        let theirs = [
+            path.with_extension("json.tmp"),
+            dir.join(".memory-someone-else.tmp"),
+        ];
+        for t in &theirs {
+            fs::write(t, b"not ours").unwrap();
+        }
+        let memory = FolderMemory {
+            last_export_folder: Some(PathBuf::from("/exports/goa")),
+            ..FolderMemory::default()
+        };
+        assert!(save_folder_memory(config.path(), folder, &memory).is_err());
+        for t in &theirs {
+            assert_eq!(fs::read(t).unwrap(), b"not ours", "{}", t.display());
+        }
+        // Our own file is left, but emptied: no full copy of the memory
+        // lies about.
+        let ours: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path() != path && !theirs.contains(&e.path()))
+            .collect();
+        assert_eq!(ours.len(), 1, "{ours:?}");
+        assert_eq!(ours[0].metadata().unwrap().len(), 0);
     }
 }

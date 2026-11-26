@@ -386,11 +386,26 @@ fn foreign_tmp_files_are_left_alone() {
     let t2 = with_suffix(&path, ".bak.tmp");
     fs::write(&t1, b"someone else's").unwrap();
     fs::write(&t2, b"also not ours").unwrap();
+    // Names in our own pattern, old, from another run or another machine.
+    let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    let t3 = with_suffix(&path, ".0123456789abcdef.tmp");
+    let t4 = with_suffix(&path, ".bak.0123456789abcdef.tmp");
+    for p in [&t3, &t4] {
+        fs::write(p, b"another run's").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+    }
     let a = fresh();
     save(&path, &a, None).unwrap();
     save(&path, &next(&a), None).unwrap();
     assert!(save_failing_at(&path, &next(&next(&a)), None, SaveStep::ReplaceMain).is_err());
     assert!(matches!(load(&path), Ok(Loaded::Ok(_))));
+    assert_eq!(fs::read(&t3).unwrap(), b"another run's");
+    assert_eq!(fs::read(&t4).unwrap(), b"another run's");
     assert_eq!(fs::read(&t1).unwrap(), b"someone else's");
     assert_eq!(fs::read(&t2).unwrap(), b"also not ours");
 }
@@ -1107,7 +1122,7 @@ fn orphan_is_found_by_fingerprint() {
 }
 
 #[test]
-fn old_leftover_temps_are_removed_by_load() {
+fn old_leftover_temps_are_left_alone_by_load() {
     let (dir, path) = place();
     save(&path, &fresh(), None).unwrap();
     let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
@@ -1132,8 +1147,9 @@ fn old_leftover_temps_are_removed_by_load() {
     fs::write(&recent, b"maybe in use").unwrap();
 
     assert!(matches!(load(&path), Ok(Loaded::Ok(_))));
-    assert!(!old_main.exists());
-    assert!(!old_bak.exists());
+    // The app deletes nothing it did not make this run (S2-B2 rule).
+    assert_eq!(fs::read(&old_main).unwrap(), b"left over");
+    assert_eq!(fs::read(&old_bak).unwrap(), b"left over");
     assert!(recent.exists());
     assert!(foreign.exists());
     assert!(foreign_2.exists());

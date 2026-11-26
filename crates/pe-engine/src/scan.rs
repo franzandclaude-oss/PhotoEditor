@@ -327,7 +327,18 @@ pub fn quick_preview(
     input: &IccProfile,
     max_edge: u32,
 ) -> Result<(u32, u32, Vec<u8>), EngineError> {
-    let mut tiff = TiffSource::open(BufReader::new(File::open(path)?))?;
+    quick_preview_from(File::open(path)?, input, max_edge)
+}
+
+/// [`quick_preview`] on any reader. Only there so a test can count the bytes
+/// a preview reads; the app goes through `quick_preview`.
+#[doc(hidden)]
+pub fn quick_preview_from<R: Read + Seek>(
+    reader: R,
+    input: &IccProfile,
+    max_edge: u32,
+) -> Result<(u32, u32, Vec<u8>), EngineError> {
+    let mut tiff = TiffSource::open(BufReader::new(reader))?;
     let page = tiff
         .pages()
         .iter()

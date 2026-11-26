@@ -2,9 +2,9 @@
 //! profile by hand; the details; where to; and Export.
 
 use crate::export::dialog::{default_export_folder, initial_meta};
-use crate::export::presets::{ExportPreset, default_filename, load_presets, save_preset};
+use crate::export::presets::{ExportPreset, builtin_presets, default_filename};
 use crate::session::{ExportRequest, PhotoView};
-use crate::worker::PhotoId;
+use crate::worker::{ExportPresetAnswer, Job, PhotoId};
 use eframe::egui::{self, Align2, ComboBox, DragValue, RichText};
 use pe_engine::{
     Destination, DestinationNow, EditDoc, EngineError, ExportFormat, ExportSize, ExportSpec,
@@ -12,11 +12,31 @@ use pe_engine::{
 };
 use pe_io::{ExportMeta, parse_filename};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Numbers the requests about presets, across windows, so that an answer
+/// meant for an earlier window is never taken for a later one's.
+static PRESET_TOKENS: AtomicU64 = AtomicU64::new(1);
+
+/// A save of a preset that is out with the worker: what it was about, and
+/// the name saved.
+struct SavingPreset {
+    token: u64,
+    name: String,
+    about: About,
+}
 
 /// The window's state while it is open.
 pub struct ExportWindow {
+    /// The last list known: the built-ins until the worker has listed.
     presets: Vec<ExportPreset>,
     presets_dir: PathBuf,
+    /// The list has still to be asked for.
+    list_wanted: bool,
+    /// The newest list asked for and not yet answered. Cleared when a save
+    /// brings the list, so that an older listing can't undo it.
+    list_token: Option<u64>,
+    saving: Option<SavingPreset>,
     /// The preset last chosen.
     chosen: usize,
     spec: ExportSpec,
@@ -32,7 +52,9 @@ pub struct ExportWindow {
     /// Asking "Replace <name>?" about this file, the one the worker found.
     confirm_replace: Option<SourceStamp>,
     new_preset_name: String,
-    message: Option<String>,
+    /// A line the window shows, with what it was said about, and the
+    /// preset name it is about, if it is about one.
+    message: Option<(String, About, Option<String>)>,
     scan: PathBuf,
     /// The opening of the photo the window was opened for.
     photo: PhotoId,
@@ -40,6 +62,18 @@ pub struct ExportWindow {
     version_count: usize,
     /// The photo's channels after tone when last looked at.
     channels_seen: u8,
+}
+
+/// What a line in the window is about: the name, the folder and the
+/// settings (format, size, profile). When any of them changes the line no
+/// longer applies and goes. The name is as it will be used, without the
+/// spaces around it.
+#[derive(Clone, PartialEq)]
+struct About {
+    folder: PathBuf,
+    file_name: String,
+    spec: ExportSpec,
+    suffix: String,
 }
 
 /// What the window asks for.
@@ -52,7 +86,35 @@ pub enum ExportWindowResult {
         dest: PathBuf,
     },
     Export(ExportRequest),
+    /// List the presets in `dir` (on the worker); the answer goes to
+    /// [`ExportWindow::preset_answers`].
+    ListPresets {
+        dir: PathBuf,
+        token: u64,
+    },
+    /// Save `preset` in `dir` (on the worker); the answer goes to
+    /// [`ExportWindow::preset_answers`].
+    SavePreset {
+        dir: PathBuf,
+        token: u64,
+        preset: ExportPreset,
+    },
     Close,
+}
+
+impl ExportWindowResult {
+    /// The worker job for a request about presets; none for anything else.
+    pub fn into_job(self) -> Option<Job> {
+        match self {
+            ExportWindowResult::ListPresets { dir, token } => {
+                Some(Job::ListExportPresets { dir, token })
+            }
+            ExportWindowResult::SavePreset { dir, token, preset } => {
+                Some(Job::SaveExportPreset { dir, token, preset })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The photo an export is made from, as the window sees it: its scan and
@@ -129,7 +191,8 @@ pub fn profile_label(p: &OutputProfile, photo: ExportPhoto<'_>) -> String {
 impl ExportWindow {
     /// Opens the window for the photo shown in `photo`.
     pub fn new(photo: &PhotoView<'_>, presets_dir: PathBuf) -> Self {
-        let presets = load_presets(&presets_dir);
+        // The built-ins now; the user's come from the worker.
+        let presets = builtin_presets();
         let scan = photo.state.scan_path.clone();
         let names = photo.state.version_names();
         let version_name = names
@@ -148,6 +211,9 @@ impl ExportWindow {
         let first = presets[0].clone();
         let mut window = ExportWindow {
             presets_dir,
+            list_wanted: true,
+            list_token: None,
+            saving: None,
             chosen: 0,
             spec: first.spec.clone(),
             suffix: first.suffix.clone(),
@@ -226,12 +292,23 @@ impl ExportWindow {
         self.channels_seen = now;
     }
 
+    /// Drops the line if what it was about has changed.
+    #[doc(hidden)]
+    pub fn forget_stale_message(&mut self) {
+        if self.message().is_none() {
+            self.message = None;
+        }
+    }
+
     /// Draws the window for `photo`, the photo it was opened for.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         photo: ExportPhoto<'_>,
     ) -> Option<ExportWindowResult> {
+        // A line about something since changed goes for good, so changing
+        // it back doesn't bring the line back.
+        self.forget_stale_message();
         let mut result = None;
         let mut open = true;
         egui::Window::new("Export")
@@ -249,7 +326,136 @@ impl ExportWindow {
         if !open {
             result = Some(ExportWindowResult::Close);
         }
-        result
+        result.or_else(|| self.take_preset_request())
+    }
+
+    /// The request for the preset list, once, as the window opens.
+    #[doc(hidden)]
+    pub fn take_preset_request(&mut self) -> Option<ExportWindowResult> {
+        if !std::mem::take(&mut self.list_wanted) {
+            return None;
+        }
+        let token = PRESET_TOKENS.fetch_add(1, Ordering::Relaxed);
+        self.list_token = Some(token);
+        Some(ExportWindowResult::ListPresets {
+            dir: self.presets_dir.clone(),
+            token,
+        })
+    }
+
+    /// Takes the worker's answers about presets: a list only if it is the
+    /// newest asked for, a save's message only if it is the one out (the
+    /// list a save ends with is taken from any window's). Until then the
+    /// window shows the last list it knew.
+    pub fn preset_answers(&mut self, answers: Vec<ExportPresetAnswer>) {
+        for answer in answers {
+            match answer {
+                ExportPresetAnswer::Listed { token, presets } => {
+                    if self.list_token != Some(token) {
+                        continue;
+                    }
+                    self.list_token = None;
+                    // A list that couldn't be read leaves the one known.
+                    if let Ok(presets) = presets {
+                        self.set_presets(presets);
+                    }
+                }
+                ExportPresetAnswer::Saved { token, result } => {
+                    let Some(saving) = self.saving.take_if(|s| s.token == token) else {
+                        // A save made from an earlier window: its message
+                        // is not this window's, but the list it ends with
+                        // is what is on disk, and newer than any asked for
+                        // before it.
+                        if let Ok(presets) = result {
+                            self.list_token = None;
+                            self.set_presets(presets);
+                        }
+                        continue;
+                    };
+                    // A failure is about the name that was tried; a save
+                    // that worked is about the window as a whole.
+                    let mut about_name = Some(saving.name.clone());
+                    let text = match result {
+                        Ok(presets) => {
+                            about_name = None;
+                            // This list is newer than any asked for before.
+                            self.list_token = None;
+                            self.set_presets(presets);
+                            if let Some(i) = self.presets.iter().position(|p| p.name == saving.name)
+                            {
+                                self.chosen = i;
+                            }
+                            if self.new_preset_name.trim() == saving.name {
+                                self.new_preset_name.clear();
+                            }
+                            format!("Saved the preset \u{201c}{}\u{201d}.", saving.name)
+                        }
+                        Err(err) => format!("Couldn't save the preset: {err}."),
+                    };
+                    // About the window as it was when Save was pressed.
+                    self.message = Some((text, saving.about, about_name));
+                }
+            }
+        }
+    }
+
+    /// Shows `presets`, keeping the one chosen if it is still there.
+    fn set_presets(&mut self, presets: Vec<ExportPreset>) {
+        let chosen = self.presets.get(self.chosen).map(|p| p.name.clone());
+        self.presets = presets;
+        if let Some(i) = chosen.and_then(|n| self.presets.iter().position(|p| p.name == n)) {
+            self.chosen = i;
+        }
+    }
+
+    /// Tests: the names of the presets shown.
+    #[doc(hidden)]
+    pub fn preset_names(&self) -> Vec<String> {
+        self.presets.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// Tests: `name` typed in the preset name box.
+    #[doc(hidden)]
+    pub fn set_preset_name(&mut self, name: &str) {
+        self.new_preset_name = name.to_string();
+    }
+
+    /// Tests: *Save as preset* pressed with `name` typed.
+    #[doc(hidden)]
+    pub fn press_save_preset(&mut self, name: &str) -> Option<ExportWindowResult> {
+        self.new_preset_name = name.to_string();
+        self.save_clicked()
+    }
+
+    /// Whether *Save as preset* can be pressed: not while a save is out.
+    #[doc(hidden)]
+    pub fn save_button_enabled(&self) -> bool {
+        self.saving.is_none()
+    }
+
+    /// Save as preset pressed: the worker saves it, and the answer comes
+    /// back to [`Self::preset_answers`]. One save at a time.
+    fn save_clicked(&mut self) -> Option<ExportWindowResult> {
+        if self.saving.is_some() {
+            return None;
+        }
+        let preset = ExportPreset {
+            name: self.new_preset_name.trim().to_string(),
+            spec: self.spec.clone(),
+            suffix: self.suffix.clone(),
+            builtin: false,
+        };
+        let token = PRESET_TOKENS.fetch_add(1, Ordering::Relaxed);
+        self.saving = Some(SavingPreset {
+            token,
+            name: preset.name.clone(),
+            about: self.about(),
+        });
+        Some(ExportWindowResult::SavePreset {
+            dir: self.presets_dir.clone(),
+            token,
+            preset,
+        })
     }
 
     fn replace_question(&mut self, ui: &mut egui::Ui) -> Option<ExportWindowResult> {
@@ -312,11 +518,11 @@ impl ExportWindow {
                 None
             }
             Ok(DestinationNow::Present(_)) => {
-                self.message = Some(EngineError::TooManyKept(dest.to_path_buf()).to_string());
+                self.say(EngineError::TooManyKept(dest.to_path_buf()).to_string());
                 None
             }
             Ok(DestinationNow::Unusable(why)) | Err(why) => {
-                self.message = Some(why);
+                self.say(why);
                 None
             }
         }
@@ -344,7 +550,29 @@ impl ExportWindow {
     /// Tests: the message the window shows, if any.
     #[doc(hidden)]
     pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
+        self.message
+            .as_ref()
+            .filter(|(_, about, name)| {
+                *about == self.about()
+                    && name
+                        .as_ref()
+                        .is_none_or(|name| *name == self.new_preset_name.trim())
+            })
+            .map(|(text, _, _)| text.as_str())
+    }
+
+    fn about(&self) -> About {
+        About {
+            folder: self.folder.clone(),
+            file_name: self.file_name.trim().to_string(),
+            spec: self.spec.clone(),
+            suffix: self.suffix.clone(),
+        }
+    }
+
+    /// Shows `text`, about the name and settings as they are now.
+    fn say(&mut self, text: String) {
+        self.message = Some((text, self.about(), None));
     }
 
     fn settings(
@@ -543,39 +771,31 @@ impl ExportWindow {
             ui.add(egui::TextEdit::singleline(&mut self.file_name).desired_width(300.0));
         });
 
+        let mut save_asked = None;
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_preset_name)
                     .hint_text("Preset name")
                     .desired_width(160.0),
             );
-            if ui.button("Save as preset").clicked() {
-                let preset = ExportPreset {
-                    name: self.new_preset_name.trim().to_string(),
-                    spec: self.spec.clone(),
-                    suffix: self.suffix.clone(),
-                    builtin: false,
-                };
-                match save_preset(&self.presets_dir, &preset) {
-                    Ok(()) => {
-                        self.presets = load_presets(&self.presets_dir);
-                        if let Some(i) = self.presets.iter().position(|p| p.name == preset.name) {
-                            self.chosen = i;
-                        }
-                        self.message =
-                            Some(format!("Saved the preset \u{201c}{}\u{201d}.", preset.name));
-                        self.new_preset_name.clear();
-                    }
-                    Err(err) => self.message = Some(format!("Couldn't save the preset: {err}.")),
-                }
+            // Greyed while a save is out, as Export is while it checks.
+            let free = self.save_button_enabled();
+            if ui
+                .add_enabled(free, egui::Button::new("Save as preset"))
+                .clicked()
+            {
+                save_asked = self.save_clicked();
+            }
+            if !free {
+                ui.label(RichText::new("Saving…").weak());
             }
         });
-        if let Some(message) = &self.message {
+        if let Some(message) = self.message() {
             ui.label(RichText::new(message).weak());
         }
 
         ui.separator();
-        let mut result = None;
+        let mut result = save_asked;
         ui.horizontal(|ui| {
             let ok = checked.unwrap_or_else(|| photo.check(&self.spec).is_ok())
                 && !self.file_name.trim().is_empty()

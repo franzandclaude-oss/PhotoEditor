@@ -481,3 +481,8 @@ Step 4 is done on both machines.
 - **Gates:** fmt and licences pass. Clippy `-D warnings` failed on Windows only (an unused `use super::*` in the review's `settings_presets/review_acceptance.rs`, used only by its Unix tests); fixed with `#[cfg(unix)]` on that line, no test changed, then passes. `cargo test --workspace`: **1016 passed, 0 failed, 4 ignored**, exactly as worked out, first full run. `remembered_film` passed.
 - **S2-A1 on Windows:** `preset_temp_ownership` 2 passed, `settings` 35 passed (saves, name clashes, forced copies), `preset_pipe` 0 (Unix only). No sharing or access error: Windows moves the temporary file while the save holds it open.
 - **Release:** golden 9 of 9, samples pass (21, 92.6 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.
+
+## The loose ends (Mac, 26 November, code at `e7d1f28`, branch `stage-2-loose-ends`)
+
+- **Gates:** fmt, clippy and licences pass. `cargo test --workspace`: **1075 passed, 0 failed, 9 ignored** (1029 plus 46 new tests; one more, Windows-only, makes 47). In release, golden 9 of 9 and samples pass; `git diff --exit-code crates/pe-engine/tests/golden/` no output. PC expected 1059/0/4 (step 29).
+- Each batch had an in-house independent check (read only), and its findings were fixed before the next (decisions 176 to 187).

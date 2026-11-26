@@ -676,23 +676,57 @@ fn link_at_destination_does_not_reach_the_scan() {
     let before = fs::read(&f.scan.path).unwrap();
     let dest = f.out("dest.tif");
     let scan = f.scan.path.clone();
+    // Whether the link was made: a link that can't be made (Windows
+    // without the right to make symbolic links) leaves the name free, and
+    // then there is nothing to refuse.
+    let made = std::cell::Cell::new(false);
     let soft = || {
         let _ = fs::remove_file(&dest);
         #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&scan, &dest);
+        made.set(std::os::unix::fs::symlink(&scan, &dest).is_ok());
         #[cfg(windows)]
-        let _ = std::os::windows::fs::symlink_file(&scan, &dest);
+        made.set(std::os::windows::fs::symlink_file(&scan, &dest).is_ok());
     };
     let hard = || {
         let _ = fs::remove_file(&dest);
-        let _ = fs::hard_link(&scan, &dest);
+        made.set(fs::hard_link(&scan, &dest).is_ok());
     };
-    for make in [&soft as &dyn Fn(), &hard] {
+    // Each round starts with the name free: a link left from the round
+    // before would be seen by the first check, and the link made after the
+    // last check would never be tried.
+    for (round, make) in [&soft as &dyn Fn(), &hard].into_iter().enumerate() {
+        let _ = fs::remove_file(&dest);
+        made.set(false);
+        let ran = std::cell::Cell::new(false);
+        let hook = || {
+            ran.set(true);
+            make();
+        };
         let hooks = ExportHooks {
-            after_second_check: Some(make),
+            after_second_check: Some(&hook),
             ..ExportHooks::default()
         };
-        let _ = hooked(&f, &dest, &hooks);
+        let got = hooked(&f, &dest, &hooks);
+        assert!(ran.get(), "round {round}: the hook never ran: {got:?}");
+        #[cfg(unix)]
+        {
+            assert!(made.get(), "round {round}: the link was not made");
+            // Either link is found at the name by the final move, which
+            // leaves it there rather than replacing it.
+            assert!(
+                matches!(got, Err(EngineError::DestinationChanged { .. })),
+                "round {round}: {got:?}"
+            );
+        }
+        // A link put at the name after the last check is not exported
+        // over: the final move fails, and the export says so.
+        #[cfg(not(unix))]
+        if made.get() {
+            assert!(
+                got.is_err(),
+                "round {round}: the export went through: {got:?}"
+            );
+        }
         assert!(f.scan.path.exists());
         assert_eq!(fs::read(&f.scan.path).unwrap(), before);
     }

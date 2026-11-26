@@ -110,7 +110,7 @@ impl DiskControl {
 /// Holds back or fails the worker's jobs, by kind, and counts them.
 #[derive(Default)]
 pub struct JobControl {
-    gates: [Gate; 10],
+    gates: [Gate; 13],
     held: Mutex<Vec<JobKind>>,
     failing: Mutex<Vec<(JobKind, String)>>,
     /// The `n`th job of a kind (counting from 0) fails, whatever else.
@@ -118,6 +118,22 @@ pub struct JobControl {
     seen: Mutex<Vec<JobKind>>,
     /// Run once, on the load thread, after the next band of rows is read.
     at_band: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// How many threads the worker's pools get in tests. Not the machine's
+/// cores less one: a test that holds one job and waits for another to run
+/// (a list asked for, then a save) needs a second thread, and a two-core
+/// machine has only one. `PE_TEST_POOL_THREADS` forces another number, to
+/// show that no test needs more than it should.
+fn pool_threads() -> Option<usize> {
+    let forced =
+        std::env::var("PE_TEST_POOL_THREADS")
+            .ok()
+            .map(|n| match n.trim().parse::<usize>() {
+                Ok(count) if count > 0 => count,
+                _ => panic!("PE_TEST_POOL_THREADS must be a whole number above 0, not {n:?}"),
+            });
+    Some(forced.unwrap_or(4))
 }
 
 fn slot(kind: JobKind) -> usize {
@@ -132,6 +148,9 @@ fn slot(kind: JobKind) -> usize {
         JobKind::Sample => 7,
         JobKind::ListPresets => 8,
         JobKind::SavePreset => 9,
+        JobKind::ListFolder => 10,
+        JobKind::ListExportPresets => 11,
+        JobKind::SaveExportPreset => 12,
     }
 }
 
@@ -218,6 +237,7 @@ impl JobControl {
             })),
             // A load that has to wait for memory gives up quickly.
             memory_wait: Some(Duration::from_secs(3)),
+            tile_threads: pool_threads(),
             ..WorkerHooks::default()
         }
     }
@@ -370,7 +390,19 @@ impl World {
     }
 
     /// Pumps, in real time, until `ready`.
-    pub fn settle(&mut self, what: &str, mut ready: impl FnMut(&World) -> bool) {
+    pub fn settle(&mut self, what: &str, ready: impl FnMut(&World) -> bool) {
+        self.settle_with(what, ready, |_| String::new());
+    }
+
+    /// Like [`Self::settle`]; on a timeout the panic message also carries
+    /// what `more` says (for a test that wants to show what it was
+    /// looking at).
+    pub fn settle_with(
+        &mut self,
+        what: &str,
+        mut ready: impl FnMut(&World) -> bool,
+        more: impl FnOnce(&World) -> String,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.pump();
@@ -380,11 +412,12 @@ impl World {
             if Instant::now() >= deadline {
                 let view = self.session.view();
                 panic!(
-                    "timed out waiting for {what}; queue: {:?}; banners: {:?}; refusal: {:?}; dirty: {:?}",
+                    "timed out waiting for {what}; queue: {:?}; banners: {:?}; refusal: {:?}; dirty: {:?}\n{}",
                     view.queue,
                     view.banners,
                     view.refusal,
                     view.photo.map(|p| p.state.dirty()),
+                    more(self),
                 );
             }
             std::thread::sleep(Duration::from_millis(2));

@@ -40,6 +40,19 @@ impl Geometry {
         }
     }
 
+    /// Output pixel that source pixel (x, y) lands at: the inverse of
+    /// [`Geometry::source_of`].
+    pub fn output_of(&self, x: u32, y: u32, src_w: u32, src_h: u32) -> (u32, u32) {
+        let last_col = src_w.saturating_sub(1);
+        let last_row = src_h.saturating_sub(1);
+        match self.turns() {
+            0 => (x, y),
+            1 => (last_row.saturating_sub(y), x),
+            2 => (last_col.saturating_sub(x), last_row.saturating_sub(y)),
+            _ => (y, last_col.saturating_sub(x)),
+        }
+    }
+
     /// Source pixel that lands at output (x, y).
     ///
     /// `(x, y)` must lie inside [`Geometry::output_size`]; outside it the

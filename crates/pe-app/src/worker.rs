@@ -28,9 +28,15 @@
 use crate::before_after::Stream;
 use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
-use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
+use crate::export::folder_memory::{
+    FolderMemory, failure_note, load_folder_memory, save_folder_memory,
+};
+use crate::export::presets::{
+    ExportPreset, load_presets as load_export_presets, save_preset as save_export_preset,
+};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
+use crate::strip::listing::try_list_scans;
 use crate::strip::thumbs::{Thumb, make_thumb};
 use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
 use base64::Engine as _;
@@ -80,6 +86,16 @@ pub struct LoadedPhoto {
     pub notice: Option<Notice>,
     /// What the app remembers about the scan's folder.
     pub remembered: FolderMemory,
+}
+
+/// A folder's scans as the worker listed them for the strip.
+#[derive(Debug)]
+pub struct Listing {
+    pub folder: PathBuf,
+    /// The token the listing was asked for with.
+    pub token: u64,
+    /// The scans in natural order, or why the folder couldn't be read.
+    pub scans: Result<Vec<PathBuf>, String>,
 }
 
 /// Work for the background.
@@ -198,6 +214,35 @@ pub enum Job {
     /// Write `preset` into the Presets folder, never replacing a file
     /// there. `token` is handed back with the result.
     SavePreset { token: u64, preset: SettingsPreset },
+    /// List the scans in `folder` for the strip, so that the window reads no
+    /// folder. The answer is kept for [`Worker::take_listings`], with
+    /// `token`, so that only the newest one asked for counts.
+    ListFolder { folder: PathBuf, token: u64 },
+    /// List the export presets in `dir`, so that the export window reads no
+    /// file. The answer is kept for [`Worker::take_export_preset_answers`].
+    ListExportPresets { dir: PathBuf, token: u64 },
+    /// Save `preset` in `dir` (never a built-in's name, never a spec that
+    /// fails the check), and list the presets again if it was saved.
+    SaveExportPreset {
+        dir: PathBuf,
+        token: u64,
+        preset: ExportPreset,
+    },
+}
+
+/// The worker's answer about export presets, for the export window.
+#[derive(Debug)]
+pub enum ExportPresetAnswer {
+    /// The list asked for with `token`: the built-ins, then the user's.
+    Listed {
+        token: u64,
+        presets: Result<Vec<ExportPreset>, String>,
+    },
+    /// The save asked for with `token`: the list as it is now, or why not.
+    Saved {
+        token: u64,
+        result: Result<Vec<ExportPreset>, String>,
+    },
 }
 
 /// The radius of a sample: a 5 × 5 average, at the level on screen.
@@ -361,6 +406,9 @@ pub enum JobKind {
     Sample,
     ListPresets,
     SavePreset,
+    ListFolder,
+    ListExportPresets,
+    SaveExportPreset,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -711,6 +759,10 @@ struct Shared {
     load_wanted: Condvar,
     tiles: Mutex<Streams>,
     thumbs: Mutex<Thumbs>,
+    /// Folder listings made for the strip, not yet taken.
+    listings: Mutex<Vec<Listing>>,
+    /// Answers about export presets, not yet taken.
+    export_presets: Mutex<Vec<ExportPresetAnswer>>,
     histograms: Mutex<Histograms>,
     markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
@@ -722,6 +774,10 @@ struct Shared {
     /// The newest folder-memory write made for each folder. Held while
     /// writing, so the writes to one folder happen in order.
     folder_writes: Mutex<HashMap<PathBuf, u64>>,
+    /// Held across save-or-list, then post, for export presets, so the
+    /// answers are posted in the order the disk changed: a listing made
+    /// before a save is never posted after that save's answer.
+    export_preset_io: Mutex<()>,
 }
 
 impl Shared {
@@ -805,6 +861,8 @@ impl Worker {
             load_wanted: Condvar::new(),
             tiles: Mutex::new(Streams::default()),
             thumbs: Mutex::new(Thumbs::default()),
+            listings: Mutex::new(Vec::new()),
+            export_presets: Mutex::new(Vec::new()),
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
@@ -813,6 +871,7 @@ impl Worker {
             tiles_skipped: AtomicU64::new(0),
             screen_path: Mutex::new(None),
             folder_writes: Mutex::new(HashMap::new()),
+            export_preset_io: Mutex::new(()),
         });
         let for_loads = Arc::clone(&shared);
         // If the thread cannot be started, loads are never answered; the
@@ -984,8 +1043,12 @@ impl Worker {
                     }
                     // Not being remembered is no reason to bother the
                     // user: the folder simply starts from the defaults.
-                    if save_folder_memory(&shared.dirs.config, &folder, &memory).is_ok() {
-                        written.insert(folder, seq);
+                    // It goes in the log, so it isn't lost without a trace.
+                    match save_folder_memory(&shared.dirs.config, &folder, &memory) {
+                        Ok(()) => {
+                            written.insert(folder, seq);
+                        }
+                        Err(err) => eprintln!("{}", failure_note(&folder, &err)),
                     }
                 });
             }
@@ -1075,6 +1138,47 @@ impl Worker {
                         .before_job(JobKind::SavePreset, token)
                         .and_then(|()| save_preset(&preset_folder(&shared.dirs), &preset));
                     shared.send(Done::PresetSaved { token, result });
+                });
+            }
+            Job::ListFolder { folder, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let scans = shared
+                        .before_job(JobKind::ListFolder, token)
+                        .and_then(|()| try_list_scans(&folder).map_err(|err| err.to_string()));
+                    lock(&shared.listings).push(Listing {
+                        folder,
+                        token,
+                        scans,
+                    });
+                    (shared.wake)();
+                });
+            }
+            Job::ListExportPresets { dir, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let held = shared.before_job(JobKind::ListExportPresets, token);
+                    // One lock from listing to posting (after any test
+                    // hold, which must not stop other jobs).
+                    let _order = lock(&shared.export_preset_io);
+                    let presets = held.map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets)
+                        .push(ExportPresetAnswer::Listed { token, presets });
+                    (shared.wake)();
+                });
+            }
+            Job::SaveExportPreset { dir, token, preset } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let held = shared.before_job(JobKind::SaveExportPreset, token);
+                    // One lock from writing to posting, so a slower save
+                    // cannot post its older list after a newer answer.
+                    let _order = lock(&shared.export_preset_io);
+                    let result = held
+                        .and_then(|()| save_export_preset(&dir, &preset).map_err(|e| e.to_string()))
+                        .map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets).push(ExportPresetAnswer::Saved { token, result });
+                    (shared.wake)();
                 });
             }
             Job::DisplayProfile { monitor, source } => {
@@ -1267,6 +1371,16 @@ impl Worker {
             thumbs.wanted = wanted;
         }
         dispatch_thumbs(&self.shared);
+    }
+
+    /// The export-preset answers made since last asked.
+    pub fn take_export_preset_answers(&self) -> Vec<ExportPresetAnswer> {
+        std::mem::take(&mut lock(&self.shared.export_presets))
+    }
+
+    /// The folder listings made since last asked.
+    pub fn take_listings(&self) -> Vec<Listing> {
+        std::mem::take(&mut lock(&self.shared.listings))
     }
 
     /// The thumbnails made since last asked.

@@ -664,12 +664,23 @@ impl PhotoState {
     /// nor make every edit look like a change. A change that changes
     /// nothing is not an edit.
     pub fn edit(&mut self, f: impl FnOnce(&mut EditDoc)) {
+        self.apply_edit(f, |history, doc| history.commit(doc));
+    }
+
+    /// The part `edit` and `edit_dragging` share: apply `f` to a copy, make
+    /// the tone valid, and only if something changed note a tone edit, hand
+    /// the new document to `commit` and bump the revision.
+    fn apply_edit(
+        &mut self,
+        f: impl FnOnce(&mut EditDoc),
+        commit: impl FnOnce(&mut History<EditDoc>, EditDoc),
+    ) {
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
         doc.tone.make_valid();
         if doc != **self.doc() {
             self.tone_edited |= doc.tone != self.doc().tone;
-            self.history_mut().commit(doc);
+            commit(self.history_mut(), doc);
             self.revision += 1;
         }
     }
@@ -684,14 +695,7 @@ impl PhotoState {
     /// with the same `tag` share one undo step until [`PhotoState::end_drag`]
     /// (or an undo, a redo or any other edit).
     pub fn edit_dragging(&mut self, tag: &'static str, f: impl FnOnce(&mut EditDoc)) {
-        let mut doc = (**self.doc()).clone();
-        f(&mut doc);
-        doc.tone.make_valid();
-        if doc != **self.doc() {
-            self.tone_edited |= doc.tone != self.doc().tone;
-            self.history_mut().commit_coalesced(doc, tag);
-            self.revision += 1;
-        }
+        self.apply_edit(f, |history, doc| history.commit_coalesced(doc, tag));
     }
 
     /// The drag is over: what it did stays as one undo step, or none if it

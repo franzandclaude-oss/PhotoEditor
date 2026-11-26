@@ -6,17 +6,36 @@ use std::path::{Path, PathBuf};
 /// The `*.tif` / `*.tiff` files in `folder` (any letter case), in natural
 /// order. Nothing else: no subfolders, no edits files.
 pub fn list_scans(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
+    try_list_scans(folder).unwrap_or_default()
+}
+
+/// Like [`list_scans`], but a folder that can't be read is an error, not an
+/// empty list: a folder that is briefly out of reach must not empty the
+/// strip.
+pub fn try_list_scans(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(folder)?;
     let mut scans: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        // A file, or a link to one; never a folder, whatever its name.
-        .filter(|path| is_tiff(path) && path.is_file())
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !is_tiff(&path) {
+                return None;
+            }
+            // A file, or a link to one; never a folder, whatever its name.
+            // The entry's own type comes with the listing; only a link
+            // needs a second look, at what it points to.
+            let is_file = match entry.file_type() {
+                Ok(kind) if kind.is_file() => true,
+                Ok(kind) if kind.is_symlink() => path.is_file(),
+                Ok(_) => false,
+                // Unsure: ask the long way, as before.
+                Err(_) => path.is_file(),
+            };
+            is_file.then_some(path)
+        })
         .collect();
     scans.sort_by(|a, b| natural_cmp(&name(a), &name(b)));
-    scans
+    Ok(scans)
 }
 
 fn name(path: &Path) -> String {
@@ -111,6 +130,21 @@ mod tests {
             ["a_1.tiff", "a_2.TIF", "a_10.tif"]
         );
         assert!(list_scans(&dir.path().join("missing")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strip_treats_links_by_what_they_point_to() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("real.tif"), b"x").unwrap();
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        symlink(dir.path().join("real.tif"), dir.path().join("to_file.tif")).unwrap();
+        symlink(dir.path().join("folder"), dir.path().join("to_dir.tif")).unwrap();
+        symlink(dir.path().join("gone.tif"), dir.path().join("broken.tif")).unwrap();
+        // A link whose name is not a scan's is no scan, whatever it holds.
+        symlink(dir.path().join("real.tif"), dir.path().join("to_file.jpg")).unwrap();
+        assert_eq!(names(&list_scans(dir.path())), ["real.tif", "to_file.tif"]);
     }
 
     #[test]

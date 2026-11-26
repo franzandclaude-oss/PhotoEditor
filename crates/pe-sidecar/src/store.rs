@@ -17,7 +17,7 @@ use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -31,8 +31,6 @@ const HEALS_DIR: &str = "heals/";
 const RETRIES: u32 = 5;
 const RETRY_WAIT: Duration = Duration::from_millis(100);
 
-/// A leftover temporary file of ours is removed once it is this old.
-const TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Random hex digits in a temporary file's name.
 const TEMP_HEX_DIGITS: usize = 16;
 
@@ -92,7 +90,11 @@ fn is_held(err: &io::Error) -> bool {
         )
 }
 
-fn retrying<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+/// Runs `step`, and runs it again (up to `RETRIES` more times, `RETRY_WAIT`
+/// apart) while it fails only because another program is holding a file.
+/// Any other error comes back at once. Public so that other files of ours
+/// that are written and renamed follow the same rule.
+pub fn retrying<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut tries = 0;
     loop {
         match step() {
@@ -262,10 +264,9 @@ pub enum Loaded {
 ///    anything else → `Err(Corrupt)`. If neither file exists the error is
 ///    `Os` of kind not-found, which means "this photo has no sidecar".
 ///
-/// Also removes this sidecar's own leftover temporary files once they are
-/// more than a day old.
+/// Leftover temporary files of a save that was cut short are never touched
+/// here: the app deletes only the temporary file it made itself.
 pub fn load(path: &Path) -> Result<Loaded, SidecarError> {
-    remove_old_temps(path);
     let main = match read_one(path) {
         Ok(sidecar) => return Ok(Loaded::Ok(sidecar)),
         Err(SidecarError::Corrupt) => SidecarError::Corrupt,
@@ -321,58 +322,6 @@ pub fn find_orphan(folder: &Path, fp: &Fingerprint) -> Option<PathBuf> {
         .find(|path| read_one(path).is_ok_and(|sidecar| matches(&sidecar, fp)))
 }
 
-/// Whether `name` is one of the temporary files [`save`] makes for the
-/// sidecar called `sidecar_name`: `<sidecar>.<16 hex digits>.tmp` or
-/// `<sidecar>.bak.<16 hex digits>.tmp`.
-fn is_own_temp(name: &str, sidecar_name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(sidecar_name) else {
-        return false;
-    };
-    let rest = rest.strip_prefix(".bak").unwrap_or(rest);
-    rest.strip_prefix('.')
-        .and_then(|rest| rest.strip_suffix(".tmp"))
-        .is_some_and(|hex| {
-            hex.len() == TEMP_HEX_DIGITS
-                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
-}
-
-/// Removes what a save that was cut short (a crash, a power cut) left
-/// behind. Only files with our own kind of name, and only old ones: a
-/// recent one may belong to a save that is running. Failures are ignored;
-/// the next load tries again.
-fn remove_old_temps(path: &Path) {
-    let Some(sidecar_name) = path.file_name().and_then(|name| name.to_str()) else {
-        return;
-    };
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|name| is_own_temp(name, sidecar_name))
-        {
-            continue;
-        }
-        let old = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > TEMP_MAX_AGE);
-        if old {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
 // ----------------------------------------------------------------- copies
 
 /// Length and blake3 of a file: what "the same content" means here.
@@ -389,16 +338,51 @@ fn holds(path: &Path, content: (u64, blake3::Hash)) -> bool {
 }
 
 /// Copies `from` to `to`, which must not exist, and makes sure the copy is
-/// on the disk. A copy that fails part-way is removed again.
+/// on the disk. A copy that fails part-way is emptied through its own
+/// handle and left, not removed by name: a file put at that name in the
+/// meantime would be deleted instead (S2-A1). The empty file keeps its name
+/// taken, so the next kept copy goes under the next free name.
 fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
-    let mut source = File::open(from)?;
-    let mut copy = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let written = io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+    copy_new_from(|| File::open(from), to, || {})
+}
+
+/// As [`copy_new`], with the source given as something that opens it. The
+/// source is opened (and waited for) before the copy is made, so a source
+/// that cannot be opened leaves nothing behind. `created` runs as soon as
+/// the copy exists, before anything can fail, so the caller can register it.
+fn copy_new_from<R: Read>(
+    mut open: impl FnMut() -> io::Result<R>,
+    to: &Path,
+    created: impl FnOnce(),
+) -> io::Result<()> {
+    let mut first = Some(retrying(&mut open)?);
+    // Another program holding the copy is waited for, as elsewhere; each
+    // try starts the copy again in the same file.
+    let mut copy = retrying(|| new_file(to))?;
+    created();
+    let written = retrying(|| {
+        let mut source = match first.take() {
+            Some(source) => source,
+            None => open()?,
+        };
+        fill(&mut copy, &mut source)
+    });
     if written.is_err() {
-        drop(copy);
-        let _ = fs::remove_file(to);
+        let _ = copy.set_len(0);
     }
     written
+}
+
+fn new_file(to: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(to)
+}
+
+/// Makes `copy` hold exactly what `source` gives, on the disk.
+fn fill(copy: &mut File, source: &mut impl Read) -> io::Result<()> {
+    copy.set_len(0)?;
+    copy.seek(SeekFrom::Start(0))?;
+    io::copy(source, copy)?;
+    copy.sync_all()
 }
 
 /// The first `n` for which neither `.replaced[.n]` nor its `.bak` exists,
@@ -427,7 +411,7 @@ fn keep_main(path: &Path) -> io::Result<PathBuf> {
         return Ok(same);
     }
     let name = replaced(path, free);
-    retrying(|| copy_new(path, &name))?;
+    copy_new(path, &name)?;
     Ok(name)
 }
 
@@ -449,7 +433,7 @@ fn keep_backup(path: &Path, kept_main: Option<&Path>) -> io::Result<()> {
         Some(beside_main) if !beside_main.exists() => beside_main,
         _ => backup_of(&replaced(path, free)),
     };
-    retrying(|| copy_new(&backup, &name))
+    copy_new(&backup, &name)
 }
 
 /// Renames an existing sidecar to `<path>.replaced` (or `.replaced.2`,
@@ -732,8 +716,7 @@ fn save_with(
                 path,
                 &format!(".bak.{}.tmp", random_hex(TEMP_HEX_DIGITS / 2)),
             );
-            retrying(|| copy_new(path, &name))?;
-            temps.0.push(name.clone());
+            copy_new_from(|| File::open(path), &name, || temps.0.push(name.clone()))?;
             Some(name)
         }
         Found::Nothing | Found::NotOurs => None,
@@ -756,4 +739,165 @@ fn save_with(
     temps.done_with(&temp);
     sync_folder(path);
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_is_not_a_held_file_is_not_tried_again() {
+        let mut calls = 0;
+        let result: io::Result<()> = retrying(|| {
+            calls += 1;
+            Err(io::Error::new(ErrorKind::PermissionDenied, "no"))
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_step_that_works_is_run_once() {
+        let mut calls = 0;
+        let result = retrying(|| {
+            calls += 1;
+            Ok(calls)
+        });
+        assert_eq!(result.unwrap(), 1);
+    }
+
+    /// Windows says "held by another program" with these codes; the step
+    /// is tried again, up to RETRIES more times, then the error stands.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_is_tried_again_then_the_error_stands() {
+        let mut calls = 0;
+        let result: io::Result<()> = retrying(|| {
+            calls += 1;
+            Err(io::Error::from_raw_os_error(32))
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(calls, RETRIES + 1);
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Gives some bytes, then (after `during` has run) an error.
+    struct Breaks<'a> {
+        sent: bool,
+        during: Option<Box<dyn FnOnce() + 'a>>,
+    }
+
+    impl Read for Breaks<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.sent {
+                self.sent = true;
+                buf[..4].copy_from_slice(b"part");
+                return Ok(4);
+            }
+            if let Some(during) = self.during.take() {
+                during();
+            }
+            Err(io::Error::other("made to fail mid-copy"))
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_is_emptied_and_left_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let mut source = Some(Breaks {
+            sent: false,
+            during: None,
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || {}).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"");
+    }
+
+    /// An ordinary file put at the copy's name while it was being made
+    /// is not ours to delete.
+    #[test]
+    fn a_file_swapped_in_during_a_failed_copy_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let swap = to.clone();
+        let mut source = Some(Breaks {
+            sent: false,
+            during: Some(Box::new(move || {
+                fs::rename(&swap, swap.with_extension("moved")).unwrap();
+                fs::write(&swap, b"someone else's").unwrap();
+            })),
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || {}).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"someone else's");
+    }
+
+    /// The emptied leftover keeps its name taken, so the next kept copy
+    /// goes under the next free name and the original is untouched.
+    #[test]
+    fn an_emptied_leftover_does_not_block_the_next_kept_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("Roll.tif.pedit");
+        fs::write(&main, b"the original").unwrap();
+        let leftover = replaced(&main, 1);
+        let mut source = Some(Breaks {
+            sent: false,
+            during: None,
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &leftover, || {}).is_err());
+
+        let kept = keep_main(&main).unwrap();
+        assert_eq!(kept, replaced(&main, 2));
+        assert_eq!(fs::read(&kept).unwrap(), b"the original");
+        assert_eq!(fs::read(&main).unwrap(), b"the original");
+        assert_eq!(fs::read(&leftover).unwrap(), b"");
+        // Asked again, it reuses that copy and does not make another.
+        assert_eq!(keep_main(&main).unwrap(), kept);
+    }
+
+    /// A retried fill leaves exactly the source, even after a longer
+    /// earlier partial write.
+    #[test]
+    fn a_second_fill_leaves_exactly_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut copy = new_file(&dir.path().join("copy")).unwrap();
+        fill(&mut copy, &mut &b"a much longer first try"[..]).unwrap();
+        fill(&mut copy, &mut &b"short"[..]).unwrap();
+        drop(copy);
+        assert_eq!(fs::read(dir.path().join("copy")).unwrap(), b"short");
+    }
+
+    #[test]
+    fn a_source_that_will_not_open_creates_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let mut created = false;
+        let result = copy_new_from(
+            || -> io::Result<&[u8]> { Err(io::Error::other("no")) },
+            &to,
+            || created = true,
+        );
+        assert!(result.is_err());
+        assert!(!to.exists());
+        assert!(!created);
+    }
+
+    /// The copy is announced as soon as it exists, so a failing copy can
+    /// still be registered for removal.
+    #[test]
+    fn the_copy_is_announced_before_it_can_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let mut created = false;
+        let mut source = Some(Breaks {
+            sent: false,
+            during: None,
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || created = true).is_err());
+        assert!(created);
+    }
 }

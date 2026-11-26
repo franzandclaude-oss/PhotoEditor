@@ -844,3 +844,282 @@ fn a_greyscale_preset_on_a_colour_photo_is_refused_not_changed() {
         );
     }
 }
+
+/// The window's line about a name is about that name, in that folder, with
+/// those settings. Changing any of them takes the line away; pressing
+/// Export again on the same bad name says it again.
+#[test]
+fn the_windows_message_goes_when_what_it_was_about_changes() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let folder = scan.parent().unwrap().to_path_buf();
+    let name = scan.file_name().unwrap().to_string_lossy().into_owned();
+    let out = exports_dir(&w);
+
+    // The scan's own name: refused, and the window says why.
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    let said = window.message().map(str::to_string);
+    assert!(said.is_some(), "no message for the scan's own name");
+    // Unchanged name, pressed again: said again.
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert_eq!(window.message().map(str::to_string), said);
+
+    // The name changes: the line goes.
+    window.set_destination(&folder, "other.tif");
+    assert_eq!(window.message(), None, "name changed");
+
+    // The folder changes.
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    window.set_destination(&out, &name);
+    assert_eq!(window.message(), None, "folder changed");
+
+    // The settings change (size, profile, format all live in the spec).
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    let mut spec = window.spec().clone();
+    spec.size = ExportSize::LongEdgePx(100);
+    window.set_spec(spec);
+    assert_eq!(window.message(), None, "size changed");
+}
+
+/// Spaces round the name don't change what the line is about: `dest()`
+/// trims them, so the same file is meant. And a line that has gone because
+/// the name changed stays gone when the name is changed back.
+#[test]
+fn the_windows_message_ignores_spaces_round_the_name_and_goes_for_good() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let folder = scan.parent().unwrap().to_path_buf();
+    let name = scan.file_name().unwrap().to_string_lossy().into_owned();
+
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    // A trailing space: the same name, the same line.
+    window.set_destination(&folder, &format!("{name} "));
+    window.forget_stale_message();
+    assert!(window.message().is_some(), "a space hid the line");
+
+    // A different name takes the line away for good.
+    window.set_destination(&folder, "other.tif");
+    window.forget_stale_message();
+    window.set_destination(&folder, &name);
+    assert_eq!(window.message(), None, "the line came back");
+}
+
+// ---- the preset list and Save as preset go through the worker ----
+
+use pe_app::export::presets::{ExportPreset, builtin_presets, save_preset};
+use pe_app::worker::ExportPresetAnswer;
+
+fn presets_dir(w: &World) -> PathBuf {
+    w.root.path().join("Export Presets")
+}
+
+fn user_preset(name: &str) -> ExportPreset {
+    ExportPreset {
+        name: name.into(),
+        spec: tiff(),
+        suffix: " mine".into(),
+        builtin: false,
+    }
+}
+
+/// Hands a request the window made to the worker, waits for the answer and
+/// gives it back to the window.
+fn ask_worker(w: &mut World, window: &mut ExportWindow, asked: ExportWindowResult) {
+    let job = asked.into_job().expect("a request about presets");
+    w.session.worker().submit(job);
+    let mut answers = Vec::new();
+    w.settle("the presets answer", |w| {
+        answers.extend(w.session.worker().take_export_preset_answers());
+        !answers.is_empty()
+    });
+    window.preset_answers(answers);
+}
+
+fn names(window: &ExportWindow) -> Vec<String> {
+    window.preset_names()
+}
+
+#[test]
+fn the_preset_list_arrives_from_the_worker() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    save_preset(&presets_dir(&w), &user_preset("Contact sheet")).unwrap();
+    let mut window = window(&w);
+    // Opening reads nothing: the built-ins are all there is, for now.
+    let built_in: Vec<String> = builtin_presets().into_iter().map(|p| p.name).collect();
+    assert_eq!(names(&window), built_in);
+
+    let asked = window
+        .take_preset_request()
+        .expect("the window asked for the list");
+    assert!(window.take_preset_request().is_none(), "asked only once");
+    ask_worker(&mut w, &mut window, asked);
+    assert_eq!(w.jobs.count(JobKind::ListExportPresets), 1);
+    let mut expected = built_in;
+    expected.push("Contact sheet".into());
+    assert_eq!(names(&window), expected);
+}
+
+#[test]
+fn saving_a_preset_reports_through_the_worker_answer() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let asked = window.press_save_preset("  Web  ").unwrap();
+    // Nothing is written on this thread, and nothing is said yet.
+    assert!(!presets_dir(&w).exists());
+    assert_eq!(window.message(), None);
+    ask_worker(&mut w, &mut window, asked);
+    assert_eq!(w.jobs.count(JobKind::SaveExportPreset), 1);
+    assert_eq!(
+        window.message(),
+        Some("Saved the preset \u{201c}Web\u{201d}.")
+    );
+    assert!(names(&window).contains(&"Web".to_string()));
+    assert!(presets_dir(&w).join("Web.json").is_file());
+}
+
+#[test]
+fn a_failed_save_says_why_and_leaves_the_list_alone() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    save_preset(&presets_dir(&w), &user_preset("Kept")).unwrap();
+    let mut window = window(&w);
+    let asked = window.take_preset_request().unwrap();
+    ask_worker(&mut w, &mut window, asked);
+    let before = names(&window);
+
+    // The worker can't do it.
+    w.jobs.fail(JobKind::SaveExportPreset, "the disk is full");
+    let asked = window.press_save_preset("Web").unwrap();
+    ask_worker(&mut w, &mut window, asked);
+    assert_eq!(
+        window.message(),
+        Some("Couldn't save the preset: the disk is full.")
+    );
+    assert_eq!(names(&window), before);
+    w.jobs.heal(JobKind::SaveExportPreset);
+
+    // The save itself refuses: a built-in's name.
+    let asked = window.press_save_preset(&before[0]).unwrap();
+    ask_worker(&mut w, &mut window, asked);
+    assert!(
+        window
+            .message()
+            .is_some_and(|m| m.starts_with("Couldn't save the preset:")),
+        "{:?}",
+        window.message()
+    );
+    assert_eq!(names(&window), before);
+}
+
+/// "Couldn't save the preset" is about the name that was tried.
+#[test]
+fn a_failed_save_message_goes_when_the_preset_name_changes() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    w.jobs.fail(JobKind::SaveExportPreset, "the disk is full");
+    let asked = window.press_save_preset("Web").unwrap();
+    ask_worker(&mut w, &mut window, asked);
+    assert!(window.message().is_some());
+    // The same name with spaces round it: still that name.
+    window.set_preset_name(" Web ");
+    assert!(window.message().is_some());
+    window.set_preset_name("Web 2");
+    assert_eq!(window.message(), None);
+    // Back to the old name: gone for good.
+    window.forget_stale_message();
+    window.set_preset_name("Web");
+    assert_eq!(window.message(), None);
+}
+
+#[test]
+fn a_list_that_was_asked_before_a_save_does_not_undo_it() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let list = window.take_preset_request().unwrap();
+    w.jobs.hold(JobKind::ListExportPresets);
+    w.session
+        .worker()
+        .submit(list.into_job().expect("a request about presets"));
+    w.settle("the list to start", |w| {
+        w.jobs.waiting(JobKind::ListExportPresets) == 1
+    });
+
+    let save = window.press_save_preset("Web").unwrap();
+    ask_worker(&mut w, &mut window, save);
+    assert!(names(&window).contains(&"Web".to_string()));
+
+    // The older listing, made without "Web", lands late.
+    w.jobs.release(JobKind::ListExportPresets);
+    let mut answers: Vec<ExportPresetAnswer> = Vec::new();
+    w.settle("the late list", |w| {
+        answers.extend(w.session.worker().take_export_preset_answers());
+        !answers.is_empty()
+    });
+    window.preset_answers(answers);
+    assert!(names(&window).contains(&"Web".to_string()));
+}
+
+/// A save made from a window that has since closed: the next window, whose
+/// own list was made before the save landed, still ends up showing the
+/// saved preset, but not the old window's message.
+#[test]
+fn an_older_list_does_not_hide_a_save_from_an_earlier_window() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut first = window(&w);
+    let save = first.press_save_preset("Web").unwrap();
+    let save = save.into_job().expect("a request about presets");
+    drop(first);
+
+    let mut second = window(&w);
+    let list = second.take_preset_request().unwrap();
+    // Its list is answered, without "Web"...
+    ask_worker(&mut w, &mut second, list);
+    assert!(!names(&second).contains(&"Web".to_string()));
+    // ...and then the first window's save lands.
+    w.session.worker().submit(save);
+    let mut answers: Vec<ExportPresetAnswer> = Vec::new();
+    w.settle("the save's answer", |w| {
+        answers.extend(w.session.worker().take_export_preset_answers());
+        !answers.is_empty()
+    });
+    second.preset_answers(answers);
+    assert!(names(&second).contains(&"Web".to_string()));
+    assert_eq!(second.message(), None);
+}
+
+#[test]
+fn save_as_preset_is_off_while_a_save_is_out() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    assert!(window.save_button_enabled());
+    let save = window.press_save_preset("Web").unwrap();
+    assert!(!window.save_button_enabled());
+    // A press meanwhile asks for nothing.
+    assert!(window.press_save_preset("Web 2").is_none());
+    ask_worker(&mut w, &mut window, save);
+    assert!(window.save_button_enabled());
+}
