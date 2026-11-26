@@ -120,6 +120,18 @@ pub struct JobControl {
     at_band: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// How many threads the worker's pools get in tests. Not the machine's
+/// cores less one: a test that holds one job and waits for another to run
+/// (a list asked for, then a save) needs a second thread, and a two-core
+/// machine has only one. `PE_TEST_POOL_THREADS` forces another number, to
+/// show that no test needs more than it should.
+fn pool_threads() -> Option<usize> {
+    let forced = std::env::var("PE_TEST_POOL_THREADS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    Some(forced.unwrap_or(4))
+}
+
 fn slot(kind: JobKind) -> usize {
     match kind {
         JobKind::Load => 0,
@@ -221,6 +233,7 @@ impl JobControl {
             })),
             // A load that has to wait for memory gives up quickly.
             memory_wait: Some(Duration::from_secs(3)),
+            tile_threads: pool_threads(),
             ..WorkerHooks::default()
         }
     }
