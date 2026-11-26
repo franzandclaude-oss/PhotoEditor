@@ -602,7 +602,7 @@ Built on the Mac (22 November).
   - **Done:** a drag that ends where it started no longer makes the picture redraw or the histogram dim. (One harmless save of identical content still follows.) There's also a small repeat in the code.
   - **Done:** two tests never written since stage 1 (one of them finishes on the PC).
   - Your two ideas (clickable panel titles, the colour-curve outline), only if you want them.
-  - **Added:** a check of how the edits-file code clears away its own leftover temporary files. It does it by name, which the reviewers have objected to elsewhere.
+  - **Done:** a check of how the edits-file code clears away leftover temporary files. Opening a photo used to delete any old leftover in the folder by its name alone, which on a synced folder could take one belonging to the other computer. That sweep is gone, and a failed copy now empties its own file instead of deleting by name. The only cost: after a crash, a small leftover file can stay in the folder.
   - **Dropped:** the OneDrive check. You don't use OneDrive with the editor.
   - **Added:** a Google Drive round trip, since you use Drive to move folders between the Mac and the PC. The folder is on your Desktop: `PhotoEditor Drive round-trip test`, with three scans (35 mm colour, 120 black-and-white, 120 colour). Edit them on the Mac, with saved settings on one and an export of one. Copy the folder into Drive, then out of Drive on the PC once it has synced. Every edit should be there, with no "this scan has changed" and no read-only notice. Change something on the PC and send it back the same way; the Mac should show it.
 
