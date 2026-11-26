@@ -4,6 +4,7 @@
 
 use pe_engine::FilmSetup;
 use pe_io::ExportMeta;
+use pe_sidecar::retrying;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Read};
@@ -51,6 +52,8 @@ pub fn load_folder_memory(config_dir: &Path, folder: &Path) -> FolderMemory {
 
 /// Remembers `m` for `folder`. The file is written whole under another
 /// name and then renamed, so a save that is cut short leaves the old one.
+/// Both steps are tried again while another program (a virus scanner, an
+/// indexer) is holding the file, as with the edits file.
 pub fn save_folder_memory(config_dir: &Path, folder: &Path, m: &FolderMemory) -> io::Result<()> {
     let path = memory_path(config_dir, folder);
     if let Some(parent) = path.parent() {
@@ -58,10 +61,16 @@ pub fn save_folder_memory(config_dir: &Path, folder: &Path, m: &FolderMemory) ->
     }
     let json = serde_json::to_vec_pretty(m).map_err(io::Error::from)?;
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, json)?;
-    fs::rename(&temp, &path).inspect_err(|_| {
+    retrying(|| fs::write(&temp, &json))?;
+    retrying(|| fs::rename(&temp, &path)).inspect_err(|_| {
         let _ = fs::remove_file(&temp);
     })
+}
+
+/// The line for the log when remembering `folder` failed for good. The
+/// user isn't told: the folder just starts from the defaults next time.
+pub fn failure_note(folder: &Path, err: &io::Error) -> String {
+    format!("Couldn't remember the film for {}: {err}", folder.display())
 }
 
 #[cfg(test)]
@@ -166,5 +175,17 @@ mod tests {
             load_folder_memory(config.path(), folder),
             FolderMemory::default()
         );
+    }
+
+    #[test]
+    fn a_failed_save_is_an_error_and_is_described() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/goa");
+        // Something that is not a folder where the memory's folder should be.
+        fs::write(config.path().join("folders"), b"in the way").unwrap();
+        let err = save_folder_memory(config.path(), folder, &FolderMemory::default()).unwrap_err();
+        let note = failure_note(folder, &err);
+        assert!(note.contains("/scans/goa"), "{note}");
+        assert!(note.contains(&err.to_string()), "{note}");
     }
 }

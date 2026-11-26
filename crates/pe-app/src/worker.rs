@@ -28,7 +28,9 @@
 use crate::before_after::Stream;
 use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
-use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
+use crate::export::folder_memory::{
+    FolderMemory, failure_note, load_folder_memory, save_folder_memory,
+};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
 use crate::strip::thumbs::{Thumb, make_thumb};
@@ -984,8 +986,12 @@ impl Worker {
                     }
                     // Not being remembered is no reason to bother the
                     // user: the folder simply starts from the defaults.
-                    if save_folder_memory(&shared.dirs.config, &folder, &memory).is_ok() {
-                        written.insert(folder, seq);
+                    // It goes in the log, so it isn't lost without a trace.
+                    match save_folder_memory(&shared.dirs.config, &folder, &memory) {
+                        Ok(()) => {
+                            written.insert(folder, seq);
+                        }
+                        Err(err) => eprintln!("{}", failure_note(&folder, &err)),
                     }
                 });
             }

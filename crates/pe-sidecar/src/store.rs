@@ -92,7 +92,11 @@ fn is_held(err: &io::Error) -> bool {
         )
 }
 
-fn retrying<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+/// Runs `step`, and runs it again (up to `RETRIES` more times, `RETRY_WAIT`
+/// apart) while it fails only because another program is holding a file.
+/// Any other error comes back at once. Public so that other files of ours
+/// that are written and renamed follow the same rule.
+pub fn retrying<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut tries = 0;
     loop {
         match step() {
@@ -756,4 +760,44 @@ fn save_with(
     temps.done_with(&temp);
     sync_folder(path);
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_is_not_a_held_file_is_not_tried_again() {
+        let mut calls = 0;
+        let result: io::Result<()> = retrying(|| {
+            calls += 1;
+            Err(io::Error::new(ErrorKind::PermissionDenied, "no"))
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_step_that_works_is_run_once() {
+        let mut calls = 0;
+        let result = retrying(|| {
+            calls += 1;
+            Ok(calls)
+        });
+        assert_eq!(result.unwrap(), 1);
+    }
+
+    /// Windows says "held by another program" with these codes; the step
+    /// is tried again, up to RETRIES more times, then the error stands.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_is_tried_again_then_the_error_stands() {
+        let mut calls = 0;
+        let result: io::Result<()> = retrying(|| {
+            calls += 1;
+            Err(io::Error::from_raw_os_error(32))
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(calls, RETRIES + 1);
+    }
 }

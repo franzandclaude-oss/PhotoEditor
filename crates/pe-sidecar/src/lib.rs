@@ -22,8 +22,8 @@ pub use format::{
     MAX_PREVIEW_BYTES, MAX_SAVE_COUNT, MAX_SUPERSEDES, MAX_ZIP_ENTRIES, Sidecar, Version, matches,
 };
 pub use store::{
-    Loaded, SaveStep, fallback_path, find_orphan, load, load_main_only, load_preview, save,
-    save_failing_after_backup_kept_aside, save_failing_at, set_aside, sidecar_path,
+    Loaded, SaveStep, fallback_path, find_orphan, load, load_main_only, load_preview, retrying,
+    save, save_failing_after_backup_kept_aside, save_failing_at, set_aside, sidecar_path,
 };
 
 /// Every message is a plain sentence that can be shown to the user.
