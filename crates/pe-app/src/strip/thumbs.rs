@@ -3,10 +3,14 @@
 //! app's cache so the next time is instant.
 
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, EngineError, classify, peek_meta, quick_preview, resolve_input_profile};
+use pe_engine::{
+    EditDoc, EngineError, classify, open_to_rewrite_without_following,
+    open_without_waiting_or_following, peek_meta, quick_preview, resolve_input_profile,
+};
 use pe_io::{Channels, IoError, JpegWriteOpts, write_jpeg};
 use pe_sidecar::{load_preview, sidecar_path};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use zune_jpeg::JpegDecoder;
@@ -37,14 +41,15 @@ pub enum Thumb {
     Busy,
 }
 
-/// The name a thumbnail is cached under: it changes whenever the scan or
-/// its edits file does.
-pub fn thumb_cache_key(
+/// What a cached thumbnail was made from: the scan's path, length and
+/// modified time, and its edits file's modified time. An entry is only
+/// used while this is still the same.
+pub fn thumb_validity(
     path: &Path,
     len: u64,
     modified: SystemTime,
     sidecar_modified: Option<SystemTime>,
-) -> String {
+) -> [u8; 32] {
     let nanos = |t: SystemTime| {
         t.duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -58,7 +63,7 @@ pub fn thumb_cache_key(
         Some(t) => hasher.update(&[1]).update(&nanos(t).to_le_bytes()),
         None => hasher.update(&[0]),
     };
-    hasher.finalize().to_hex()[..32].to_string()
+    *hasher.finalize().as_bytes()
 }
 
 /// Makes the thumbnail of the scan at `path`, using and filling the cache
@@ -70,16 +75,11 @@ pub fn make_thumb(path: &Path, cache_dir: &Path) -> Thumb {
     let sidecar = sidecar_path(path);
     let sidecar_modified = fs::metadata(&sidecar).and_then(|m| m.modified()).ok();
     let modified = stat.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let cached = cache_file(
-        cache_dir,
-        &thumb_cache_key(path, stat.len(), modified, sidecar_modified),
-    );
+    let validity = thumb_validity(path, stat.len(), modified, sidecar_modified);
+    let cached = entry_file(cache_dir, path);
 
     // Made before: the scan and its edits file are as they were then.
-    if let Some(thumb) = fs::read(&cached)
-        .ok()
-        .and_then(|bytes| decode_checked(&bytes))
-    {
+    if let Some(thumb) = lookup(&cached, &validity) {
         return thumb;
     }
     // The edited look, from the edits file.
@@ -97,12 +97,102 @@ pub fn make_thumb(path: &Path, cache_dir: &Path) -> Thumb {
     };
     let thumb = shrink(thumb);
     // A cache that can't be written only costs time next time.
-    let _ = store(&cached, &thumb);
+    let _ = store(&cached, &validity, &thumb);
     thumb
 }
 
-fn cache_file(cache_dir: &Path, key: &str) -> PathBuf {
-    cache_dir.join("thumbs").join(format!("{key}.jpg"))
+/// The one cache file of the scan at `path`: named from the path alone, so
+/// a new look replaces the old one in the same file. The folder is new
+/// (`thumbs2`); the old `thumbs` one is never read, written or removed.
+fn entry_file(cache_dir: &Path, path: &Path) -> PathBuf {
+    let hash = blake3::hash(path.as_os_str().as_encoded_bytes());
+    cache_dir
+        .join("thumbs2")
+        .join(format!("{}.thumb", &hash.to_hex()[..32]))
+}
+
+/// Every entry starts with these bytes.
+const MAGIC: [u8; 8] = *b"PEThumb\n";
+/// Bumped if the layout after the magic ever changes.
+const VERSION: u32 = 1;
+/// Magic, version, validity key, body checksum.
+const HEADER_LEN: usize = 8 + 4 + 32 + 32;
+
+/// The JPEG of the entry at `file`, if the entry is whole and was made
+/// from `validity`. Anything else (missing, a link, short, torn, another
+/// version, another look) is a miss.
+fn read_entry(file: &Path, validity: &[u8; 32]) -> Option<Vec<u8>> {
+    let handle = open_without_waiting_or_following(file).ok()?;
+    let meta = handle.metadata().ok()?;
+    let most = (HEADER_LEN + MAX_JPEG_BYTES) as u64;
+    if !meta.is_file() || meta.len() > most {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    handle.take(most + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() < HEADER_LEN || bytes[..8] != MAGIC {
+        return None;
+    }
+    if bytes[8..12] != VERSION.to_le_bytes() || bytes[12..44] != validity[..] {
+        return None;
+    }
+    let (header, body) = bytes.split_at(HEADER_LEN);
+    if header[44..] != *blake3::hash(body).as_bytes() {
+        return None;
+    }
+    Some(body.to_vec())
+}
+
+/// The cached thumbnail at `file`, if it is a good one for `validity`.
+fn lookup(file: &Path, validity: &[u8; 32]) -> Option<Thumb> {
+    read_entry(file, validity).and_then(|jpeg| decode_checked(&jpeg))
+}
+
+/// Puts `jpeg` in the entry at `file`, made from `validity`.
+///
+/// A new entry is made with `create_new`. One already there is opened
+/// without following a link, and rewritten in place only if it begins like
+/// one of ours (or is empty, or cut short inside our first bytes): a file
+/// that isn't ours is left as it is and the store fails. Nothing is
+/// renamed or removed; a write cut short leaves a torn entry, which the
+/// checksum turns into a miss next time. Two writers at once (the worker
+/// never runs two jobs for one scan, but two copies of the app could) may
+/// mix their bytes the same way: the result fails the checksum, or the
+/// key, and is made again.
+fn write_entry(file: &Path, validity: &[u8; 32], jpeg: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut data = Vec::with_capacity(HEADER_LEN + jpeg.len());
+    data.extend_from_slice(&MAGIC);
+    data.extend_from_slice(&VERSION.to_le_bytes());
+    data.extend_from_slice(validity);
+    data.extend_from_slice(blake3::hash(jpeg).as_bytes());
+    data.extend_from_slice(jpeg);
+
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+    {
+        Ok(mut new) => return new.write_all(&data),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let mut old = open_to_rewrite_without_following(file)?;
+    let mut start = Vec::new();
+    (&mut old)
+        .take(MAGIC.len() as u64)
+        .read_to_end(&mut start)?;
+    if !MAGIC.starts_with(&start) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a thumbnail entry of ours",
+        ));
+    }
+    old.seek(SeekFrom::Start(0))?;
+    old.set_len(0)?;
+    old.write_all(&data)
 }
 
 /// A quick look at the scan, read with the profile it would open with.
@@ -203,8 +293,8 @@ fn shrink(thumb: Thumb) -> Thumb {
     }
 }
 
-/// Keeps `thumb` in the cache, written whole under another name first.
-fn store(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
+/// Keeps `thumb` in the cache entry at `file`.
+fn store(file: &Path, validity: &[u8; 32], thumb: &Thumb) -> std::io::Result<()> {
     let Thumb::Ready {
         width,
         height,
@@ -213,9 +303,6 @@ fn store(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
     else {
         return Ok(());
     };
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
     let rgb: Vec<u8> = rgba
         .as_chunks::<4>()
         .0
@@ -232,9 +319,7 @@ fn store(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
         meta: None,
     };
     write_jpeg(&mut jpeg, opts, &rgb).map_err(std::io::Error::other)?;
-    let temp = file.with_extension("jpg.tmp");
-    fs::write(&temp, jpeg)?;
-    fs::rename(&temp, file)
+    write_entry(file, validity, &jpeg)
 }
 
 #[cfg(test)]
@@ -380,21 +465,20 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_changes_with_sidecar_mtime() {
+    fn validity_changes_with_sidecar_mtime() {
         let path = Path::new("/scans/a.tif");
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let later = t + Duration::from_secs(1);
-        let key = thumb_cache_key(path, 10, t, None);
-        assert!(!key.is_empty());
-        assert_eq!(key, thumb_cache_key(path, 10, t, None));
-        assert_ne!(key, thumb_cache_key(path, 10, t, Some(t)));
+        let key = thumb_validity(path, 10, t, None);
+        assert_eq!(key, thumb_validity(path, 10, t, None));
+        assert_ne!(key, thumb_validity(path, 10, t, Some(t)));
         assert_ne!(
-            thumb_cache_key(path, 10, t, Some(t)),
-            thumb_cache_key(path, 10, t, Some(later))
+            thumb_validity(path, 10, t, Some(t)),
+            thumb_validity(path, 10, t, Some(later))
         );
-        assert_ne!(key, thumb_cache_key(path, 11, t, None));
-        assert_ne!(key, thumb_cache_key(path, 10, later, None));
-        assert_ne!(key, thumb_cache_key(Path::new("/scans/b.tif"), 10, t, None));
+        assert_ne!(key, thumb_validity(path, 11, t, None));
+        assert_ne!(key, thumb_validity(path, 10, later, None));
+        assert_ne!(key, thumb_validity(Path::new("/scans/b.tif"), 10, t, None));
     }
 
     #[test]
@@ -438,5 +522,185 @@ mod tests {
             .unwrap();
         let again = make_thumb(&path, cache.path());
         assert_eq!(size(&again), size(&first));
+    }
+
+    fn solid(w: u32, h: u32, rgb: [u8; 3]) -> Thumb {
+        Thumb::Ready {
+            width: w,
+            height: h,
+            rgba: (0..w * h)
+                .flat_map(|_| [rgb[0], rgb[1], rgb[2], 255])
+                .collect(),
+        }
+    }
+
+    fn key(n: u8) -> [u8; 32] {
+        [n; 32]
+    }
+
+    fn entry_count(cache: &Path) -> usize {
+        fs::read_dir(cache.join("thumbs2")).unwrap().count()
+    }
+
+    #[test]
+    fn repeated_saves_keep_one_file_per_scan() {
+        let cache = tempfile::tempdir().unwrap();
+        let scan = Path::new("/scans/a.tif");
+        let file = entry_file(cache.path(), scan);
+        for n in 0..20 {
+            store(&file, &key(n), &solid(8, 8, [n, 0, 0])).unwrap();
+        }
+        assert_eq!(entry_count(cache.path()), 1);
+        assert!(lookup(&file, &key(19)).is_some());
+        assert!(lookup(&file, &key(0)).is_none());
+        // Another scan gets its own file.
+        store(
+            &entry_file(cache.path(), Path::new("/scans/b.tif")),
+            &key(1),
+            &solid(8, 8, [0; 3]),
+        )
+        .unwrap();
+        assert_eq!(entry_count(cache.path()), 2);
+    }
+
+    #[test]
+    fn a_changed_scan_or_edits_file_makes_a_new_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let path = rgb_scan(dir.path(), "a.tif", 300, 200);
+        let first = make_thumb(&path, cache.path());
+        assert!(matches!(first, Thumb::Ready { .. }));
+        let file = entry_file(cache.path(), &path);
+        let stat = fs::metadata(&path).unwrap();
+        let old = thumb_validity(&path, stat.len(), stat.modified().unwrap(), None);
+        assert!(lookup(&file, &old).is_some());
+
+        // An edits file appears: the old entry no longer matches.
+        let sidecar = sidecar_path(&path);
+        fs::write(&sidecar, b"{}").unwrap();
+        let sidecar_time = fs::metadata(&sidecar).unwrap().modified().unwrap();
+        let with_edits = thumb_validity(
+            &path,
+            stat.len(),
+            stat.modified().unwrap(),
+            Some(sidecar_time),
+        );
+        assert!(lookup(&file, &with_edits).is_none());
+        // The new look is made, stored in the same file, and found.
+        make_thumb(&path, cache.path());
+        assert_eq!(entry_count(cache.path()), 1);
+        assert!(lookup(&file, &with_edits).is_some());
+        assert!(lookup(&file, &old).is_none());
+
+        // The scan changes: same again.
+        let later = stat.modified().unwrap() + Duration::from_secs(5);
+        let changed = thumb_validity(&path, stat.len(), later, Some(sidecar_time));
+        assert!(lookup(&file, &changed).is_none());
+    }
+
+    #[test]
+    fn a_stale_or_torn_entry_is_a_miss() {
+        let cache = tempfile::tempdir().unwrap();
+        let file = entry_file(cache.path(), Path::new("/scans/a.tif"));
+        let k = key(7);
+        let look = solid(16, 16, [10, 120, 200]);
+        store(&file, &k, &look).unwrap();
+        let whole = fs::read(&file).unwrap();
+        assert!(lookup(&file, &k).is_some());
+
+        let damaged: Vec<Vec<u8>> = vec![
+            // Torn: cut short in the body, in the header, inside the magic.
+            whole[..whole.len() - 5].to_vec(),
+            whole[..HEADER_LEN - 3].to_vec(),
+            whole[..3].to_vec(),
+            // A flipped byte in the body.
+            {
+                let mut b = whole.clone();
+                let last = b.len() - 10;
+                b[last] ^= 0xFF;
+                b
+            },
+            // Another version.
+            {
+                let mut b = whole.clone();
+                b[8] ^= 1;
+                b
+            },
+        ];
+        for bytes in damaged {
+            fs::write(&file, &bytes).unwrap();
+            assert!(lookup(&file, &k).is_none());
+            // The store rewrites it, whole and valid.
+            store(&file, &k, &look).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), whole);
+            assert!(lookup(&file, &k).is_some());
+        }
+        // A bigger leftover is cut down when the entry is rewritten.
+        let mut longer = whole.clone();
+        longer.extend_from_slice(&[0u8; 50]);
+        fs::write(&file, &longer).unwrap();
+        assert!(lookup(&file, &k).is_none());
+        store(&file, &k, &look).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), whole);
+    }
+
+    #[test]
+    fn a_foreign_file_is_never_written() {
+        let cache = tempfile::tempdir().unwrap();
+        let file = entry_file(cache.path(), Path::new("/scans/a.tif"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"somebody else's notes").unwrap();
+        assert!(store(&file, &key(1), &solid(8, 8, [0; 3])).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"somebody else's notes");
+        assert!(lookup(&file, &key(1)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_never_written() {
+        let cache = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("precious");
+        fs::write(&target, b"precious").unwrap();
+        let file = entry_file(cache.path(), Path::new("/scans/a.tif"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        assert!(store(&file, &key(1), &solid(8, 8, [0; 3])).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
+        assert!(lookup(&file, &key(1)).is_none());
+
+        // A link to a file that is one of ours is not followed either.
+        let ours = outside.path().join("ours");
+        store(&ours, &key(2), &solid(8, 8, [0; 3])).unwrap();
+        let before = fs::read(&ours).unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&ours, &file).unwrap();
+        assert!(store(&file, &key(3), &solid(8, 8, [9; 3])).is_err());
+        assert_eq!(fs::read(&ours).unwrap(), before);
+        assert!(lookup(&file, &key(2)).is_none());
+
+        // A link at the name where nothing exists (nothing at its end).
+        let nothing = outside.path().join("nothing");
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&nothing, &file).unwrap();
+        assert!(store(&file, &key(1), &solid(8, 8, [0; 3])).is_err());
+        assert!(!nothing.exists());
+    }
+
+    #[test]
+    fn the_old_thumbs_folder_is_never_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let old = cache.path().join("thumbs");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("0123.jpg"), b"old thumbnail").unwrap();
+        let path = rgb_scan(dir.path(), "a.tif", 300, 200);
+        make_thumb(&path, cache.path());
+        make_thumb(&path, cache.path());
+        fs::write(sidecar_path(&path), b"{}").unwrap();
+        make_thumb(&path, cache.path());
+        assert_eq!(fs::read(old.join("0123.jpg")).unwrap(), b"old thumbnail");
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+        assert_eq!(entry_count(cache.path()), 1);
     }
 }
