@@ -27,7 +27,7 @@ All four findings are accepted. The review's regressions and its test hooks were
 - **The Mac review's C-4 wording.** Agreed: the error was not "far under a 16-bit step". S2-A3 replaces it.
 - **The Mac's C-2, C-3 and B-2** were fixed before this review arrived (decisions 168, 169 and 171).
 - **The pipe test in the Mac review's appendix.** The version in the repository (`tests/preset_pipe.rs`) lets its thread go with a read-and-write open, which never waits.
-- **Before the merge (Ste):** his run on the PC, or a written note that acceptance rests on the checks so far; and the outstanding independent read of stage 1 Tasks 5 and 6, offered again or carried into stage 3 in writing.
+- **Before the merge (Ste), both settled on 26 November.** His own run on the PC: done, passed. The independent read of stage 1 Tasks 5 and 6: already done. Round 5 (13 November, `e2d902d`) had both in its brief and its scope, and found R5-M1 and R5-M2 there, both fixed and closed by the round 5 response check. The note that the read was still owed had not been updated since, and was carried into later documents, including the Mac's stage 2 review (P3). It is now closed, and nothing is carried into stage 3.
 
 ## Next
 

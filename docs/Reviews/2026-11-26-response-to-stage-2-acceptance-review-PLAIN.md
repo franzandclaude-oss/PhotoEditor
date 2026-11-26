@@ -11,4 +11,4 @@ The plain-English companion to `2026-11-26-response-to-stage-2-acceptance-review
 
 Nothing you see in a normal photo changes, and nothing in your exported files changes. All 1029 tests pass on the Mac, and the check pictures and all 21 sample scans come out exactly as before. A separate check of the fixes found nothing wrong.
 
-**Next:** the same checks on the PC (step 28, expected 1016 tests passing). Then the fixes go back to the reviewer to confirm. Two things are still yours to decide before the merge: your own run on the PC (or a note that your acceptance rests on the checks so far), and the spare review of two stage 1 jobs.
+**Next:** the same checks on the PC (step 28, expected 1016 tests passing). Then the fixes go back to the reviewer to confirm. Your two before-merge items are settled. Your own run on the PC passed. The spare review of two stage 1 jobs turned out to be done already: the outside reviewer covered both in round 5 (13 November), and the two problems found there were fixed at the time.
