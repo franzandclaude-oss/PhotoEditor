@@ -19,6 +19,50 @@ fn remembered(w: &World) -> Option<FilmSetup> {
     load_folder_memory(&w.dirs().config, &w.scans()).film
 }
 
+/// For a timeout: what is in the folder-memory directory, the file name
+/// the app works out for this scan folder, and whether the folder resolves.
+/// (Written to find out why this test once timed out on Windows.)
+fn memory_report(w: &World) -> String {
+    use std::fmt::Write;
+    let scans = w.scans();
+    let canonical = std::fs::canonicalize(&scans);
+    let used = canonical.as_ref().unwrap_or(&scans);
+    let hash = blake3::hash(used.as_os_str().as_encoded_bytes()).to_hex();
+    let dir = w.dirs().config.join("folders");
+    let mut out = String::new();
+    let _ = writeln!(out, "scan folder: {}", scans.display());
+    let _ = writeln!(out, "canonicalize: {canonical:?}");
+    let _ = writeln!(out, "the app's file name: {}.json", &hash[..32]);
+    let _ = writeln!(out, "memory directory: {}", dir.display());
+    match std::fs::read_dir(&dir) {
+        Err(e) => {
+            let _ = writeln!(out, "cannot list it: {e}");
+        }
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let meta = entry.metadata();
+                let _ = writeln!(
+                    out,
+                    "- {} size {:?} modified {:?}",
+                    path.display(),
+                    meta.as_ref().map(|m| m.len()),
+                    meta.as_ref().ok().and_then(|m| m.modified().ok()),
+                );
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let _ = writeln!(out, "  contents: {}", String::from_utf8_lossy(&bytes));
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "  cannot read: {e}");
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn film_chosen_for_one_scan_is_the_start_for_the_next() {
     let mut w = World::new();
@@ -49,9 +93,11 @@ fn the_last_film_chosen_is_the_one_remembered() {
     ] {
         set_film(&mut w, film, souped);
     }
-    w.settle("the folder to remember the film", |w| {
-        remembered(w).is_some_and(|f| f.film == FilmKind::ColourNegative && f.souped)
-    });
+    w.settle_with(
+        "the folder to remember the film",
+        |w| remembered(w).is_some_and(|f| f.film == FilmKind::ColourNegative && f.souped),
+        memory_report,
+    );
     // Nothing older arrives afterwards.
     w.pump_for(300);
     let film = remembered(&w).unwrap();

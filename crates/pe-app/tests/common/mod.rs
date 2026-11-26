@@ -370,7 +370,19 @@ impl World {
     }
 
     /// Pumps, in real time, until `ready`.
-    pub fn settle(&mut self, what: &str, mut ready: impl FnMut(&World) -> bool) {
+    pub fn settle(&mut self, what: &str, ready: impl FnMut(&World) -> bool) {
+        self.settle_with(what, ready, |_| String::new());
+    }
+
+    /// Like [`Self::settle`]; on a timeout the panic message also carries
+    /// what `more` says (for a test that wants to show what it was
+    /// looking at).
+    pub fn settle_with(
+        &mut self,
+        what: &str,
+        mut ready: impl FnMut(&World) -> bool,
+        more: impl FnOnce(&World) -> String,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.pump();
@@ -380,11 +392,12 @@ impl World {
             if Instant::now() >= deadline {
                 let view = self.session.view();
                 panic!(
-                    "timed out waiting for {what}; queue: {:?}; banners: {:?}; refusal: {:?}; dirty: {:?}",
+                    "timed out waiting for {what}; queue: {:?}; banners: {:?}; refusal: {:?}; dirty: {:?}\n{}",
                     view.queue,
                     view.banners,
                     view.refusal,
                     view.photo.map(|p| p.state.dirty()),
+                    more(self),
                 );
             }
             std::thread::sleep(Duration::from_millis(2));
