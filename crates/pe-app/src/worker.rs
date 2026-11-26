@@ -774,6 +774,10 @@ struct Shared {
     /// The newest folder-memory write made for each folder. Held while
     /// writing, so the writes to one folder happen in order.
     folder_writes: Mutex<HashMap<PathBuf, u64>>,
+    /// Held across save-or-list, then post, for export presets, so the
+    /// answers are posted in the order the disk changed: a listing made
+    /// before a save is never posted after that save's answer.
+    export_preset_io: Mutex<()>,
 }
 
 impl Shared {
@@ -867,6 +871,7 @@ impl Worker {
             tiles_skipped: AtomicU64::new(0),
             screen_path: Mutex::new(None),
             folder_writes: Mutex::new(HashMap::new()),
+            export_preset_io: Mutex::new(()),
         });
         let for_loads = Arc::clone(&shared);
         // If the thread cannot be started, loads are never answered; the
@@ -1152,9 +1157,11 @@ impl Worker {
             Job::ListExportPresets { dir, token } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
-                    let presets = shared
-                        .before_job(JobKind::ListExportPresets, token)
-                        .map(|()| load_export_presets(&dir));
+                    let held = shared.before_job(JobKind::ListExportPresets, token);
+                    // One lock from listing to posting (after any test
+                    // hold, which must not stop other jobs).
+                    let _order = lock(&shared.export_preset_io);
+                    let presets = held.map(|()| load_export_presets(&dir));
                     lock(&shared.export_presets)
                         .push(ExportPresetAnswer::Listed { token, presets });
                     (shared.wake)();
@@ -1163,8 +1170,11 @@ impl Worker {
             Job::SaveExportPreset { dir, token, preset } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
-                    let result = shared
-                        .before_job(JobKind::SaveExportPreset, token)
+                    let held = shared.before_job(JobKind::SaveExportPreset, token);
+                    // One lock from writing to posting, so a slower save
+                    // cannot post its older list after a newer answer.
+                    let _order = lock(&shared.export_preset_io);
+                    let result = held
                         .and_then(|()| save_export_preset(&dir, &preset).map_err(|e| e.to_string()))
                         .map(|()| load_export_presets(&dir));
                     lock(&shared.export_presets).push(ExportPresetAnswer::Saved { token, result });

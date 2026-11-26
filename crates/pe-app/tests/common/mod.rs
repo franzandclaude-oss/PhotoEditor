@@ -126,9 +126,13 @@ pub struct JobControl {
 /// machine has only one. `PE_TEST_POOL_THREADS` forces another number, to
 /// show that no test needs more than it should.
 fn pool_threads() -> Option<usize> {
-    let forced = std::env::var("PE_TEST_POOL_THREADS")
-        .ok()
-        .and_then(|n| n.parse().ok());
+    let forced =
+        std::env::var("PE_TEST_POOL_THREADS")
+            .ok()
+            .map(|n| match n.trim().parse::<usize>() {
+                Ok(count) if count > 0 => count,
+                _ => panic!("PE_TEST_POOL_THREADS must be a whole number above 0, not {n:?}"),
+            });
     Some(forced.unwrap_or(4))
 }
 
