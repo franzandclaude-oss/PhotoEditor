@@ -676,23 +676,33 @@ fn link_at_destination_does_not_reach_the_scan() {
     let before = fs::read(&f.scan.path).unwrap();
     let dest = f.out("dest.tif");
     let scan = f.scan.path.clone();
+    // Whether the link was made: a link that can't be made (Windows
+    // without the right to make symbolic links) leaves the name free, and
+    // then there is nothing to refuse.
+    let made = std::cell::Cell::new(false);
     let soft = || {
         let _ = fs::remove_file(&dest);
         #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&scan, &dest);
+        made.set(std::os::unix::fs::symlink(&scan, &dest).is_ok());
         #[cfg(windows)]
-        let _ = std::os::windows::fs::symlink_file(&scan, &dest);
+        made.set(std::os::windows::fs::symlink_file(&scan, &dest).is_ok());
     };
     let hard = || {
         let _ = fs::remove_file(&dest);
-        let _ = fs::hard_link(&scan, &dest);
+        made.set(fs::hard_link(&scan, &dest).is_ok());
     };
     for make in [&soft as &dyn Fn(), &hard] {
+        made.set(false);
         let hooks = ExportHooks {
             after_second_check: Some(make),
             ..ExportHooks::default()
         };
-        let _ = hooked(&f, &dest, &hooks);
+        let got = hooked(&f, &dest, &hooks);
+        // A link put at the name after the last check is not exported
+        // over: the final move fails, and the export says so.
+        if made.get() {
+            assert!(got.is_err(), "the export went through: {got:?}");
+        }
         assert!(f.scan.path.exists());
         assert_eq!(fs::read(&f.scan.path).unwrap(), before);
     }
