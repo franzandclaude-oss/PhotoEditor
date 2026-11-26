@@ -214,3 +214,68 @@ fn focus_regain_asks_for_thumbnails_again_but_the_timer_does_not() {
     settle_strip(&mut strip, &w, &folder, due);
     assert_eq!(strip.stale_thumbs(), [a]);
 }
+
+/// A listing slower than the timer is counted from its answer: it must not
+/// be asked for again the moment it comes back (a big network folder would
+/// be listed all the time).
+#[test]
+fn a_listing_that_answers_late_is_not_asked_again_until_the_timer_after_its_answer() {
+    let w = World::new();
+    w.scan("a.tif", 40, 30);
+    let folder = w.scans();
+    let mut strip = Strip::default();
+    let t0 = Instant::now();
+
+    w.jobs.hold(JobKind::ListFolder);
+    strip.follow(Some(&folder), false, true, t0, w.session.worker());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while w.jobs.waiting(JobKind::ListFolder) < 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    w.jobs.release(JobKind::ListFolder);
+
+    // The answer arrives well after the timer would have run out.
+    let answered = t0 + RELIST_EVERY * 4;
+    while names(&strip).is_empty() {
+        strip.follow(Some(&folder), false, true, answered, w.session.worker());
+        assert!(Instant::now() < deadline, "the listing never came back");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!strip.listing(), "asked again the moment it answered");
+    assert_eq!(w.jobs.count(JobKind::ListFolder), 1);
+
+    let before_due = answered + RELIST_EVERY - Duration::from_millis(10);
+    strip.follow(Some(&folder), false, true, before_due, w.session.worker());
+    assert!(!strip.listing());
+    assert_eq!(w.jobs.count(JobKind::ListFolder), 1);
+
+    let due = answered + RELIST_EVERY;
+    strip.follow(Some(&folder), false, true, due, w.session.worker());
+    assert!(strip.listing(), "not asked again once the timer was up");
+}
+
+/// A listing that fails counts from its failure too.
+#[test]
+fn a_listing_that_fails_late_is_timed_from_the_failure() {
+    let w = World::new();
+    w.scan("a.tif", 40, 30);
+    let folder = w.scans();
+    let mut strip = Strip::default();
+    let t0 = Instant::now();
+    w.jobs.fail(JobKind::ListFolder, "disk gone");
+    strip.follow(Some(&folder), false, true, t0, w.session.worker());
+    let answered = t0 + RELIST_EVERY * 4;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        strip.follow(Some(&folder), false, true, answered, w.session.worker());
+        if !strip.listing() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the answer never came back");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(w.jobs.count(JobKind::ListFolder), 1);
+    strip.follow(Some(&folder), false, true, answered, w.session.worker());
+    assert!(!strip.listing());
+}

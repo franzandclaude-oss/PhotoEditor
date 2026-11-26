@@ -52,8 +52,11 @@ pub struct Strip {
     /// The listing out with the worker: its token and folder. One at a time.
     asked: Option<(u64, PathBuf)>,
     next_token: u64,
-    /// When the last listing was asked for.
-    asked_at: Option<Instant>,
+    /// When the last listing came back (answered or failed). The timer
+    /// counts from here, not from when it was asked: a listing that takes
+    /// longer than the timer must not be asked for again the moment it
+    /// answers.
+    answered_at: Option<Instant>,
     /// How many times the list shown has changed.
     changes: u64,
     /// The window came back to the front and its thumbnails are not yet
@@ -120,13 +123,13 @@ impl Strip {
         // unchanged list on the timer must reload nothing.
         self.refresh_on_listing |= relist;
         for listing in worker.take_listings() {
-            self.apply(listing);
+            self.apply(listing, now);
         }
         let Some(folder) = &self.folder else {
             // Nothing open: nothing to list.
             self.listed = None;
             self.asked = None;
-            self.asked_at = None;
+            self.answered_at = None;
             self.refresh_on_listing = false;
             self.scans.clear();
             self.thumbs.clear();
@@ -140,12 +143,11 @@ impl Strip {
             || relist
             || (focused
                 && self
-                    .asked_at
+                    .answered_at
                     .is_none_or(|at| now.duration_since(at) >= RELIST_EVERY));
         if due {
             self.next_token += 1;
             self.asked = Some((self.next_token, folder.clone()));
-            self.asked_at = Some(now);
             worker.submit(Job::ListFolder {
                 folder: folder.clone(),
                 token: self.next_token,
@@ -154,12 +156,13 @@ impl Strip {
     }
 
     /// Takes a listing from the worker: only the one asked for, and only
-    /// if it is for the folder wanted now.
-    fn apply(&mut self, listing: Listing) {
+    /// if it is for the folder wanted now. `now` is when it arrived.
+    fn apply(&mut self, listing: Listing, now: Instant) {
         if self.asked.as_ref().map(|(token, _)| *token) != Some(listing.token) {
             return;
         }
         self.asked = None;
+        self.answered_at = Some(now);
         if self.folder.as_ref() != Some(&listing.folder) {
             // Moved on while it was out; the next frame asks again.
             return;
