@@ -60,8 +60,8 @@ pub use scan::{
     quick_preview_from,
 };
 pub use source::{
-    ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked, open_without_waiting,
-    open_without_waiting_or_following,
+    ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked,
+    open_to_rewrite_without_following, open_without_waiting, open_without_waiting_or_following,
 };
 pub use tone::colour;
 pub use tone::encode;
