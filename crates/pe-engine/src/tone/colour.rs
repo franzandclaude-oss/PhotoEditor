@@ -11,7 +11,7 @@
 //! switches: the tone stage (Task 7) decides which groups count and leaves
 //! the others out.
 
-use super::encode::{decode_f64, encode_f64};
+use super::encode::{Encoding, decode_f64, encode_f64};
 use super::{BwMix, Saturation, Tint, Toning, luminance as luminance_f64};
 
 /// Linear working RGB (ROMM, D50) to linear sRGB (D50-adapted), which is
@@ -99,7 +99,17 @@ pub fn luminance_f32(linear: [f32; 3]) -> f32 {
 
 /// The sRGB hue, in f64.
 fn hue(linear: [f64; 3]) -> Option<f64> {
-    let [r, g, b] = mul(&ROMM_TO_SRGB, linear).map(encode_f64);
+    hue_encoded(mul(&ROMM_TO_SRGB, linear).map(encode_f64))
+}
+
+/// [`hue`] with the encode read from the `Encoding` table.
+fn hue_with_tables(tables: &Encoding, linear: [f64; 3]) -> Option<f64> {
+    hue_encoded(mul(&ROMM_TO_SRGB, linear).map(|v| f64::from(tables.encode(v as f32))))
+}
+
+/// The HSV hue of encoded sRGB channels; `None` for a neutral or a value
+/// that isn't finite.
+fn hue_encoded([r, g, b]: [f64; 3]) -> Option<f64> {
     if !(r.is_finite() && g.is_finite() && b.is_finite()) {
         return None;
     }
@@ -216,9 +226,11 @@ pub fn saturate(enc: [f32; 3], s: &Saturation) -> [f32; 3] {
 /// for a pixel whose perceptual spread is 1 or more (vibrance's weight is
 /// then 0).
 ///
-/// It keeps the exact f64 encoding, as [`saturate`] does. Whether the tone
-/// stage swaps in the `Encoding` tables is for Task 7 to settle against
-/// its accuracy rule.
+/// [`SaturationPlan::apply`] keeps the exact f64 encoding, as [`saturate`]
+/// does. The tone stage uses [`SaturationPlan::apply_with_tables`], which
+/// reads the encodes and decodes from the `Encoding` tables (the speed
+/// work of 26 November: saturation and vibrance were half the stage's
+/// time).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SaturationPlan {
     /// `1 + saturation/100`.
@@ -256,6 +268,36 @@ impl SaturationPlan {
             self.gain * factor
         };
         saturate_by(e, lin, amount)
+    }
+
+    /// [`SaturationPlan::apply`] with its encodes and decodes read from the
+    /// `Encoding` tables, for the tone stage's per-pixel path: within the
+    /// stage's end-to-end allowance of `apply` (half a 16-bit step plus
+    /// 1e-6, in linear light), at under half the cost. Perceptual in,
+    /// linear out.
+    pub fn apply_with_tables(&self, tables: &Encoding, enc: [f32; 3]) -> [f32; 3] {
+        let e = enc.map(f64::from);
+        let lin = enc.map(|v| f64::from(tables.decode(v)));
+        let amount = if self.vibrance == 0.0 {
+            self.gain
+        } else {
+            let room = (1.0 - spread(e)).clamp(0.0, 1.0);
+            let factor = if room == 0.0 {
+                1.0
+            } else {
+                let skin = skin_factor(hue_with_tables(tables, lin));
+                at_least_zero(1.0 + self.vibrance * (room * skin))
+            };
+            self.gain * factor
+        };
+        if amount == 1.0 {
+            return lin.map(|c| c as f32);
+        }
+        let y = luminance_f64(lin);
+        let l = f64::from(tables.encode(y as f32));
+        let moved = e.map(|c| f64::from(tables.decode((l + (c - l) * amount) as f32)));
+        let shift = y - luminance_f64(moved);
+        moved.map(|c| (c + shift) as f32)
     }
 }
 

@@ -778,6 +778,59 @@ fn saturation_plan_matches_saturate_exactly() {
     }
 }
 
+/// The tone stage's saturation with the `Encoding` tables keeps to the
+/// stage's end-to-end allowance (half a 16-bit step plus 1e-6, in linear
+/// light) against the exact plan: over Task 6's pixels, skin, blue, values
+/// below 0 and above 1, and a 17³ grid of perceptual values over 0..=1, at
+/// every slider step of both sliders.
+#[test]
+fn saturation_plan_with_tables_is_within_half_a_16_bit_step() {
+    let allowance = 0.5 / 65_535.0 + 1e-6;
+    let tables = Encoding::get();
+    let mut pixels = test_pixels();
+    pixels.extend([
+        skin(),
+        blue(),
+        enc([0.68, -0.25, 0.58]),
+        enc([4.0, 0.5, 1.2]),
+    ]);
+    let at = |i: u32| i as f32 / 16.0;
+    for r in 0..=16 {
+        for g in 0..=16 {
+            for b in 0..=16 {
+                pixels.push([at(r), at(g), at(b)]);
+            }
+        }
+    }
+    let mut worst = (0.0_f64, [0.0_f32; 3], sat(0.0, 0.0));
+    for a in slider_steps() {
+        for b in slider_steps() {
+            let s = sat(a, b);
+            let Some(plan) = SaturationPlan::new(&s) else {
+                continue;
+            };
+            for px in &pixels {
+                let want = plan.apply(*px);
+                let got = plan.apply_with_tables(tables, *px);
+                for c in 0..3 {
+                    let err = (f64::from(got[c]) - f64::from(want[c])).abs();
+                    assert!(
+                        err <= allowance,
+                        "{s:?} {px:?} channel {c}: {got:?} against {want:?}"
+                    );
+                    if err > worst.0 {
+                        worst = (err, *px, s.clone());
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "tables against exact: worst {:e} at {:?} {:?}",
+        worst.0, worst.1, worst.2
+    );
+}
+
 fn toning_settings() -> Vec<Toning> {
     let mut all = Vec::new();
     for h in (0..24).map(|i| i as f32 * 15.0) {

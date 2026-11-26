@@ -1574,3 +1574,37 @@ fn apply_and_trace_take_any_value() {
         }
     }
 }
+
+/// The stage's saturation and vibrance come from the `Encoding` tables
+/// (the speed work of 26 November): with saturation and vibrance alone,
+/// each pixel is the tables' encode then `SaturationPlan::apply_with_tables`,
+/// bit for bit, and not the exact plan's result.
+#[test]
+fn the_stage_takes_saturation_from_the_tables() {
+    let tables = pe_engine::encode::Encoding::get();
+    let mut tone = Tone::default();
+    tone.saturation.saturation = 25.0;
+    tone.saturation.vibrance = 15.0;
+    let stage = ToneStage::new(&tone, 3).expect("saturation counts");
+    let plan = pe_engine::SaturationPlan::new(&tone.saturation).expect("saturation counts");
+    let n = 24;
+    let at = |i: usize| i as f32 / (n - 1) as f32;
+    let mut differs_from_exact = 0;
+    for r in 0..n {
+        for g in 0..n {
+            for b in 0..n {
+                let px = [at(r), at(g), at(b)];
+                let mut out = [0.0_f32; 3];
+                stage.apply(&px, &mut out);
+                let enc = px.map(|v| tables.encode(v));
+                let want = plan.apply_with_tables(tables, enc);
+                assert_eq!(out.map(f32::to_bits), want.map(f32::to_bits), "{px:?}");
+                if plan.apply(enc) != want {
+                    differs_from_exact += 1;
+                }
+            }
+        }
+    }
+    // The tables are really in use: their result is not the exact one.
+    assert!(differs_from_exact > 0);
+}

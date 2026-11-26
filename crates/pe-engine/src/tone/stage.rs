@@ -10,8 +10,9 @@
 //! 3. if Levels or Curves count: each channel's own Levels, then master
 //!    Levels, then its own Curve, then the master Curve (call C6), worked
 //!    out exactly for the pixel in f64, the input clamped to 0..=1;
-//! 4. if saturation or vibrance count: `SaturationPlan::apply` (perceptual
-//!    in, linear out);
+//! 4. if saturation or vibrance count: `SaturationPlan::apply_with_tables`
+//!    (perceptual in, linear out; its encodes and decodes from the tables,
+//!    within the end-to-end allowance of the exact plan);
 //! 5. otherwise, decode (the table);
 //! 6. the black-and-white mix (to one channel);
 //! 7. toning (to three).
@@ -528,7 +529,7 @@ impl ToneStage {
                 }
             }
             match &self.saturation {
-                Some(plan) => plan.apply(done),
+                Some(plan) => plan.apply_with_tables(tables, done),
                 None => {
                     let mut lin = [0.0_f32; 3];
                     for c in 0..N {
@@ -551,7 +552,7 @@ impl ToneStage {
                     t.levels_in = enc;
                     t.curves_in = enc;
                 }
-                plan.apply(enc)
+                plan.apply_with_tables(tables, enc)
             } else {
                 if let Some(t) = trace {
                     let enc = balanced.map(|v| encode_f64(f64::from(v)) as f32);

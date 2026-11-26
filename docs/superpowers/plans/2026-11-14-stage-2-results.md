@@ -556,3 +556,24 @@ The fit view's stage is 1558 ms on one thread, so the real path is about **8× f
 
 - **Fewer exact powers** is the way. Saturation and vibrance are half the time: their decodes and encodes could use the `Encoding` tables, as `colour.rs` already says was for Task 7 to settle "against its accuracy rule". The exact encode before Levels is there on purpose (S2-B1-R1, black points), as are Levels' gammas; any change there needs the accuracy rules kept and checked by the tests. These change pixels within the rules, so screen and export change together.
 - Balance and the curve are small; nothing to gain there.
+
+## Speed: saturation and vibrance from the tables (PC, 26 November; decision 188)
+
+### In plain English
+
+Saturation and vibrance now use the editor's quick lookup tables instead of very precise sums. On the laptop, dragging a slider with five tools on `Lots.tif` now redraws **18.6 times a second (was 13.6), above the target of 15**; `BAD.tif` 28.4 (was 18.6). The picture changes by less than a 16-bit step: the check pictures still pass, the colour one now 1 step in 65,535 away from its saved file (2 allowed).
+
+### Figures
+
+| | Before | After |
+|---|---|---|
+| Tone stage, the bench's full tone, one core | 451 ns a pixel | **321** |
+| Saturation and vibrance alone | 270 | 111 |
+| Saturation alone | 205 | 82 |
+| Display tiles, 11 threads, fit view (15 tiles) | 211 ms | 147 |
+| Display tiles, 11 threads, the drag's coarser view (6 tiles) | 54.5 ms | 38.0 |
+| `redraw_bench` `Lots.tif`, full tone | 13.6 a second (median edit 66.7 ms, 4 frames) | **18.6** (50.0 ms, 3 frames; three runs) |
+| `redraw_bench` `BAD.tif`, full tone | 18.6 | **28.4** |
+| Full redraw `Lots.tif` (bench) | 217.5 ms | 154.1 |
+
+Accuracy: the table version against the exact plan, worst 9.5e-7 in linear; the stage against `reference_tone`, worst 6.0e-7 (was 4.8e-7); rule 8.6e-6. Golden 9 of 9 (`tone_colour.tif` largest difference 1, ±2 allowed), golden files unchanged; samples pass. The strip (grey; no saturation) reads 54 to 57 a second today on both the old and the new code (the laptop warm), against 58.8 earlier; its stage is unchanged at 74 ns a pixel.
