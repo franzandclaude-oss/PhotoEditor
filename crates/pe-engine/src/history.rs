@@ -55,7 +55,13 @@ impl<T: Clone + PartialEq> History<T> {
         }
         if self.open.is_some() {
             // An open step is always the newest: there is no redo to clear.
-            self.steps[self.cursor] = Arc::new(next);
+            // Back at the state before the drag: hold that very document, so
+            // closing the step later changes nothing anyone can see.
+            self.steps[self.cursor] = if self.cursor > 0 && *self.steps[self.cursor - 1] == next {
+                Arc::clone(&self.steps[self.cursor - 1])
+            } else {
+                Arc::new(next)
+            };
         } else {
             self.push(next);
             self.open = Some(tag);
@@ -332,5 +338,28 @@ mod tests {
         history.commit(vec![2u8; 16]);
         assert!(history.undo());
         assert!(Arc::ptr_eq(history.current(), &first));
+    }
+
+    #[test]
+    fn a_drag_that_comes_back_keeps_the_same_document() {
+        let mut history = History::new(1);
+        history.commit(5);
+        let before = Arc::clone(history.current());
+        let could_undo = history.can_undo();
+
+        history.commit_coalesced(7, "levels");
+        history.commit_coalesced(9, "levels");
+        assert!(!Arc::ptr_eq(history.current(), &before));
+        history.commit_coalesced(5, "levels");
+        // Back at the start: already the very same document as before.
+        assert!(Arc::ptr_eq(history.current(), &before));
+
+        history.end_coalesce();
+        assert!(Arc::ptr_eq(history.current(), &before));
+        assert_eq!(history.can_undo(), could_undo);
+        assert!(!history.can_redo());
+        assert_eq!(history.steps.len(), 2);
+        assert!(history.undo());
+        assert_eq!(**history.current(), 1);
     }
 }
