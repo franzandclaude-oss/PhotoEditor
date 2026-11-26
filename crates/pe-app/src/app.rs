@@ -436,6 +436,7 @@ impl PhotoEditorApp {
         let Some(window) = &mut self.export_window else {
             return;
         };
+        window.preset_answers(self.session.worker().take_export_preset_answers());
         let shown = {
             let view = self.session.view();
             // The window belongs to the opening of the photo it was opened
@@ -449,6 +450,14 @@ impl PhotoEditorApp {
         match window_choice(shown, &mut self.export_window_reply) {
             None => {}
             Some(ExportWindowResult::Close) => self.export_window = None,
+            Some(
+                asked @ (ExportWindowResult::ListPresets { .. }
+                | ExportWindowResult::SavePreset { .. }),
+            ) => {
+                if let Some(job) = asked.into_job() {
+                    self.session.worker().submit(job);
+                }
+            }
             Some(ExportWindowResult::CheckDestination { folder, dest }) => {
                 self.act(Action::CheckDestination { folder, dest }, effects);
             }

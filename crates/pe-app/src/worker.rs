@@ -31,6 +31,9 @@ use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_
 use crate::export::folder_memory::{
     FolderMemory, failure_note, load_folder_memory, save_folder_memory,
 };
+use crate::export::presets::{
+    ExportPreset, load_presets as load_export_presets, save_preset as save_export_preset,
+};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
 use crate::strip::listing::try_list_scans;
@@ -215,6 +218,31 @@ pub enum Job {
     /// folder. The answer is kept for [`Worker::take_listings`], with
     /// `token`, so that only the newest one asked for counts.
     ListFolder { folder: PathBuf, token: u64 },
+    /// List the export presets in `dir`, so that the export window reads no
+    /// file. The answer is kept for [`Worker::take_export_preset_answers`].
+    ListExportPresets { dir: PathBuf, token: u64 },
+    /// Save `preset` in `dir` (never a built-in's name, never a spec that
+    /// fails the check), and list the presets again if it was saved.
+    SaveExportPreset {
+        dir: PathBuf,
+        token: u64,
+        preset: ExportPreset,
+    },
+}
+
+/// The worker's answer about export presets, for the export window.
+#[derive(Debug)]
+pub enum ExportPresetAnswer {
+    /// The list asked for with `token`: the built-ins, then the user's.
+    Listed {
+        token: u64,
+        presets: Result<Vec<ExportPreset>, String>,
+    },
+    /// The save asked for with `token`: the list as it is now, or why not.
+    Saved {
+        token: u64,
+        result: Result<Vec<ExportPreset>, String>,
+    },
 }
 
 /// The radius of a sample: a 5 × 5 average, at the level on screen.
@@ -733,6 +761,8 @@ struct Shared {
     thumbs: Mutex<Thumbs>,
     /// Folder listings made for the strip, not yet taken.
     listings: Mutex<Vec<Listing>>,
+    /// Answers about export presets, not yet taken.
+    export_presets: Mutex<Vec<ExportPresetAnswer>>,
     histograms: Mutex<Histograms>,
     markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
@@ -828,6 +858,7 @@ impl Worker {
             tiles: Mutex::new(Streams::default()),
             thumbs: Mutex::new(Thumbs::default()),
             listings: Mutex::new(Vec::new()),
+            export_presets: Mutex::new(Vec::new()),
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
@@ -1118,6 +1149,28 @@ impl Worker {
                     (shared.wake)();
                 });
             }
+            Job::ListExportPresets { dir, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let presets = shared
+                        .before_job(JobKind::ListExportPresets, token)
+                        .map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets)
+                        .push(ExportPresetAnswer::Listed { token, presets });
+                    (shared.wake)();
+                });
+            }
+            Job::SaveExportPreset { dir, token, preset } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::SaveExportPreset, token)
+                        .and_then(|()| save_export_preset(&dir, &preset).map_err(|e| e.to_string()))
+                        .map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets).push(ExportPresetAnswer::Saved { token, result });
+                    (shared.wake)();
+                });
+            }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
@@ -1308,6 +1361,11 @@ impl Worker {
             thumbs.wanted = wanted;
         }
         dispatch_thumbs(&self.shared);
+    }
+
+    /// The export-preset answers made since last asked.
+    pub fn take_export_preset_answers(&self) -> Vec<ExportPresetAnswer> {
+        std::mem::take(&mut lock(&self.shared.export_presets))
     }
 
     /// The folder listings made since last asked.
