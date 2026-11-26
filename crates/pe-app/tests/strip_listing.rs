@@ -174,3 +174,43 @@ fn a_listing_that_fails_leaves_the_list_as_it_was() {
     assert_eq!(names(&strip), ["a.tif"]);
     assert_eq!(w.jobs.count(JobKind::ListFolder), 2);
 }
+
+/// The window coming back to the front marks every thumbnail to be made
+/// again (a scan's edits may have changed outside the app); the timer's
+/// listing of an unchanged folder does not.
+#[test]
+fn focus_regain_asks_for_thumbnails_again_but_the_timer_does_not() {
+    let w = World::new();
+    let a = w.scan("a.tif", 40, 30);
+    let folder = w.scans();
+    let mut strip = Strip::default();
+    let t0 = Instant::now();
+    settle_strip(&mut strip, &w, &folder, t0);
+    strip.pretend_thumb(&a);
+
+    // The timer lists again; nothing changed, nothing is made again.
+    let due = t0 + RELIST_EVERY + Duration::from_millis(10);
+    settle_strip(&mut strip, &w, &folder, due);
+    assert_eq!(w.jobs.count(JobKind::ListFolder), 2);
+    assert!(
+        strip.stale_thumbs().is_empty(),
+        "the timer marked thumbnails"
+    );
+
+    // The window comes back to the front: the folder is listed and every
+    // thumbnail is asked for again, though the list is the same.
+    strip.follow(Some(&folder), true, true, due, w.session.worker());
+    settle_strip(&mut strip, &w, &folder, due);
+    assert_eq!(w.jobs.count(JobKind::ListFolder), 3);
+    assert_eq!(strip.stale_thumbs(), std::slice::from_ref(&a));
+
+    // Regained while a timer listing was already out: still marked when
+    // that listing arrives.
+    let mut strip = Strip::default();
+    settle_strip(&mut strip, &w, &folder, t0);
+    strip.pretend_thumb(&a);
+    strip.follow(Some(&folder), false, true, due, w.session.worker());
+    strip.follow(Some(&folder), true, true, due, w.session.worker());
+    settle_strip(&mut strip, &w, &folder, due);
+    assert_eq!(strip.stale_thumbs(), [a]);
+}

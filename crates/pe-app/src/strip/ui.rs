@@ -56,6 +56,11 @@ pub struct Strip {
     asked_at: Option<Instant>,
     /// How many times the list shown has changed.
     changes: u64,
+    /// The window came back to the front and its thumbnails are not yet
+    /// marked to be made again: that waits for the next listing that
+    /// arrives, so a scan whose edits changed meanwhile (a folder copied
+    /// back from another computer) gets a fresh one.
+    refresh_on_listing: bool,
     thumbs: HashMap<PathBuf, Shown>,
     /// Shown, but to be made again (an edit may have changed them): the old
     /// one stays until the new one arrives.
@@ -73,6 +78,20 @@ impl Strip {
     /// Whether a listing is out with the worker.
     pub fn listing(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Tests: a thumbnail on show for `path`, as if one had arrived.
+    #[doc(hidden)]
+    pub fn pretend_thumb(&mut self, path: &Path) {
+        self.thumbs.insert(path.to_path_buf(), Shown::Unreadable);
+    }
+
+    /// Tests: the thumbnails that will be asked for again.
+    #[doc(hidden)]
+    pub fn stale_thumbs(&self) -> Vec<PathBuf> {
+        let mut stale: Vec<PathBuf> = self.stale.iter().cloned().collect();
+        stale.sort();
+        stale
     }
 
     /// Tests: how many times the list shown has changed.
@@ -97,6 +116,9 @@ impl Strip {
         worker: &Worker,
     ) {
         self.folder = folder.map(Path::to_path_buf);
+        // Only the window coming back to the front, not the timer: an
+        // unchanged list on the timer must reload nothing.
+        self.refresh_on_listing |= relist;
         for listing in worker.take_listings() {
             self.apply(listing);
         }
@@ -105,6 +127,7 @@ impl Strip {
             self.listed = None;
             self.asked = None;
             self.asked_at = None;
+            self.refresh_on_listing = false;
             self.scans.clear();
             self.thumbs.clear();
             self.stale.clear();
@@ -149,7 +172,11 @@ impl Strip {
             Err(_) if !moved => return,
             Err(_) => Vec::new(),
         };
+        let refresh = std::mem::take(&mut self.refresh_on_listing);
         if !moved && scans == self.scans {
+            if refresh {
+                self.refresh();
+            }
             return;
         }
         self.listed = Some(listing.folder);
@@ -161,6 +188,9 @@ impl Strip {
         } else {
             self.thumbs.retain(|p, _| self.scans.contains(p));
             self.stale.retain(|p| self.thumbs.contains_key(p));
+            if refresh {
+                self.refresh();
+            }
         }
     }
 
