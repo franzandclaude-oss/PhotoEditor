@@ -475,3 +475,9 @@ Step 4 is done on both machines.
 - **Mac 9/10, up from 8:** S2-A1 to S2-A4 verified and closed for the Mac; no new blocker (`docs/Reviews/PhotoEditor-stage-2-acceptance-fixes-verification.md`).
 - **The reviewer's own run** (macOS 26.5.1, Apple silicon, `cargo test --workspace --offline --locked`, with the 21 samples): 1029 passed, 0 failed, 9 ignored. The five golden files match the acceptance snapshot; the three from stage 1 match stage 1 byte for byte. The review's four regressions are byte-identical in the project.
 - **Windows:** waits for PC step 28's actual results.
+
+## PC step 28: the acceptance review's fixes on Windows (26 November, at `17c0022`)
+
+- **Gates:** fmt and licences pass. Clippy `-D warnings` failed on Windows only (an unused `use super::*` in the review's `settings_presets/review_acceptance.rs`, used only by its Unix tests); fixed with `#[cfg(unix)]` on that line, no test changed, then passes. `cargo test --workspace`: **1016 passed, 0 failed, 4 ignored**, exactly as worked out, first full run. `remembered_film` passed.
+- **S2-A1 on Windows:** `preset_temp_ownership` 2 passed, `settings` 35 passed (saves, name clashes, forced copies), `preset_pipe` 0 (Unix only). No sharing or access error: Windows moves the temporary file while the save holds it open.
+- **Release:** golden 9 of 9, samples pass (21, 92.6 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.

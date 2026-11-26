@@ -1,6 +1,7 @@
 //! Review-only checks. A thread-local hook pauses the real listing after
 //! its name-based inventory and before its first read; no I/O is mocked.
 #![allow(clippy::unwrap_used)]
+#[cfg(unix)]
 use super::*;
 use std::cell::RefCell;
 thread_local! {

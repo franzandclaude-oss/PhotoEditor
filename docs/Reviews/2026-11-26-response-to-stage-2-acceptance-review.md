@@ -18,7 +18,7 @@ All four findings are accepted. The review's regressions and its test hooks were
 ## Checks
 
 - **Mac:** fmt, clippy and licences pass. `cargo test --workspace`: **1029 passed, 0 failed, 9 ignored**. That is 1019 plus ten new tests; the extra ignored one is the review's pipe child helper. In release, golden **9 of 9** and samples pass, and the golden files are unchanged.
-- **Windows:** expected, worked out but not run, **1016 passed, 0 failed, 4 ignored**. That is 1010 plus the six new tests that run on both systems. This is also the Windows check S2-A1 asks for: the move with the save's handle still open, and the forced-copy paths (PC step 28).
+- **Windows:** expected, worked out but not run, **1016 passed, 0 failed, 4 ignored**. That is 1010 plus the six new tests that run on both systems. This is also the Windows check S2-A1 asks for: the move with the save's handle still open, and the forced-copy paths (PC step 28). **Run on the PC, 26 November, at `17c0022` plus a Windows-only lint fix** (the review's `review_acceptance.rs` imported `super::*` for its Unix tests only; now `#[cfg(unix)]`, no test changed): fmt, clippy and licences pass; **1016 passed, 0 failed, 4 ignored**, as worked out. `preset_temp_ownership` 2 and `settings` 35 pass (saves, name clashes, forced copies), with no sharing or access error. In release, golden 9 of 9 and samples pass; golden files unchanged.
 - **Pictures:** nothing drawn or exported changes. Only an eyedropper pick sets a slightly different point.
 - **An independent in-house check of `cded503`** (read only) found nothing blocking, and its tidy-ups are in `62ac0a0`. It also confirmed that the new Curves tests fail with the old rounding.
 
