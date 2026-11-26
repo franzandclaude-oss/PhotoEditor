@@ -1078,3 +1078,33 @@ fn a_list_that_was_asked_before_a_save_does_not_undo_it() {
     window.preset_answers(answers);
     assert!(names(&window).contains(&"Web".to_string()));
 }
+
+/// A save made from a window that has since closed: the next window, whose
+/// own list was made before the save landed, still ends up showing the
+/// saved preset, but not the old window's message.
+#[test]
+fn an_older_list_does_not_hide_a_save_from_an_earlier_window() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut first = window(&w);
+    let save = first.press_save_preset("Web").unwrap();
+    let save = save.into_job().expect("a request about presets");
+    drop(first);
+
+    let mut second = window(&w);
+    let list = second.take_preset_request().unwrap();
+    // Its list is answered, without "Web"...
+    ask_worker(&mut w, &mut second, list);
+    assert!(!names(&second).contains(&"Web".to_string()));
+    // ...and then the first window's save lands.
+    w.session.worker().submit(save);
+    let mut answers: Vec<ExportPresetAnswer> = Vec::new();
+    w.settle("the save's answer", |w| {
+        answers.extend(w.session.worker().take_export_preset_answers());
+        !answers.is_empty()
+    });
+    second.preset_answers(answers);
+    assert!(names(&second).contains(&"Web".to_string()));
+    assert_eq!(second.message(), None);
+}

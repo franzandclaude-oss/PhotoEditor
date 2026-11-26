@@ -344,7 +344,8 @@ impl ExportWindow {
     }
 
     /// Takes the worker's answers about presets: a list only if it is the
-    /// newest asked for, a save only if it is the one out. Until then the
+    /// newest asked for, a save's message only if it is the one out (the
+    /// list a save ends with is taken from any window's). Until then the
     /// window shows the last list it knew.
     pub fn preset_answers(&mut self, answers: Vec<ExportPresetAnswer>) {
         for answer in answers {
@@ -361,6 +362,14 @@ impl ExportWindow {
                 }
                 ExportPresetAnswer::Saved { token, result } => {
                     let Some(saving) = self.saving.take_if(|s| s.token == token) else {
+                        // A save made from an earlier window: its message
+                        // is not this window's, but the list it ends with
+                        // is what is on disk, and newer than any asked for
+                        // before it.
+                        if let Ok(presets) = result {
+                            self.list_token = None;
+                            self.set_presets(presets);
+                        }
                         continue;
                     };
                     // A failure is about the name that was tried; a save
