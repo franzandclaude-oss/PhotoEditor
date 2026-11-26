@@ -493,3 +493,63 @@ Step 4 is done on both machines.
 - **The destination-link test on Windows:** soft link not made (no permission), export went through; hard link made, `DestinationChanged`, as on the Mac.
 - **Release:** golden 9 of 9, samples pass (74 s); golden files unchanged.
 - **Hand checks:** the overwrite line goes on the first key; a copied-in scan appears within 4.5 s; *Save as preset* saves in under 0.17 s (the greyed state too brief to see); the eyedropper after a turn at 22 % agrees with the screen across a two-tone edge (handover, step 29).
+
+## Speed: where the time goes (PC, 26 November, at `b884572`; measurement only, nothing changed)
+
+### In plain English
+
+On the laptop, dragging a slider with five tools on redraws `Lots.tif` 13.6 times a second, against a target of 15. Two things make it slow. First, the tone work for each pixel does about 17 slow, very precise sums (powers, in 64-bit), and those take about two-thirds of the time; saturation and vibrance alone are half of it. Second, the picture is shared out between the laptop's cores in big squares (tiles), and there are fewer squares than cores, so some cores sit idle: when moving a slider the editor uses a smaller view of 6 squares for 11 cores. Nothing has been changed; the choices are below, for you.
+
+### What was run
+
+`redraw_bench` as before (13.6 a second, the stage 92% of a full redraw: 217.5 ms toned, 18.1 ms with no tone; the stage alone 1568 ms on one core, 452 ns a pixel). Then a separate program in Billy's scratch folder, using the engine as it is: the same 15 level-0 working tiles of `Lots.tif` (3.47 Mpx), the bench's tone (balance 25 / −10; Levels master 0.05 / 0.92 / gamma 1.3, red gamma 0.9; master curve (0.25, 0.2), (0.75, 0.82); saturation 25, vibrance 15), `ToneStage::apply` on one core, best of 3.
+
+### The tone stage, one core, ns a pixel
+
+| Tone | ns a pixel |
+|---|---|
+| **The full tone** | **450.6** |
+| full less saturation and vibrance | 236.2 (they cost **~215, 48%**) |
+| full with both Levels gammas at 1 | 339.1 (the gammas cost **~112, 25%**) |
+| full less vibrance | 387.1 (vibrance **~64**) |
+| full less the curve | 420.6 (the curve **~30, 7%**) |
+| full less balance | 451.0 (balance ~0) |
+| balance alone (f32 path) | 3.9 |
+| saturation alone (f32 path) | 205.3 |
+| saturation and vibrance (f32 path) | 270.2 |
+| Levels master, gamma 1 (exact path, no power) | 91.5 |
+| Levels master, gamma 1.3 | 169.8 |
+| Levels master 1.3 and red 0.9 | 202.4 |
+| master curve alone (exact path) | 110.0 |
+
+### The building blocks, one core
+
+| Step | ns |
+|---|---|
+| `encode_f64` (the exact encode: one `powf`), a value | 16.97 |
+| `Encoding::encode` (the table), a value | 4.19 |
+| `decode_f64` (one `powf`), a value | 18.24 |
+| `Encoding::decode` (the table), a value | 4.01 |
+| A Levels step with a gamma (one f64 `powf`), a value | 16.74 |
+| A Levels step, gamma 1, a value | 1.28 |
+| The master curve's spline (4 points), a value | 6.22 |
+| `SaturationPlan::apply`, saturation 25 and vibrance 15, a **pixel** | 236.44 |
+| `SaturationPlan::apply`, saturation 25 alone, a **pixel** | 172.93 |
+
+**Where the full tone's ~450 ns go:** about 17 f64 `powf` a pixel at ~17 ns each, about 290 ns, two-thirds: the exact encode 3 (~51 ns, 11%); Levels' gammas 4 (master on each channel, red's own; ~112 ns, 25%); saturation 7 (`decode_f64` ×3 for the linear pixel, `encode_f64` of `Y`, `decode_f64` ×3 of the moved channels; ~170 ns); vibrance's hue 3 (`encode_f64` of the sRGB channels; ~64 ns). Then the curve (~30 ns), and decodes by table, clamps and copying (~40 ns).
+
+### Sharing the work between cores (the full stage, 11 threads, `rayon`)
+
+| Split | ms | Faster than one core |
+|---|---|---|
+| One core | 1567.3 | 1 |
+| By tile, as now (15 tiles) | 267.2 | 5.9× |
+| By 64-row strip (108 strips) | 196.7 | 8.0× |
+
+Level 0 is 15 tiles of 512; **level 1, which the drag draws at (66 of the bench's 68 edits), is 6 tiles** (1143 × 759), level 2 is 2 and level 3 one: at the coarser level at most 6 of the 11 drawing threads have work, so one tile's time (about 65 ms at level 1 with the full tone) bounds the redraw, near the 66.7 ms median the bench gives.
+
+### What this points to (not decided; for Ste)
+
+- **Share the work in smaller pieces** (rows within a tile) during a redraw. No pixel changes at all, and the one CPU path for screen and export stays. The fit view's stage went from 267 to 197 ms here; at the coarser level, with 6 tiles for 11 threads, the gain should be larger. The likeliest single step to 15 a second on the laptop; to be measured in the bench before it is claimed.
+- **Fewer exact powers.** Saturation and vibrance are half the time: their decodes and encodes could use the `Encoding` tables, as `colour.rs` already says was for Task 7 to settle "against its accuracy rule". The exact encode before Levels is there on purpose (S2-B1-R1, black points), as are Levels' gammas; any change there needs the accuracy rules kept and checked by the tests. These change pixels within the rules, so screen and export change together.
+- Balance and the curve are small; nothing to gain there.
