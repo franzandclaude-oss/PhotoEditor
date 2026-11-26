@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use pe_app::export::folder_memory::load_folder_memory;
+use pe_app::export::folder_memory::{load_folder_memory, memory_path};
 use pe_app::session::Action;
 use pe_engine::{FilmKind, FilmSetup};
 
@@ -26,13 +26,15 @@ fn memory_report(w: &World) -> String {
     use std::fmt::Write;
     let scans = w.scans();
     let canonical = std::fs::canonicalize(&scans);
-    let used = canonical.as_ref().unwrap_or(&scans);
-    let hash = blake3::hash(used.as_os_str().as_encoded_bytes()).to_hex();
     let dir = w.dirs().config.join("folders");
     let mut out = String::new();
     let _ = writeln!(out, "scan folder: {}", scans.display());
     let _ = writeln!(out, "canonicalize: {canonical:?}");
-    let _ = writeln!(out, "the app's file name: {}.json", &hash[..32]);
+    let _ = writeln!(
+        out,
+        "the app's file: {}",
+        memory_path(&w.dirs().config, &scans).display()
+    );
     let _ = writeln!(out, "memory directory: {}", dir.display());
     match std::fs::read_dir(&dir) {
         Err(e) => {

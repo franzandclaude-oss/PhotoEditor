@@ -659,7 +659,7 @@ fn save_inner(
     }
     let to = folder.join(&file_name);
 
-    let (temp, mut file) = new_temp(folder).map_err(failed)?;
+    let (temp, mut file) = new_temp(folder, ".preset-").map_err(failed)?;
     let written = file.write_all(&bytes).and_then(|()| file.sync_all());
     if let Err(err) = written {
         // Emptied through its own handle and left: nothing here deletes.
@@ -724,11 +724,11 @@ fn save_inner(
 }
 
 /// A new file in `folder` with a name nothing else has: `create_new`
-/// refuses one that exists.
-fn new_temp(folder: &Path) -> io::Result<(PathBuf, File)> {
+/// refuses one that exists. The name starts with `prefix`.
+pub(crate) fn new_temp(folder: &Path, prefix: &str) -> io::Result<(PathBuf, File)> {
     let mut last = io::Error::other("no temporary name was free");
     for _ in 0..8 {
-        let mut name = OsString::from(".preset-");
+        let mut name = OsString::from(prefix);
         name.push(format!("{:016x}", random_u64()));
         name.push(".tmp");
         let path = folder.join(name);
