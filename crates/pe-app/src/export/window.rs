@@ -32,7 +32,8 @@ pub struct ExportWindow {
     /// Asking "Replace <name>?" about this file, the one the worker found.
     confirm_replace: Option<SourceStamp>,
     new_preset_name: String,
-    message: Option<String>,
+    /// A line the window shows, with what it was said about.
+    message: Option<(String, About)>,
     scan: PathBuf,
     /// The opening of the photo the window was opened for.
     photo: PhotoId,
@@ -40,6 +41,17 @@ pub struct ExportWindow {
     version_count: usize,
     /// The photo's channels after tone when last looked at.
     channels_seen: u8,
+}
+
+/// What a line in the window is about: the name, the folder and the
+/// settings (format, size, profile). When any of them changes the line no
+/// longer applies and goes.
+#[derive(Clone, PartialEq)]
+struct About {
+    folder: PathBuf,
+    file_name: String,
+    spec: ExportSpec,
+    suffix: String,
 }
 
 /// What the window asks for.
@@ -232,6 +244,11 @@ impl ExportWindow {
         ctx: &egui::Context,
         photo: ExportPhoto<'_>,
     ) -> Option<ExportWindowResult> {
+        // A line about something since changed goes for good, so changing
+        // it back doesn't bring the line back.
+        if self.message().is_none() {
+            self.message = None;
+        }
         let mut result = None;
         let mut open = true;
         egui::Window::new("Export")
@@ -312,11 +329,11 @@ impl ExportWindow {
                 None
             }
             Ok(DestinationNow::Present(_)) => {
-                self.message = Some(EngineError::TooManyKept(dest.to_path_buf()).to_string());
+                self.say(EngineError::TooManyKept(dest.to_path_buf()).to_string());
                 None
             }
             Ok(DestinationNow::Unusable(why)) | Err(why) => {
-                self.message = Some(why);
+                self.say(why);
                 None
             }
         }
@@ -344,7 +361,24 @@ impl ExportWindow {
     /// Tests: the message the window shows, if any.
     #[doc(hidden)]
     pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
+        self.message
+            .as_ref()
+            .filter(|(_, about)| *about == self.about())
+            .map(|(text, _)| text.as_str())
+    }
+
+    fn about(&self) -> About {
+        About {
+            folder: self.folder.clone(),
+            file_name: self.file_name.clone(),
+            spec: self.spec.clone(),
+            suffix: self.suffix.clone(),
+        }
+    }
+
+    /// Shows `text`, about the name and settings as they are now.
+    fn say(&mut self, text: String) {
+        self.message = Some((text, self.about()));
     }
 
     fn settings(
@@ -562,15 +596,14 @@ impl ExportWindow {
                         if let Some(i) = self.presets.iter().position(|p| p.name == preset.name) {
                             self.chosen = i;
                         }
-                        self.message =
-                            Some(format!("Saved the preset \u{201c}{}\u{201d}.", preset.name));
+                        self.say(format!("Saved the preset \u{201c}{}\u{201d}.", preset.name));
                         self.new_preset_name.clear();
                     }
-                    Err(err) => self.message = Some(format!("Couldn't save the preset: {err}.")),
+                    Err(err) => self.say(format!("Couldn't save the preset: {err}.")),
                 }
             }
         });
-        if let Some(message) = &self.message {
+        if let Some(message) = self.message() {
             ui.label(RichText::new(message).weak());
         }
 

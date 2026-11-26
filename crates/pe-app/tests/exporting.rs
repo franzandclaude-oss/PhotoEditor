@@ -844,3 +844,46 @@ fn a_greyscale_preset_on_a_colour_photo_is_refused_not_changed() {
         );
     }
 }
+
+/// The window's line about a name is about that name, in that folder, with
+/// those settings. Changing any of them takes the line away; pressing
+/// Export again on the same bad name says it again.
+#[test]
+fn the_windows_message_goes_when_what_it_was_about_changes() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let mut window = window(&w);
+    let folder = scan.parent().unwrap().to_path_buf();
+    let name = scan.file_name().unwrap().to_string_lossy().into_owned();
+    let out = exports_dir(&w);
+
+    // The scan's own name: refused, and the window says why.
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    let said = window.message().map(str::to_string);
+    assert!(said.is_some(), "no message for the scan's own name");
+    // Unchanged name, pressed again: said again.
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert_eq!(window.message().map(str::to_string), said);
+
+    // The name changes: the line goes.
+    window.set_destination(&folder, "other.tif");
+    assert_eq!(window.message(), None, "name changed");
+
+    // The folder changes.
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    window.set_destination(&out, &name);
+    assert_eq!(window.message(), None, "folder changed");
+
+    // The settings change (size, profile, format all live in the spec).
+    window.set_destination(&folder, &name);
+    assert!(press_export(&mut w, &mut window).is_none());
+    assert!(window.message().is_some());
+    let mut spec = window.spec().clone();
+    spec.size = ExportSize::LongEdgePx(100);
+    window.set_spec(spec);
+    assert_eq!(window.message(), None, "size changed");
+}
