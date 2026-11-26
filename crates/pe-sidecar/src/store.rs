@@ -343,17 +343,38 @@ fn holds(path: &Path, content: (u64, blake3::Hash)) -> bool {
 /// meantime would be deleted instead (S2-A1). The empty file keeps its name
 /// taken, so the next kept copy goes under the next free name.
 fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
-    let mut source = File::open(from)?;
-    copy_reader_new(&mut source, to)
-}
-
-fn copy_reader_new(source: &mut impl Read, to: &Path) -> io::Result<()> {
-    let mut copy = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let written = io::copy(source, &mut copy).and_then(|_| copy.sync_all());
+    // Another program holding the source or the copy is waited for, as
+    // elsewhere; each try starts the copy again in the same file.
+    let mut copy = retrying(|| new_file(to))?;
+    let written = retrying(|| fill(&mut copy, &mut File::open(from)?));
     if written.is_err() {
         let _ = copy.set_len(0);
     }
     written
+}
+
+/// As [`copy_new`], from a reader, in one try (for the tests' failing
+/// readers).
+#[cfg(test)]
+fn copy_reader_new(source: &mut impl Read, to: &Path) -> io::Result<()> {
+    let mut copy = new_file(to)?;
+    let written = fill(&mut copy, source);
+    if written.is_err() {
+        let _ = copy.set_len(0);
+    }
+    written
+}
+
+fn new_file(to: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(to)
+}
+
+/// Makes `copy` hold exactly what `source` gives, on the disk.
+fn fill(copy: &mut File, source: &mut impl Read) -> io::Result<()> {
+    copy.set_len(0)?;
+    copy.seek(SeekFrom::Start(0))?;
+    io::copy(source, copy)?;
+    copy.sync_all()
 }
 
 /// The first `n` for which neither `.replaced[.n]` nor its `.bak` exists,
@@ -382,7 +403,7 @@ fn keep_main(path: &Path) -> io::Result<PathBuf> {
         return Ok(same);
     }
     let name = replaced(path, free);
-    retrying(|| copy_new(path, &name))?;
+    copy_new(path, &name)?;
     Ok(name)
 }
 
@@ -404,7 +425,7 @@ fn keep_backup(path: &Path, kept_main: Option<&Path>) -> io::Result<()> {
         Some(beside_main) if !beside_main.exists() => beside_main,
         _ => backup_of(&replaced(path, free)),
     };
-    retrying(|| copy_new(&backup, &name))
+    copy_new(&backup, &name)
 }
 
 /// Renames an existing sidecar to `<path>.replaced` (or `.replaced.2`,
@@ -687,7 +708,7 @@ fn save_with(
                 path,
                 &format!(".bak.{}.tmp", random_hex(TEMP_HEX_DIGITS / 2)),
             );
-            retrying(|| copy_new(path, &name))?;
+            copy_new(path, &name)?;
             temps.0.push(name.clone());
             Some(name)
         }
