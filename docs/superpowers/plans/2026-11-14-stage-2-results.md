@@ -577,3 +577,18 @@ Saturation and vibrance now use the editor's quick lookup tables instead of very
 | Full redraw `Lots.tif` (bench) | 217.5 ms | 154.1 |
 
 Accuracy: the table version against the exact plan, worst 9.5e-7 in linear; the stage against `reference_tone`, worst 6.0e-7 (was 4.8e-7); rule 8.6e-6. Golden 9 of 9 (`tone_colour.tif` largest difference 1, ±2 allowed), golden files unchanged; samples pass. The strip (grey; no saturation) reads 54 to 57 a second today on both the old and the new code (the laptop warm), against 58.8 earlier; its stage is unchanged at 74 ns a pixel.
+
+### In the real window (PC, 26 November, at `9964c03`)
+
+As step 3 on the laptop (24 November): release build with `--debug`, window maximised (1942 × 1102, display at 150 %), copies of that check's own `Lots.tif`, `BAD.tif` and `strip.tif` with their edits (balance tint 8, Levels, a master curve point 168 → 190, saturation 15, vibrance 15; the strip Levels and the curve point), the Levels grey handle swept back and forth for 4 s, readings at 1.6 s and 3 s, two sweeps each.
+
+| Scan | Split view | Before (24 Nov) | Now | Coarser now | Mouse moves a second |
+|---|---|---|---|---|---|
+| `Lots.tif` | off | 31, 33 (all coarser) | **36, 37, 36, 39** | all | 41 to 43 |
+| | on | 29, 28 (all but one) | **41, 38, 39, 39** | all | 40 to 41 |
+| `BAD.tif` | off | 36, 38 (all coarser) | **25, 27, 30, 28** | **none** | 35 to 37 |
+| | on | 41, 38 (all coarser) | **28, 29, 28, 29** | **none** | 29 to 32 |
+| the strip (grey; no saturation) | off | 42, 43 | 55, 48, 49, 46 | none | 48 to 52 |
+| | on | 44, 43 | 51, 44, 50, 46 | none | 49 |
+
+Window 60 to 61 frames a second throughout, longest gap 18 ms (`BAD.tif` 20 to 26 ms); no edit with a part missing; open to sharp `Lots.tif` 0.50 s, `BAD.tif` 1.06 s, the strip 0.18 s. **`Lots.tif` is now near what the mouse asks for. `BAD.tif` now draws every edit sharp** (the redraw no longer takes the 150 ms that sends it to the coarser level), at 25 to 30 a second, where before it drew them all coarser at 36 to 41: sharper, and still well above 15. The strip's rise follows the mouse's (more moves a second this time); its tone has no saturation.
