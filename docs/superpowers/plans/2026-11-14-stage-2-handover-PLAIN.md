@@ -594,14 +594,15 @@ Built on the Mac (22 November).
 - **The outside reviewer has checked the fixes (26 November): 9/10 for the Mac, up from 8.** All four problems are confirmed fixed on the Mac, and nothing new was found. The reviewer's own run passed all 1029 tests, including your 21 scans, and the check pictures are unchanged. The last thing the reviewer is waiting for is tonight's PC check (step 28). Reports: `docs/Reviews/PhotoEditor-stage-2-acceptance-fixes-verification-PLAIN.md`, and the review it follows, `PhotoEditor-stage-2-acceptance-review-PLAIN.md`.
 - **Loose ends: finished in stage 2, not passed on to stage 3** (your choice, 26 November). You'll get the hand checks together at the end.
   - Speed: the laptop draws about 13.6 times a second against 15, the Mac about 18 against 30. First Billy measures where the time goes, changing nothing.
-  - Two things the PC saw on 15 November: the "would overwrite your original" line staying after the name changes, and a scan copied into the open folder not appearing in the strip.
-  - The "remembered film" test that failed once on the PC.
-  - An eyedropper click on a zoomed-out, turned picture can land one pixel off.
-  - The strip's small preview pictures are never cleared out. That means deleting files, so Billy designs it first and asks you before building it.
-  - Two jobs still read files while you use the window: the list of export presets, and the strip's list of scans.
-  - A drag that ends where it started still counts as a change. There's also a small repeat in the code.
-  - Two tests never written since stage 1.
+  - **Done:** two things the PC saw on 15 November: the "would overwrite your original" line staying after the name changes, and a scan copied into the open folder not appearing in the strip.
+  - **Done, as far as the Mac can go:** the "remembered film" test that failed once on the PC. Billy found that if saving the folder's remembered film failed (say, Windows antivirus holding the file for a moment), the failure was quietly dropped and never tried again. Now it tries again, deletes nothing it didn't make, and writes down why if it still fails. If the test ever fails again, it says exactly what happened.
+  - **Done:** an eyedropper click on a zoomed-out, turned picture could land one pixel off.
+  - The strip's small preview pictures are never cleared out. That means deleting files, so Billy designs it first and asks you before building it. **Billy's suggestion (waiting for your choice):** don't delete at all; keep exactly one preview per scan and overwrite it, so the total stays small (about 30 to 60 MB for 3,000 scans). The old pile is left for you to bin by hand.
+  - **Done:** two jobs still read files while you use the window: the list of export presets, and the strip's list of scans. Now both happen in the background, and the strip checks the folder every few seconds, so a scan copied in shows up even if the editor stays in front.
+  - **Done:** a drag that ends where it started no longer makes the picture redraw or the histogram dim. (One harmless save of identical content still follows.) There's also a small repeat in the code.
+  - **Done:** two tests never written since stage 1 (one of them finishes on the PC).
   - Your two ideas (clickable panel titles, the colour-curve outline), only if you want them.
+  - **Added:** a check of how the edits-file code clears away its own leftover temporary files. It does it by name, which the reviewers have objected to elsewhere.
   - **Dropped:** the OneDrive check. You don't use OneDrive with the editor.
   - **Added:** a Google Drive round trip, since you use Drive to move folders between the Mac and the PC. The folder is on your Desktop: `PhotoEditor Drive round-trip test`, with three scans (35 mm colour, 120 black-and-white, 120 colour). Edit them on the Mac, with saved settings on one and an export of one. Copy the folder into Drive, then out of Drive on the PC once it has synced. Every edit should be there, with no "this scan has changed" and no read-only notice. Change something on the PC and send it back the same way; the Mac should show it.
 
