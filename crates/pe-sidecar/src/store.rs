@@ -343,22 +343,30 @@ fn holds(path: &Path, content: (u64, blake3::Hash)) -> bool {
 /// meantime would be deleted instead (S2-A1). The empty file keeps its name
 /// taken, so the next kept copy goes under the next free name.
 fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
-    // Another program holding the source or the copy is waited for, as
-    // elsewhere; each try starts the copy again in the same file.
-    let mut copy = retrying(|| new_file(to))?;
-    let written = retrying(|| fill(&mut copy, &mut File::open(from)?));
-    if written.is_err() {
-        let _ = copy.set_len(0);
-    }
-    written
+    copy_new_from(|| File::open(from), to, || {})
 }
 
-/// As [`copy_new`], from a reader, in one try (for the tests' failing
-/// readers).
-#[cfg(test)]
-fn copy_reader_new(source: &mut impl Read, to: &Path) -> io::Result<()> {
-    let mut copy = new_file(to)?;
-    let written = fill(&mut copy, source);
+/// As [`copy_new`], with the source given as something that opens it. The
+/// source is opened (and waited for) before the copy is made, so a source
+/// that cannot be opened leaves nothing behind. `created` runs as soon as
+/// the copy exists, before anything can fail, so the caller can register it.
+fn copy_new_from<R: Read>(
+    mut open: impl FnMut() -> io::Result<R>,
+    to: &Path,
+    created: impl FnOnce(),
+) -> io::Result<()> {
+    let mut first = Some(retrying(&mut open)?);
+    // Another program holding the copy is waited for, as elsewhere; each
+    // try starts the copy again in the same file.
+    let mut copy = retrying(|| new_file(to))?;
+    created();
+    let written = retrying(|| {
+        let mut source = match first.take() {
+            Some(source) => source,
+            None => open()?,
+        };
+        fill(&mut copy, &mut source)
+    });
     if written.is_err() {
         let _ = copy.set_len(0);
     }
@@ -708,8 +716,7 @@ fn save_with(
                 path,
                 &format!(".bak.{}.tmp", random_hex(TEMP_HEX_DIGITS / 2)),
             );
-            copy_new(path, &name)?;
-            temps.0.push(name.clone());
+            copy_new_from(|| File::open(path), &name, || temps.0.push(name.clone()))?;
             Some(name)
         }
         Found::Nothing | Found::NotOurs => None,
@@ -803,11 +810,11 @@ mod copy_tests {
     fn a_copy_that_fails_is_emptied_and_left_not_removed() {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("copy");
-        let mut source = Breaks {
+        let mut source = Some(Breaks {
             sent: false,
             during: None,
-        };
-        assert!(copy_reader_new(&mut source, &to).is_err());
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || {}).is_err());
         assert_eq!(fs::read(&to).unwrap(), b"");
     }
 
@@ -818,14 +825,14 @@ mod copy_tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("copy");
         let swap = to.clone();
-        let mut source = Breaks {
+        let mut source = Some(Breaks {
             sent: false,
             during: Some(Box::new(move || {
                 fs::rename(&swap, swap.with_extension("moved")).unwrap();
                 fs::write(&swap, b"someone else's").unwrap();
             })),
-        };
-        assert!(copy_reader_new(&mut source, &to).is_err());
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || {}).is_err());
         assert_eq!(fs::read(&to).unwrap(), b"someone else's");
     }
 
@@ -837,11 +844,11 @@ mod copy_tests {
         let main = dir.path().join("Roll.tif.pedit");
         fs::write(&main, b"the original").unwrap();
         let leftover = replaced(&main, 1);
-        let mut source = Breaks {
+        let mut source = Some(Breaks {
             sent: false,
             during: None,
-        };
-        assert!(copy_reader_new(&mut source, &leftover).is_err());
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &leftover, || {}).is_err());
 
         let kept = keep_main(&main).unwrap();
         assert_eq!(kept, replaced(&main, 2));
@@ -850,5 +857,47 @@ mod copy_tests {
         assert_eq!(fs::read(&leftover).unwrap(), b"");
         // Asked again, it reuses that copy and does not make another.
         assert_eq!(keep_main(&main).unwrap(), kept);
+    }
+
+    /// A retried fill leaves exactly the source, even after a longer
+    /// earlier partial write.
+    #[test]
+    fn a_second_fill_leaves_exactly_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut copy = new_file(&dir.path().join("copy")).unwrap();
+        fill(&mut copy, &mut &b"a much longer first try"[..]).unwrap();
+        fill(&mut copy, &mut &b"short"[..]).unwrap();
+        drop(copy);
+        assert_eq!(fs::read(dir.path().join("copy")).unwrap(), b"short");
+    }
+
+    #[test]
+    fn a_source_that_will_not_open_creates_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let mut created = false;
+        let result = copy_new_from(
+            || -> io::Result<&[u8]> { Err(io::Error::other("no")) },
+            &to,
+            || created = true,
+        );
+        assert!(result.is_err());
+        assert!(!to.exists());
+        assert!(!created);
+    }
+
+    /// The copy is announced as soon as it exists, so a failing copy can
+    /// still be registered for removal.
+    #[test]
+    fn the_copy_is_announced_before_it_can_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy");
+        let mut created = false;
+        let mut source = Some(Breaks {
+            sent: false,
+            during: None,
+        });
+        assert!(copy_new_from(|| Ok(source.take().unwrap()), &to, || created = true).is_err());
+        assert!(created);
     }
 }
