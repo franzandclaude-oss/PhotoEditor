@@ -57,6 +57,7 @@ pub use render::{DisplayTile, GUTTER, Overlay, RenderStats, Renderer, ScreenPath
 pub use resize::Resizer;
 pub use scan::{
     LoadHooks, Progress, Scan, level_for, load_scan, load_scan_hooked, peek_meta, quick_preview,
+    quick_preview_from,
 };
 pub use source::{
     ScanHeader, SourceFile, SourceStamp, hash_source, hash_source_hooked, open_without_waiting,
