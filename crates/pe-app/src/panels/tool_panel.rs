@@ -85,8 +85,13 @@ pub fn tool_panel_with<R>(
             true => "▾",
             false => "▸",
         };
+        // A button with no frame until the pointer is over it: then it is
+        // lit and the pointer is a hand, so the title looks clickable
+        // (Ste's idea from the Task 14 hand check).
         let title = egui::RichText::new(format!("{arrow} {}", panel.title)).strong();
-        let title = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
+        let title = ui
+            .add(egui::Button::new(title).frame_when_inactive(false))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         title_rect = title.rect;
         if title.clicked() {
             panel.open = !panel.open;
@@ -150,6 +155,62 @@ mod tests {
             }
         });
         output.drop_without_applying_deltas();
+    }
+
+    /// What one frame of a Levels panel, with the pointer at `pointer` (or
+    /// nowhere), asks of the screen: the pointer's shape, whether a filled
+    /// (visible) box is drawn under `look` and where the panel began.
+    fn panel_frame(
+        ctx: &egui::Context,
+        pointer: Option<egui::Pos2>,
+        look: egui::Pos2,
+    ) -> (egui::CursorIcon, bool, egui::Pos2) {
+        fn filled_under(shape: &egui::Shape, at: egui::Pos2) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill.a() > 0 && r.rect.contains(at),
+                egui::Shape::Vec(all) => all.iter().any(|s| filled_under(s, at)),
+                _ => false,
+            }
+        }
+        let mut input = egui::RawInput::default();
+        if let Some(at) = pointer {
+            input.events.push(egui::Event::PointerMoved(at));
+        }
+        let mut start = egui::Pos2::ZERO;
+        let output = ctx.run_ui(input, |ui| {
+            start = ui.cursor().min;
+            let mut panel = ToolPanel {
+                title: "Levels",
+                open: false,
+            };
+            tool_panel(ui, &mut panel, true, |_| ());
+        });
+        let lit = output.shapes.iter().any(|c| filled_under(&c.shape, look));
+        let icon = output.platform_output.cursor_icon;
+        output.drop_without_applying_deltas();
+        (icon, lit, start)
+    }
+
+    /// Ste's idea from the Task 14 hand check: a panel's title folds it,
+    /// so it looks clickable when the pointer is over it.
+    #[test]
+    fn a_title_under_the_pointer_shows_a_hand_and_a_highlight() {
+        let ctx = egui::Context::default();
+        let (_, _, start) = panel_frame(&ctx, None, egui::Pos2::ZERO);
+        let over = start + egui::vec2(12.0, 6.0);
+        let (_, lit, _) = panel_frame(&ctx, None, over);
+        assert!(!lit, "the title is lit with no pointer over it");
+        // The pointer moves there, then a frame is drawn with it there.
+        panel_frame(&ctx, Some(over), over);
+        let (icon, lit, _) = panel_frame(&ctx, Some(over), over);
+        assert_eq!(icon, egui::CursorIcon::PointingHand);
+        assert!(lit, "the title is not lit under the pointer");
+        // Away from the title, neither.
+        let away = start + egui::vec2(12.0, 200.0);
+        panel_frame(&ctx, Some(away), over);
+        let (icon, lit, _) = panel_frame(&ctx, Some(away), over);
+        assert_eq!(icon, egui::CursorIcon::Default);
+        assert!(!lit, "the title stays lit after the pointer has gone");
     }
 
     #[test]

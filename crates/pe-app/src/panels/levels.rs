@@ -225,6 +225,51 @@ fn pick_label(pick: LevelsChannelPick) -> &'static str {
     }
 }
 
+/// Where the colour channels' own Levels have moved, shown faintly on the
+/// Master view so a change made there (by an eyedropper, which sets red,
+/// green and blue, or on a channel's own tab) is seen without switching
+/// tabs (Ste's idea from the Task 14 hand check).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelMarks {
+    /// On the input scale: each channel's black, grey and white handle
+    /// that is not where it starts (0, the middle, 1).
+    pub input: Vec<(LevelsChannelPick, f32)>,
+    /// On the output scale: each channel's output black and white that is
+    /// not 0 or 1.
+    pub output: Vec<(LevelsChannelPick, f32)>,
+}
+
+/// The marks to draw for `levels` when `pick` is on show: none unless it
+/// is the Master view of a colour scan.
+pub fn channel_marks(levels: &Levels, pick: LevelsChannelPick, gray: bool) -> ChannelMarks {
+    let mut marks = ChannelMarks::default();
+    if gray || pick != LevelsChannelPick::Master {
+        return marks;
+    }
+    let start = LevelsChannel::default();
+    for colour in [
+        LevelsChannelPick::Red,
+        LevelsChannelPick::Green,
+        LevelsChannelPick::Blue,
+    ] {
+        let ch = channel(levels, colour);
+        for (at, from) in input_positions(ch).into_iter().zip(input_positions(&start)) {
+            if at != from {
+                marks.input.push((colour, at));
+            }
+        }
+        for (at, from) in [
+            (ch.out_black, start.out_black),
+            (ch.out_white, start.out_white),
+        ] {
+            if at != from {
+                marks.output.push((colour, at));
+            }
+        }
+    }
+    marks
+}
+
 fn pick_fill(pick: LevelsChannelPick) -> Color32 {
     match pick {
         LevelsChannelPick::Master => Color32::from_rgba_premultiplied(150, 150, 150, 200),
@@ -233,6 +278,21 @@ fn pick_fill(pick: LevelsChannelPick) -> Color32 {
         LevelsChannelPick::Blue => Color32::from_rgba_premultiplied(60, 90, 210, 200),
     }
 }
+
+/// A colour channel's mark on the Master view: its own colour, bright
+/// enough to see on the histogram and on the output bar, and half clear.
+fn mark_colour(pick: LevelsChannelPick) -> Color32 {
+    let colour = match pick {
+        LevelsChannelPick::Red => Color32::from_rgb(235, 80, 80),
+        LevelsChannelPick::Green => Color32::from_rgb(80, 205, 80),
+        LevelsChannelPick::Blue => Color32::from_rgb(100, 140, 255),
+        LevelsChannelPick::Master => Color32::from_gray(200),
+    };
+    colour.gamma_multiply(0.85)
+}
+
+/// How tall an input mark is, up from the foot of the histogram.
+const MARK_HEIGHT: f32 = 10.0;
 
 /// How tall a strip of handles is, and how far a handle's grip reaches
 /// either side of its point.
@@ -477,6 +537,17 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
         let fill = pick_fill(pick).gamma_multiply(strength(view.histogram_current));
         draw_bins(&painter, plot, bins_for(histogram, pick), fill);
     }
+    let marks = channel_marks(view.levels, pick, view.gray);
+    for (colour, at) in &marks.input {
+        let x = x_of(*at, plot.left(), plot.width());
+        ui.painter().line_segment(
+            [
+                Pos2::new(x, plot.bottom() - MARK_HEIGHT),
+                Pos2::new(x, plot.bottom()),
+            ],
+            Stroke::new(2.0, mark_colour(*colour)),
+        );
+    }
     let (strip, _) = ui.allocate_exact_size(Vec2::new(width, STRIP), Sense::hover());
     let base = ui.scope_id().with("levels_handles").with(pick as u8);
     let [black, grey, white] = input_positions(&ch);
@@ -548,6 +619,13 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
     ui.add_space(4.0);
     let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
     gradient(ui, bar);
+    for (colour, at) in &marks.output {
+        let x = x_of(*at, bar.left(), bar.width());
+        ui.painter().line_segment(
+            [Pos2::new(x, bar.top()), Pos2::new(x, bar.bottom())],
+            Stroke::new(2.0, mark_colour(*colour)),
+        );
+    }
     let (out_strip, _) = ui.allocate_exact_size(Vec2::new(width, STRIP), Sense::hover());
     let items = [
         (
@@ -608,6 +686,46 @@ pub fn levels_ui(ui: &mut Ui, view: &LevelsView) -> Option<LevelsChange> {
 mod tests {
     use super::*;
     use pe_engine::Tone;
+
+    #[test]
+    fn the_master_view_marks_where_the_colour_channels_have_moved() {
+        let levels = Levels {
+            red: ch(26, 255, 1.0, 0, 255),
+            green: ch(0, 255, 1.0, 0, 230),
+            blue: ch(0, 255, 2.0, 0, 255),
+            ..Levels::default()
+        };
+        let marks = channel_marks(&levels, LevelsChannelPick::Master, false);
+        assert_eq!(
+            marks.input,
+            vec![
+                (LevelsChannelPick::Red, 26.0 / 255.0),
+                (LevelsChannelPick::Red, grey_position(&levels.red)),
+                (LevelsChannelPick::Blue, 0.25),
+            ]
+        );
+        assert_eq!(
+            marks.output,
+            vec![(LevelsChannelPick::Green, 230.0 / 255.0)]
+        );
+        // Only on the Master view of a colour scan.
+        for (pick, gray) in [
+            (LevelsChannelPick::Red, false),
+            (LevelsChannelPick::Blue, false),
+            (LevelsChannelPick::Master, true),
+        ] {
+            assert_eq!(channel_marks(&levels, pick, gray), ChannelMarks::default());
+        }
+        // Nothing moved, nothing marked; Master's own handles are not marks.
+        let levels = Levels {
+            master: ch(20, 240, 1.4, 5, 250),
+            ..Levels::default()
+        };
+        assert_eq!(
+            channel_marks(&levels, LevelsChannelPick::Master, false),
+            ChannelMarks::default()
+        );
+    }
 
     fn ch(black: u32, white: u32, gamma: f32, out_black: u32, out_white: u32) -> LevelsChannel {
         LevelsChannel {

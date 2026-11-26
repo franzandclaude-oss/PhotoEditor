@@ -611,6 +611,32 @@ fn label(channel: CurveChannel) -> &'static str {
     }
 }
 
+/// The colour curves to outline faintly behind the Master curve: those
+/// changed from a straight line, when `channel` is the Master view of a
+/// colour scan, so the Curves eyedroppers (which set red, green and blue,
+/// decision 119) are seen to have done something (Ste's idea from the
+/// Task 14 hand check).
+pub fn outlined_channels(curves: &Curves, channel: CurveChannel, gray: bool) -> Vec<CurveChannel> {
+    if gray || channel != CurveChannel::Master {
+        return Vec::new();
+    }
+    [CurveChannel::Red, CurveChannel::Green, CurveChannel::Blue]
+        .into_iter()
+        .filter(|c| !curve_of(curves, *c).is_identity())
+        .collect()
+}
+
+/// A colour curve's outline on the Master view: its own colour, faint.
+fn outline_colour(channel: CurveChannel) -> Color32 {
+    let colour = match channel {
+        CurveChannel::Red => Color32::from_rgb(235, 80, 80),
+        CurveChannel::Green => Color32::from_rgb(80, 205, 80),
+        CurveChannel::Blue => Color32::from_rgb(100, 140, 255),
+        CurveChannel::Master => Color32::from_gray(200),
+    };
+    colour.gamma_multiply(0.6)
+}
+
 fn fill(channel: CurveChannel) -> Color32 {
     match channel {
         CurveChannel::Master => Color32::from_rgba_premultiplied(150, 150, 150, 200),
@@ -753,6 +779,22 @@ fn plot(
         [to_screen([0.0, 0.0]), to_screen([1.0, 1.0])],
         Stroke::new(1.0, Color32::from_gray(80)),
     );
+    // On the Master view, the changed colour curves, faint, under it.
+    let trace = |spline: &pe_engine::Spline| -> Vec<Pos2> {
+        (0..=128)
+            .map(|i| {
+                let x = i as f32 / 128.0;
+                to_screen([x, spline.eval(f64::from(x)) as f32])
+            })
+            .collect()
+    };
+    for colour in outlined_channels(view.curves, channel, view.gray) {
+        let spline = curve_of(view.curves, colour).spline();
+        painter.add(Shape::line(
+            trace(&spline),
+            Stroke::new(1.0, outline_colour(colour)),
+        ));
+    }
     let spline = working.spline();
     let line: Vec<Pos2> = (0..=128)
         .map(|i| {
@@ -950,6 +992,28 @@ pub fn curves_ui(ui: &mut Ui, state: &mut CurvesPanel, view: &CurvesView) -> Opt
 mod tests {
     use super::*;
     use pe_engine::Tone;
+
+    #[test]
+    fn the_master_view_outlines_the_changed_colour_curves() {
+        let curves = pe_engine::Curves {
+            red: curve(&[[0.0, 0.0], [s(100), s(140)], [1.0, 1.0]]),
+            blue: curve(&[[0.0, s(20)], [1.0, 1.0]]),
+            ..pe_engine::Curves::default()
+        };
+        assert_eq!(
+            outlined_channels(&curves, CurveChannel::Master, false),
+            vec![CurveChannel::Red, CurveChannel::Blue]
+        );
+        // Only on the Master view of a colour scan.
+        assert!(outlined_channels(&curves, CurveChannel::Red, false).is_empty());
+        assert!(outlined_channels(&curves, CurveChannel::Master, true).is_empty());
+        // A changed master curve alone outlines nothing.
+        let curves = pe_engine::Curves {
+            master: curve(&[[0.0, 0.0], [s(100), s(140)], [1.0, 1.0]]),
+            ..pe_engine::Curves::default()
+        };
+        assert!(outlined_channels(&curves, CurveChannel::Master, false).is_empty());
+    }
 
     fn curve(points: &[[f32; 2]]) -> Curve {
         Curve {
