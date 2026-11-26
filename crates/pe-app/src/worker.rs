@@ -33,6 +33,7 @@ use crate::export::folder_memory::{
 };
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
 use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
+use crate::strip::listing::try_list_scans;
 use crate::strip::thumbs::{Thumb, make_thumb};
 use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
 use base64::Engine as _;
@@ -82,6 +83,16 @@ pub struct LoadedPhoto {
     pub notice: Option<Notice>,
     /// What the app remembers about the scan's folder.
     pub remembered: FolderMemory,
+}
+
+/// A folder's scans as the worker listed them for the strip.
+#[derive(Debug)]
+pub struct Listing {
+    pub folder: PathBuf,
+    /// The token the listing was asked for with.
+    pub token: u64,
+    /// The scans in natural order, or why the folder couldn't be read.
+    pub scans: Result<Vec<PathBuf>, String>,
 }
 
 /// Work for the background.
@@ -200,6 +211,10 @@ pub enum Job {
     /// Write `preset` into the Presets folder, never replacing a file
     /// there. `token` is handed back with the result.
     SavePreset { token: u64, preset: SettingsPreset },
+    /// List the scans in `folder` for the strip, so that the window reads no
+    /// folder. The answer is kept for [`Worker::take_listings`], with
+    /// `token`, so that only the newest one asked for counts.
+    ListFolder { folder: PathBuf, token: u64 },
 }
 
 /// The radius of a sample: a 5 × 5 average, at the level on screen.
@@ -363,6 +378,9 @@ pub enum JobKind {
     Sample,
     ListPresets,
     SavePreset,
+    ListFolder,
+    ListExportPresets,
+    SaveExportPreset,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
@@ -713,6 +731,8 @@ struct Shared {
     load_wanted: Condvar,
     tiles: Mutex<Streams>,
     thumbs: Mutex<Thumbs>,
+    /// Folder listings made for the strip, not yet taken.
+    listings: Mutex<Vec<Listing>>,
     histograms: Mutex<Histograms>,
     markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
@@ -807,6 +827,7 @@ impl Worker {
             load_wanted: Condvar::new(),
             tiles: Mutex::new(Streams::default()),
             thumbs: Mutex::new(Thumbs::default()),
+            listings: Mutex::new(Vec::new()),
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
@@ -1083,6 +1104,20 @@ impl Worker {
                     shared.send(Done::PresetSaved { token, result });
                 });
             }
+            Job::ListFolder { folder, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let scans = shared
+                        .before_job(JobKind::ListFolder, token)
+                        .and_then(|()| try_list_scans(&folder).map_err(|err| err.to_string()));
+                    lock(&shared.listings).push(Listing {
+                        folder,
+                        token,
+                        scans,
+                    });
+                    (shared.wake)();
+                });
+            }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
@@ -1273,6 +1308,11 @@ impl Worker {
             thumbs.wanted = wanted;
         }
         dispatch_thumbs(&self.shared);
+    }
+
+    /// The folder listings made since last asked.
+    pub fn take_listings(&self) -> Vec<Listing> {
+        std::mem::take(&mut lock(&self.shared.listings))
     }
 
     /// The thumbnails made since last asked.

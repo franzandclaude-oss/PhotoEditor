@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 /// The `*.tif` / `*.tiff` files in `folder` (any letter case), in natural
 /// order. Nothing else: no subfolders, no edits files.
 pub fn list_scans(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
+    try_list_scans(folder).unwrap_or_default()
+}
+
+/// Like [`list_scans`], but a folder that can't be read is an error, not an
+/// empty list: a folder that is briefly out of reach must not empty the
+/// strip.
+pub fn try_list_scans(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(folder)?;
     let mut scans: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -16,7 +21,7 @@ pub fn list_scans(folder: &Path) -> Vec<PathBuf> {
         .filter(|path| is_tiff(path) && path.is_file())
         .collect();
     scans.sort_by(|a, b| natural_cmp(&name(a), &name(b)));
-    scans
+    Ok(scans)
 }
 
 fn name(path: &Path) -> String {

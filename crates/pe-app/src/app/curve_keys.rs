@@ -91,6 +91,16 @@ impl Window {
         };
         // The first frame draws the plot and lists the folder.
         window.run(Vec::new());
+        // The worker lists the folder; frames run until it has answered.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while window.app.strip.scans().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the strip never listed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            window.run(Vec::new());
+        }
         window.run(Vec::new());
         window
     }

@@ -44,7 +44,7 @@ use crate::save_queue::SaveQueue;
 use crate::session::{Action, CloseStep, Effect, Refusal, Session};
 use crate::shortcuts::{Command, PanelTarget, take_commands_while};
 use crate::strip::listing::neighbour;
-use crate::strip::ui::Strip;
+use crate::strip::ui::{RELIST_EVERY, Strip};
 use crate::tools::{
     self, ClippingControl, CurveTools, NoteChange, SamplePurpose, ToolUse, escape_actions,
     eyedropper_in_use, image_tool, levels_change_actions,
@@ -377,8 +377,18 @@ impl PhotoEditorApp {
         // Back in front: files may have come or gone.
         let relist = focused && !self.was_focused;
         self.was_focused = focused;
-        self.strip
-            .follow(open.as_deref().and_then(Path::parent), relist);
+        self.strip.follow(
+            open.as_deref().and_then(Path::parent),
+            relist,
+            focused,
+            Instant::now(),
+            self.session.worker(),
+        );
+        if focused {
+            // A scan copied in sends the window no event, so the folder is
+            // listed again now and then.
+            ctx.request_repaint_after(RELIST_EVERY);
+        }
         // Saves have landed: the edited look may have changed.
         if self.was_saving && !saving {
             self.strip.refresh();

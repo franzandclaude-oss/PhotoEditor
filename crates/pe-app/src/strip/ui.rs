@@ -1,19 +1,22 @@
 //! The strip along the bottom of the window: the scans in the open photo's
 //! folder, with their thumbnails, the open one highlighted (plan, Task 15).
 
-use crate::strip::listing::list_scans;
 use crate::strip::thumbs::{THUMB_LONG_EDGE, Thumb};
-use crate::worker::Worker;
+use crate::worker::{Job, Listing, Worker};
 use eframe::egui::{self, Color32, ColorImage, Stroke, TextureHandle, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The size of a thumbnail in the strip, in points (its longer side).
 const SHOWN: f32 = 96.0;
 /// One cell: the thumbnail, its name, and space round them.
 const CELL: Vec2 = Vec2::new(SHOWN + 16.0, SHOWN + 44.0);
+
+/// How often the folder is listed again while the window is in front: a scan
+/// copied in is noticed within about this long.
+pub const RELIST_EVERY: Duration = Duration::from_secs(3);
 
 /// Which cells' thumbnails are wanted, most wanted first: those in view,
 /// then one screenful either side, nearer ones first (B6).
@@ -40,8 +43,19 @@ enum Shown {
 /// The strip's state: the folder listed, and the thumbnails it has.
 #[derive(Default)]
 pub struct Strip {
+    /// The folder wanted: the open photo's.
     folder: Option<PathBuf>,
+    /// The folder `scans` was listed from. Until a listing of `folder`
+    /// arrives the old list stays on show.
+    listed: Option<PathBuf>,
     scans: Vec<PathBuf>,
+    /// The listing out with the worker: its token and folder. One at a time.
+    asked: Option<(u64, PathBuf)>,
+    next_token: u64,
+    /// When the last listing was asked for.
+    asked_at: Option<Instant>,
+    /// How many times the list shown has changed.
+    changes: u64,
     thumbs: HashMap<PathBuf, Shown>,
     /// Shown, but to be made again (an edit may have changed them): the old
     /// one stays until the new one arrives.
@@ -56,21 +70,97 @@ impl Strip {
         &self.scans
     }
 
-    /// Lists `folder` if it is not the one listed, or again when `relist`
-    /// (the window has come back to the front: files may have changed).
-    pub fn follow(&mut self, folder: Option<&Path>, relist: bool) {
-        let changed = self.folder.as_deref() != folder;
-        if !(changed || relist) {
+    /// Whether a listing is out with the worker.
+    pub fn listing(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Tests: how many times the list shown has changed.
+    #[doc(hidden)]
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Called every frame. Takes what the worker has listed, and asks it
+    /// to list `folder` when it is not the one listed, when `relist` (the
+    /// window has come back to the front), or when the window is `focused`
+    /// and [`RELIST_EVERY`] has passed: files may have come or gone with
+    /// no event to say so. No folder is read here. At most one listing is
+    /// out; the one on screen stays until a newer answer for the current
+    /// folder arrives.
+    pub fn follow(
+        &mut self,
+        folder: Option<&Path>,
+        relist: bool,
+        focused: bool,
+        now: Instant,
+        worker: &Worker,
+    ) {
+        self.folder = folder.map(Path::to_path_buf);
+        for listing in worker.take_listings() {
+            self.apply(listing);
+        }
+        let Some(folder) = &self.folder else {
+            // Nothing open: nothing to list.
+            self.listed = None;
+            self.asked = None;
+            self.asked_at = None;
+            self.scans.clear();
+            self.thumbs.clear();
+            self.stale.clear();
+            return;
+        };
+        if self.asked.is_some() {
             return;
         }
-        self.folder = folder.map(Path::to_path_buf);
-        self.scans = folder.map(list_scans).unwrap_or_default();
-        if changed {
+        let due = self.listed.as_ref() != Some(folder)
+            || relist
+            || (focused
+                && self
+                    .asked_at
+                    .is_none_or(|at| now.duration_since(at) >= RELIST_EVERY));
+        if due {
+            self.next_token += 1;
+            self.asked = Some((self.next_token, folder.clone()));
+            self.asked_at = Some(now);
+            worker.submit(Job::ListFolder {
+                folder: folder.clone(),
+                token: self.next_token,
+            });
+        }
+    }
+
+    /// Takes a listing from the worker: only the one asked for, and only
+    /// if it is for the folder wanted now.
+    fn apply(&mut self, listing: Listing) {
+        if self.asked.as_ref().map(|(token, _)| *token) != Some(listing.token) {
+            return;
+        }
+        self.asked = None;
+        if self.folder.as_ref() != Some(&listing.folder) {
+            // Moved on while it was out; the next frame asks again.
+            return;
+        }
+        let moved = self.listed.as_ref() != Some(&listing.folder);
+        let scans = match listing.scans {
+            Ok(scans) => scans,
+            // Out of reach for now: the list on show stays, unless it is
+            // another folder's.
+            Err(_) if !moved => return,
+            Err(_) => Vec::new(),
+        };
+        if !moved && scans == self.scans {
+            return;
+        }
+        self.listed = Some(listing.folder);
+        self.scans = scans;
+        self.changes += 1;
+        if moved {
             self.thumbs.clear();
             self.stale.clear();
         } else {
             self.thumbs.retain(|p, _| self.scans.contains(p));
-            self.stale = self.thumbs.keys().cloned().collect();
+            self.stale.retain(|p| self.thumbs.contains_key(p));
         }
     }
 
