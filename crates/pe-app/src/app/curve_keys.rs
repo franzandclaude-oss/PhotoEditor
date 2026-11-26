@@ -56,7 +56,7 @@ impl Window {
                 open: false,
             },
             saturation_panel: ToolPanel {
-                title: "Saturation and vibrance",
+                title: "Saturation & Vibrance",
                 open: false,
             },
             bw_panel: ToolPanel {

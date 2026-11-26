@@ -56,7 +56,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
             open: false,
         },
         saturation_panel: ToolPanel {
-            title: "Saturation and vibrance",
+            title: "Saturation & Vibrance",
             open: false,
         },
         bw_panel: ToolPanel {

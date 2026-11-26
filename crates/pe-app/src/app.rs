@@ -246,7 +246,7 @@ impl PhotoEditorApp {
                 open: false,
             },
             saturation_panel: ToolPanel {
-                title: "Saturation and vibrance",
+                title: "Saturation & Vibrance",
                 open: false,
             },
             bw_panel: ToolPanel {
@@ -577,7 +577,7 @@ impl PhotoEditorApp {
 
     /// The tool panels down the right side, while a photo is open (design
     /// 11.1): the histogram; Levels, open; then, closed, Film setup, Colour
-    /// balance, Curves, Saturation and vibrance, Black-and-white, Toning.
+    /// balance, Curves, Saturation & Vibrance, Black-and-white, Toning.
     /// Colour balance, Saturation and Black-and-white are not drawn for a
     /// grey scan; Toning is greyed unless the scan is grey or
     /// black-and-white is on. Versions stay in the top bar.

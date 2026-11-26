@@ -33,7 +33,7 @@ pub enum PanelTarget {
     Levels,
     Curves,
     ColourBalance,
-    /// The "Saturation and vibrance" panel.
+    /// The "Saturation & Vibrance" panel.
     Saturation,
     BlackAndWhite,
 }

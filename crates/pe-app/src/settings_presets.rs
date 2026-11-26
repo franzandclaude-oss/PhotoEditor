@@ -63,7 +63,7 @@ impl Group {
             Group::Balance => "Colour balance",
             Group::Levels => "Levels",
             Group::Curves => "Curves",
-            Group::Saturation => "Saturation and vibrance",
+            Group::Saturation => "Saturation & Vibrance",
             Group::BwToning => "Black-and-white and toning",
         }
     }
