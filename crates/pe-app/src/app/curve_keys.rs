@@ -52,7 +52,7 @@ impl Window {
                 open: true,
             },
             balance_panel: ToolPanel {
-                title: "Colour balance",
+                title: "Colour Balance",
                 open: false,
             },
             saturation_panel: ToolPanel {

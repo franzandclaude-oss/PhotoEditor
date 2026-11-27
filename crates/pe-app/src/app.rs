@@ -242,7 +242,7 @@ impl PhotoEditorApp {
                 open: true,
             },
             balance_panel: ToolPanel {
-                title: "Colour balance",
+                title: "Colour Balance",
                 open: false,
             },
             saturation_panel: ToolPanel {
@@ -735,7 +735,7 @@ impl PhotoEditorApp {
                                 levels_change = body.flatten();
                             });
                             ui.separator();
-                            egui::CollapsingHeader::new(egui::RichText::new("Film setup").strong())
+                            egui::CollapsingHeader::new(egui::RichText::new("Film Setup").strong())
                                 .default_open(false)
                                 .show(ui, |ui| film_change = film_setup_ui(ui, &film));
                             ui.add_space(6.0);

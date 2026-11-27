@@ -60,7 +60,7 @@ impl Group {
     /// As the panels call it.
     pub fn label(self) -> &'static str {
         match self {
-            Group::Balance => "Colour balance",
+            Group::Balance => "Colour Balance",
             Group::Levels => "Levels",
             Group::Curves => "Curves",
             Group::Saturation => "Saturation & Vibrance",
