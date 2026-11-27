@@ -12,7 +12,7 @@ your film scans, so you can cancel the subscription.
 Three things matter most, in this order:
 
 1. **Invisible repairs.** Dust, hairs, scratches and Newton rings removed so you can't find the repair at 100%, with the film grain intact.
-2. **It understands film.** It converts raw negatives, uses the infrared dust layer, and leaves soup and redscale alone.
+2. **It understands film.** It converts raw negatives, uses the infrared dust layer, and leaves soup, redscale and cross-processing alone.
 3. **Your scan is never changed**, and every edit, even a single dust fix, can be reopened and altered later.
 
 ## What would count as failure
@@ -21,7 +21,7 @@ Even if everything else works, the app has failed if it:
 
 - changes or overwrites an original scan
 - invents detail that wasn't in the photo
-- "fixes" soup effects or redscale colour
+- "fixes" soup effects, redscale or cross-processing colour
 - leaves repairs that look smoother than the grain around them
 - quietly lowers quality or guesses colours without telling you
 - runs well on the Mac but badly on the laptop
@@ -54,7 +54,7 @@ Tell me if any are wrong.
    They're kept in a folder in Documents so you can copy them between computers.
 7. **No built-in list of film stocks.** You convert one good frame, save that as (say) "Kodak Gold 200", and reuse it.
    Honest factory-accurate film profiles would need calibration targets we don't have.
-8. **Souped photos never get automatic colour balancing when opened.** The Auto button is there if you want it.
+8. **Souped, redscaled and cross-processed photos never get automatic colour balancing when opened.** Film Setup has a tick box for each; tick any of them and the editor leaves the colour as the film made it, with a small notice saying why. The Auto button is there if you want it. Souped also makes dust finding extra careful. *(Added 27 November: cross-processed, and a separate box for redscale, so a redscaled roll that isn't souped is protected too.)*
 9. **Raw slide scans** are treated as Adobe RGB unless you say otherwise. I'll check this against your first raw slide scan.
 10. **"Full Curves" means:** overall and red/green/blue curves, as many points as you like, drag or type exact numbers,
     nudge with arrow keys, click on the photo to put a point on that tone, histogram behind the curve, eyedroppers, save and load curves.
@@ -148,6 +148,7 @@ Later: camera RAW, per-colour saturation, three-colour cyanotype negatives.
 - One colour negative frame scanned both ways: your usual 8-bit SilverFast positive **and** 64 Bit HDRi RAW. This is the test for stage 3.
 - One black & white frame as 16 Bit HDR RAW.
 - One souped slide as 64 Bit HDRi RAW.
+- One cross-processed scan (any kind for now; a RAW one once you scan RAW).
 
 ## What happens next
 
