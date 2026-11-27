@@ -592,3 +592,25 @@ As step 3 on the laptop (24 November): release build with `--debug`, window maxi
 | | on | 44, 43 | 51, 44, 50, 46 | none | 49 |
 
 Window 60 to 61 frames a second throughout, longest gap 18 ms (`BAD.tif` 20 to 26 ms); no edit with a part missing; open to sharp `Lots.tif` 0.50 s, `BAD.tif` 1.06 s, the strip 0.18 s. **`Lots.tif` is now near what the mouse asks for. `BAD.tif` now draws every edit sharp** (the redraw no longer takes the 150 ms that sends it to the coarser level), at 25 to 30 a second, where before it drew them all coarser at 36 to 41: sharper, and still well above 15. The strip's rise follows the mouse's (more moves a second this time); its tone has no saturation.
+
+## Decision 188 on the Mac (27 November, at `6f8ae37`)
+
+### In plain English
+
+The PC's quicker saturation and vibrance sums pass every check on the Mac too. Dragging with five tools on `Lots.tif` is a little quicker, **18.8 a second (was 18.2)**, and `BAD.tif` **24.0 (was 22.4)**. The Mac's own target is 30, so it is still short there.
+
+### Figures
+
+| | Before (26 Nov, Mac) | After |
+|---|---|---|
+| Tone stage alone, `Lots.tif` fit view, one core | 355 ns a pixel | **262** |
+| Tone stage alone, `BAD.tif` | | 273 |
+| `redraw_bench` `Lots.tif`, full tone | 18.2 a second | **18.8** (coarser edits median 50.0 ms, 3 frames) |
+| `redraw_bench` `BAD.tif`, full tone | 22.4 | **24.0** (coarser 33.6 ms) |
+| Full redraw `Lots.tif` | | 162.4 ms (the stage 83%) |
+
+Gates: fmt and clippy pass; **1080 passed, 0 failed, 9 ignored**; release golden 9 of 9 and samples pass, golden files unchanged. The Mac's coarser `Lots.tif` edit takes 3 frames at 60 Hz; 30 a second needs 2.
+
+## Ste's two ideas and the panel names, by hand on the Mac (27 November, at `138fb90`)
+
+Ste, on a copy of `Lots.tif`: titles light up with a hand pointer and still fold (decision 190); the Levels *Black* eyedropper on Master left Master's numbers alone and drew red, green and blue marks, matching the Red tab's handles; the Curves *Grey* eyedropper on the sky drew faint colour curves behind the master (decision 189); the panel names read Film Setup, Colour Balance, Saturation & Vibrance, Black & White (decisions 191 to 193). **All pass.**
