@@ -645,3 +645,26 @@ The outside review of the loose ends (9/10, accept with conditions) found that a
 | `cargo test --workspace` | 1081 / 0 / 9 | **1082 / 0 / 10** |
 
 Adding up the `test result` lines gives 1083 passed: the review's child helper prints its own "1 passed" line, which counts it twice. The tests are 1082 passed, 10 ignored (without the new file: 1081 / 0 / 9, the same way). fmt, clippy and licences pass. Nothing drawn or exported changes (no engine change), so the release golden and samples run was not repeated. Windows: the new test file is Unix-only, so step 30 still expects 1065/0/4.
+
+## PC step 30 (27 November, at `1f5a407`)
+
+### In plain English
+
+On the laptop, on the version with the export-preset fix: every check passes (1065 tests, as worked out), and the check pictures are unchanged. The 64-at-a-time change makes the tone sums about a fifth quicker here (a third on the Mac), but dragging is the same as before, **18.6 a second on `Lots.tif` and 28.4 on `BAD.tif`**: each `Lots.tif` change still takes 3 screen frames, and getting to 2 needs the coarser redraw under about 33 ms.
+
+### Checks
+
+`1f5a407` is the head with decision 195 (it adds only a design note after `f2bec19`). fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace`: **1065 passed, 0 failed, 4 ignored**, first run, exactly as worked out (step 29's 1059, five from decisions 188 to 190, and `blocked_run_is_the_per_pixel_loop_bit_for_bit`; `review_stage2_loose_ends.rs` is Unix-only and compiles to no test here). Release golden 9 of 9, samples 1 of 1 (83.8 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.
+
+### Speed (`redraw_bench`, full tone, three runs each)
+
+| | Decision 188 (26 Nov) | Now |
+|---|---|---|
+| Tone stage alone, `Lots.tif`, one core | 321 ns a pixel | **257 to 259** |
+| Tone stage alone, `BAD.tif` | | 253 to 256 |
+| `redraw_bench` `Lots.tif` | 18.6 a second (coarser 50.0 ms, 3 frames) | **18.6, 18.6, 18.8** (coarser 50.0 ms, 3 frames) |
+| `redraw_bench` `BAD.tif` | 28.4 | **28.2, 28.2, 28.4** (coarser 33.3 ms, 2 frames) |
+| Full redraw `Lots.tif` | 154.1 ms | 138.6 to 140.0 (the stage 87%) |
+| Full redraw `BAD.tif` | | 92.1 to 93.6 (the stage 85%) |
+
+No hand check (the panel names were Ste's on the Mac; decision 194 changes no pixel).

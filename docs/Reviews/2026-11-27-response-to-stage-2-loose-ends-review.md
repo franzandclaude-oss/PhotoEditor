@@ -13,7 +13,7 @@
 ## Checks
 
 - **Mac:** fmt, clippy and licences pass. `cargo test --workspace`: **1082 passed, 0 failed, 10 ignored**: 1081 plus the review's test, with its child helper as the extra ignored one. No engine change, so nothing drawn or exported can change.
-- **Windows:** PC step 30 runs on the head that has this fix and records that commit, as the review asks. Expected **1065 passed, 0 failed, 4 ignored**: the new test file is Unix-only.
+- **Windows: PC step 30 done (27 November) at `1f5a407`**, the head with this fix (plus one design-note commit). fmt, clippy and licences pass; **1065 passed, 0 failed, 4 ignored**, as worked out (the new test file is Unix-only); release golden 9 of 9 and samples pass, golden files unchanged. Speed: `Lots.tif` 18.6 to 18.8 a second, `BAD.tif` 28.2 to 28.4 (the stage 321 → 257 ns a pixel; each `Lots.tif` edit still 3 frames). Results file, "PC step 30".
 
 ## On the other points
 

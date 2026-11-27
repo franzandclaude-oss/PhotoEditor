@@ -10,7 +10,7 @@
 
 ## What we agreed to
 
-- **The laptop's check (step 30)** runs on the fixed version, and Billy notes exactly which version it was.
+- **The laptop's check (step 30)** runs on the fixed version, and Billy notes exactly which version it was. **Done (27 November, version `1f5a407`):** all 1065 tests pass and the check pictures are unchanged. Dragging speed on the laptop is the same as before: 18.6 a second on `Lots.tif`, 28.4 on `BAD.tif`.
 - **The Google Drive round trip** gets finished before the merge. The folder comes back to the Mac and should show the laptop's change; you'll do it next time you're at the PC.
 - **A folder copied before Drive has finished:** this doesn't apply to you. You use the Drive website, which gives you the whole folder as one zip or nothing, so you can't open a half-copied folder. We've told the reviewer why. If you ever start using the Drive app, the check comes back.
 - **The Mac speed** stays described as just short of 30 a second (29.4), not as meeting it.
