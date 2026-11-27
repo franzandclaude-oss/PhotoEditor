@@ -83,8 +83,15 @@ fn safe_name(text: &str) -> String {
         .collect()
 }
 
+/// Opened without waiting, and refused unless the opened handle is an
+/// ordinary file (S2-L1): a pipe named `.json` would otherwise wait for a
+/// writer for ever while the worker holds `export_preset_io`. Links are
+/// still followed, as before.
 fn read_preset(path: &Path) -> Option<ExportPreset> {
-    let file = fs::File::open(path).ok()?;
+    let file = pe_engine::open_without_waiting(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut json = Vec::new();
     file.take(MAX_PRESET_BYTES + 1)
         .read_to_end(&mut json)

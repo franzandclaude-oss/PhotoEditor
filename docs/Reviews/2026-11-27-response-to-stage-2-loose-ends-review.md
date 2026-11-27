@@ -1,0 +1,28 @@
+# Response to the stage 2 loose-ends review
+
+**Date:** 27 November 2026
+**Review answered:** `PhotoEditor-stage-2-loose-ends-review.md` (snapshot `5e8ec2d`, implementation `1876293`): 9/10, **accept with conditions**. S2-A1 to S2-A4 closed across platforms; Ste's PC acceptance and the stage 1 Tasks 5/6 read settled. One new finding, S2-L1 (P2), before the merge; PC step 30 on the final revision and the Drive checks before the merge decision.
+**Fixed on:** `stage-2-tone-colour` (handover, decision 195).
+
+## Dispositions
+
+| ID | What changed | Tests |
+|---|---|---|
+| **S2-L1** P2 | **Accepted; fixed as the review proposes.** `read_preset` (`crates/pe-app/src/export/presets.rs`) opens with `pe_engine::open_without_waiting`, refuses the file unless the opened handle is an ordinary file, then reads under the 64 KB cap as before. The check is on the handle, not the listed path, so a substitution after the listing is covered too. Links are still followed: the export presets' listing never skipped them, so this keeps that policy (the settings presets, which skip links, keep their no-follow reader). The `export_preset_io` lock and the answer ordering are unchanged. On Windows, `open_without_waiting` is `File::open`, and the same handle check applies. | The review's `review_stage2_loose_ends.rs`, added as given apart from `cargo fmt`. On `5e8ec2d`: **1 failed** ("waited for a FIFO writer for 3 seconds"), 1 ignored. After: **1 passed**, 1 ignored. The 31 `exporting` tests pass, covering ordinary, corrupt and oversized presets and the order of answers. |
+
+## Checks
+
+- **Mac:** fmt, clippy and licences pass. `cargo test --workspace`: **1082 passed, 0 failed, 10 ignored**: 1081 plus the review's test, with its child helper as the extra ignored one. No engine change, so nothing drawn or exported can change.
+- **Windows:** PC step 30 runs on the head that has this fix and records that commit, as the review asks. Expected **1065 passed, 0 failed, 4 ignored**: the new test file is Unix-only.
+
+## On the other points
+
+- **Step 30 on the final revision.** Agreed. The handover's step 30 now names decision 195 and asks for the commit to be written down.
+- **The Drive round trip.** Agreed: the Mac return leg (Levels gamma 1.50, other edits kept) and a folder copied out of Drive before it has synced are both done before the merge decision. Results will follow with step 30's.
+- **Speed.** Agreed: `Lots.tif` at 29.0 to 29.4 a second is recorded as 0.6 short of the Mac's 30, under decision 164's accepted exception, and not as meeting it.
+- **The remembered-film timeout.** Agreed: decision 180 retries and reports; the cause of the original one-off Windows timeout is still unproven, and the handover says so.
+- **Sidecar `Temps` cleanup.** Agreed: a save still removes its own new temporaries by path, within the accepted ownership boundary. The brief's "nothing but its own `create_new` temporary file" meant that boundary, not that every by-path delete is gone.
+
+## Next
+
+PC step 30 on this revision, and the Drive return leg and early-copy check on the Mac. Then those results go back to the reviewer for the merge decision, on one pinned revision.

@@ -634,3 +634,14 @@ The editor now works through the picture 64 pixels at a time, one step at a time
 
 Gates at `1876293`: fmt and clippy pass; **1081 passed, 0 failed, 9 ignored**; release golden 9 of 9 and samples pass, golden files unchanged. Independent check: no Critical or Important finding; its two Minor test gaps (no 3-in 1-out case; the vibrance case not on the blocked path) fixed in `1876293`.
 
+## S2-L1: export presets read without waiting (Mac, 27 November; decision 195)
+
+The outside review of the loose ends (9/10, accept with conditions) found that a pipe named `.json` in the export presets folder made the preset list wait for ever. Its regression, `crates/pe-app/tests/review_stage2_loose_ends.rs`, added as given (formatted):
+
+| | Before (`5e8ec2d`) | After |
+|---|---|---|
+| `review_stage2_loose_ends` | **1 failed**, 1 ignored (child killed after 3 s) | **1 passed**, 1 ignored |
+| `exporting` | 31 passed | 31 passed |
+| `cargo test --workspace` | 1081 / 0 / 9 | **1082 / 0 / 10** |
+
+Adding up the `test result` lines gives 1083 passed: the review's child helper prints its own "1 passed" line, which counts it twice. The tests are 1082 passed, 10 ignored (without the new file: 1081 / 0 / 9, the same way). fmt, clippy and licences pass. Nothing drawn or exported changes (no engine change), so the release golden and samples run was not repeated. Windows: the new test file is Unix-only, so step 30 still expects 1065/0/4.
