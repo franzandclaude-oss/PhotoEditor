@@ -15,6 +15,7 @@ pub mod colour;
 mod curve;
 pub mod encode;
 mod levels;
+mod power;
 mod reference;
 mod stage;
 

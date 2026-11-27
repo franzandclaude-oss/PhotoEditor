@@ -274,7 +274,8 @@ impl SaturationPlan {
     /// `Encoding` tables, for the tone stage's per-pixel path: within the
     /// stage's end-to-end allowance of `apply` (half a 16-bit step plus
     /// 1e-6, in linear light), at under half the cost. Perceptual in,
-    /// linear out.
+    /// linear out. Always inlined (decision 196), as the encode is.
+    #[inline(always)]
     pub fn apply_with_tables(&self, tables: &Encoding, enc: [f32; 3]) -> [f32; 3] {
         let e = enc.map(f64::from);
         let lin = enc.map(|v| f64::from(tables.decode(v)));

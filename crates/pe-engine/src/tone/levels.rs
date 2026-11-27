@@ -1,6 +1,7 @@
 //! Levels on perceptual values.
 
 use super::LevelsChannel;
+use super::power::power;
 
 /// One Levels channel on a perceptual value: clamp((v − in_black) /
 /// max(in_white − in_black, 1/255), 0, 1) raised to 1/gamma, then mapped
@@ -11,6 +12,7 @@ pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
 
 /// [`levels`] in f64, for the exact per-pixel path. NaN in gives NaN out;
 /// nothing panics. A gamma of exactly 1 skips the power (an exact identity).
+/// The power is the stage's own (`power`), within 12 f64 steps of `powf`.
 pub fn levels_f64(ch: &LevelsChannel, v: f64) -> f64 {
     let (in_black, in_white) = (f64::from(ch.in_black), f64::from(ch.in_white));
     let span = (in_white - in_black).max(1.0 / 255.0);
@@ -18,7 +20,7 @@ pub fn levels_f64(ch: &LevelsChannel, v: f64) -> f64 {
     let t = if ch.gamma == 1.0 {
         u
     } else {
-        u.powf(1.0 / f64::from(ch.gamma))
+        power(u, 1.0 / f64::from(ch.gamma))
     };
     let (out_black, out_white) = (f64::from(ch.out_black), f64::from(ch.out_white));
     out_black + t * (out_white - out_black)
@@ -128,5 +130,28 @@ mod tests {
             }
         }
         assert!(worst < 1e-6, "worst {worst}");
+    }
+
+    /// The gamma's power is the stage's own (`power`), not the system's:
+    /// bit for bit what the formula gives with it.
+    #[test]
+    fn the_gamma_takes_the_stages_own_power() {
+        for gamma in [0.10_f32, 0.5, 0.9, 1.3, 2.2, 9.99] {
+            let c = ch(0.05, 0.92, gamma, 0.02, 0.97);
+            for i in 0..=10_000 {
+                let v = f64::from(i) / 10_000.0;
+                let u = ((v - f64::from(c.in_black))
+                    / (f64::from(c.in_white) - f64::from(c.in_black)))
+                .clamp(0.0, 1.0);
+                let t = crate::tone::power::power(u, 1.0 / f64::from(gamma));
+                let want =
+                    f64::from(c.out_black) + t * (f64::from(c.out_white) - f64::from(c.out_black));
+                assert_eq!(
+                    levels_f64(&c, v).to_bits(),
+                    want.to_bits(),
+                    "gamma {gamma} at {v}"
+                );
+            }
+        }
     }
 }
