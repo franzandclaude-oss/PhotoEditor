@@ -18,7 +18,7 @@
 ## On the other points
 
 - **Step 30 on the final revision.** Agreed. The handover's step 30 now names decision 195 and asks for the commit to be written down.
-- **The Drive round trip.** Agreed: the Mac return leg (Levels gamma 1.50, other edits kept) and a folder copied out of Drive before it has synced are both done before the merge decision. Results will follow with step 30's.
+- **The Drive round trip.** Agreed for the Mac return leg (Levels gamma 1.50, other edits kept): done before the merge decision, with results to follow. **The early copy does not apply.** Ste moves folders with the Google Drive website, not the Drive app; there is no Drive client on the Mac. The browser hands over a download only once it is complete, as one zip, and a broken download leaves no usable zip. So a folder can't be opened before it has fully arrived in this workflow. If Ste ever uses the Drive app, the check comes back.
 - **Speed.** Agreed: `Lots.tif` at 29.0 to 29.4 a second is recorded as 0.6 short of the Mac's 30, under decision 164's accepted exception, and not as meeting it.
 - **The remembered-film timeout.** Agreed: decision 180 retries and reports; the cause of the original one-off Windows timeout is still unproven, and the handover says so.
 - **Sidecar `Temps` cleanup.** Agreed: a save still removes its own new temporaries by path, within the accepted ownership boundary. The brief's "nothing but its own `create_new` temporary file" meant that boundary, not that every by-path delete is gone.
