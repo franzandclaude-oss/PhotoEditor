@@ -356,6 +356,8 @@ impl ToneStage {
         let mut mid = [[0.0_f64; 3]; BLOCK];
         let mut done = [[0.0_f32; 3]; BLOCK];
         let mut lin = [[0.0_f32; 3]; BLOCK];
+        // Places past `IN` are never written and stay 0.0, as in `pixel`:
+        // saturation reads all three on a grey stage.
         for (pxs, outs) in pixels.chunks(BLOCK).zip(outs.chunks_mut(BLOCK)) {
             let n = pxs.len().min(outs.len());
             for (e, px) in enc.iter_mut().zip(&pxs[..n]) {
@@ -735,9 +737,21 @@ mod tests {
             t.curves.blue = curve(&[[0.0, 0.0], [0.3, 0.5], [1.0, 0.9]]);
             t
         };
+        // Levels too, so the stage takes the exact (blocked) path.
         let vibrance = {
             let mut t = Tone::default();
+            t.levels.master = gamma_levels(0.0, 1.0, 1.1, 0.0, 1.0);
             t.saturation.vibrance = -60.0;
+            t
+        };
+        // Colour in, grey out (3 in, 1 out): black-and-white, no toning.
+        let bw_alone = {
+            let mut t = Tone::default();
+            t.curves.green = curve(&[[0.0, 0.0], [0.4, 0.5], [1.0, 1.0]]);
+            t.bw.on = true;
+            t.bw.red = 30.0;
+            t.bw.green = 60.0;
+            t.bw.blue = 10.0;
             t
         };
         let bw_split = {
@@ -768,12 +782,13 @@ mod tests {
             t.toning.highlights.strength = 50.0;
             t
         };
-        let cases: [(&str, Tone, u8); 7] = [
+        let cases: [(&str, Tone, u8); 8] = [
             ("five tools", five, 3),
             ("levels alone", levels_alone, 3),
             ("levels + channel curves", levels_channel_curves, 3),
             ("vibrance -60", vibrance, 3),
             ("b&w + split toning", bw_split, 3),
+            ("b&w alone", bw_alone, 3),
             ("grey", grey_tone, 1),
             ("grey + toning", grey_toned, 1),
         ];
@@ -803,6 +818,7 @@ mod tests {
             let Some(stage) = ToneStage::new(&tone, scan) else {
                 panic!("{name}: stage is identity");
             };
+            assert!(stage.exact, "{name}: not the blocked path");
             let inc = usize::from(stage.in_channels);
             let outc = usize::from(stage.out_channels);
             for pixels in [64 * 3 + 17, 64, 5] {
