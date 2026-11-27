@@ -25,4 +25,4 @@
 
 ## Next
 
-PC step 30 on this revision, and the Drive return leg and early-copy check on the Mac. Then those results go back to the reviewer for the merge decision, on one pinned revision.
+PC step 30 on this revision, and the Drive return leg (Ste, next at the PC). Then those results go back to the reviewer for the merge decision, on one pinned revision.

@@ -18,6 +18,6 @@
 ## What's next
 
 1. The laptop check tonight.
-2. The Drive checks on the Mac.
+2. The Drive return trip, next time you're at the PC.
 3. Those results go back to the reviewer.
 4. Then the merge into the main version, when you say so.
