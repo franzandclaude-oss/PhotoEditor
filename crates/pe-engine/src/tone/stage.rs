@@ -199,6 +199,9 @@ pub struct ToneTrace {
     pub out: [f32; 3],
 }
 
+/// Pixels the exact path works on a step at a time.
+const BLOCK: usize = 64;
+
 // One stage is shared between threads (`Arc`): it must stay `Send + Sync`.
 const _: fn() = || {
     fn shared<T: Send + Sync>() {}
@@ -337,8 +340,61 @@ impl ToneStage {
         }
     }
 
-    /// `apply` for a stage of `IN` channels in and `OUT` out.
+    /// `apply` for a stage of `IN` channels in and `OUT` out. The exact path
+    /// goes in blocks of [`BLOCK`] pixels, one step at a time across each
+    /// block, so the independent powers of many pixels overlap instead of
+    /// each waiting on the last. Each pixel gets the same operations, in
+    /// the same order, as in `pixel`: the results are the same bit for bit.
     fn run<const IN: usize, const OUT: usize>(&self, src: &[f32], dst: &mut [f32]) {
+        if !self.exact {
+            return self.run_per_pixel::<IN, OUT>(src, dst);
+        }
+        let tables = Encoding::get();
+        let (pixels, _) = src.as_chunks::<IN>();
+        let (outs, _) = dst.as_chunks_mut::<OUT>();
+        let mut enc = [[0.0_f64; 3]; BLOCK];
+        let mut mid = [[0.0_f64; 3]; BLOCK];
+        let mut done = [[0.0_f32; 3]; BLOCK];
+        let mut lin = [[0.0_f32; 3]; BLOCK];
+        for (pxs, outs) in pixels.chunks(BLOCK).zip(outs.chunks_mut(BLOCK)) {
+            let n = pxs.len().min(outs.len());
+            for (e, px) in enc.iter_mut().zip(&pxs[..n]) {
+                for c in 0..IN {
+                    e[c] = encode_f64(f64::from(px[c]) * f64::from(self.gains[c]));
+                }
+            }
+            for (m, e) in mid.iter_mut().zip(&enc[..n]) {
+                for c in 0..IN {
+                    m[c] = self.levels_part(c, e[c]);
+                }
+            }
+            for (d, m) in done.iter_mut().zip(&mid[..n]) {
+                for c in 0..IN {
+                    d[c] = self.curves_part(c, m[c]) as f32;
+                }
+            }
+            for (l, d) in lin.iter_mut().zip(&done[..n]) {
+                *l = match &self.saturation {
+                    Some(plan) => plan.apply_with_tables(tables, *d),
+                    None => {
+                        let mut l = [0.0_f32; 3];
+                        for c in 0..IN {
+                            l[c] = tables.decode(d[c]);
+                        }
+                        l
+                    }
+                };
+            }
+            for (out, l) in outs.iter_mut().zip(&lin[..n]) {
+                let r = self.finish(*l);
+                out.copy_from_slice(&r[..OUT]);
+            }
+        }
+    }
+
+    /// `apply`'s loop one whole pixel at a time: what `run` must equal bit
+    /// for bit.
+    fn run_per_pixel<const IN: usize, const OUT: usize>(&self, src: &[f32], dst: &mut [f32]) {
         let tables = Encoding::get();
         let (pixels, _) = src.as_chunks::<IN>();
         let (outs, _) = dst.as_chunks_mut::<OUT>();
@@ -562,7 +618,12 @@ impl ToneStage {
                 balanced
             }
         };
-        // Steps 6 and 7.
+        self.finish(lin)
+    }
+
+    /// Steps 6 and 7: the black-and-white mix and toning, on a linear pixel.
+    #[inline(always)]
+    fn finish(&self, lin: [f32; 3]) -> [f32; 3] {
         let grey = match self.bw {
             Some(w) => w[0] * lin[0] + w[1] * lin[1] + w[2] * lin[2],
             None => lin[0],
@@ -617,6 +678,150 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    fn curve(points: &[[f32; 2]]) -> Curve {
+        Curve {
+            points: points.to_vec(),
+        }
+    }
+
+    fn gamma_levels(in_black: f32, in_white: f32, gamma: f32, ob: f32, ow: f32) -> LevelsChannel {
+        LevelsChannel {
+            in_black,
+            in_white,
+            gamma,
+            out_black: ob,
+            out_white: ow,
+        }
+    }
+
+    /// `ToneStage::apply` through the per-pixel loop, for the test.
+    fn apply_per_pixel(stage: &ToneStage, src: &[f32], dst: &mut [f32]) {
+        match (stage.in_channels, stage.out_channels) {
+            (1, 1) => stage.run_per_pixel::<1, 1>(src, dst),
+            (1, _) => stage.run_per_pixel::<1, 3>(src, dst),
+            (_, 1) => stage.run_per_pixel::<3, 1>(src, dst),
+            _ => stage.run_per_pixel::<3, 3>(src, dst),
+        }
+    }
+
+    #[test]
+    fn blocked_run_is_the_per_pixel_loop_bit_for_bit() {
+        let five = {
+            let mut t = Tone::default();
+            t.balance.temperature = 30.0;
+            t.balance.tint = -12.0;
+            t.levels.master = gamma_levels(0.04, 0.93, 1.4, 0.03, 0.96);
+            t.levels.red = gamma_levels(0.0, 1.0, 0.6, 0.0, 1.0);
+            t.levels.blue = gamma_levels(0.02, 0.9, 2.2, 0.0, 1.0);
+            t.curves.master = curve(&[[0.0, 0.0], [0.25, 0.15], [0.75, 0.85], [1.0, 1.0]]);
+            t.saturation.saturation = 25.0;
+            t.saturation.vibrance = 40.0;
+            t
+        };
+        let levels_alone = {
+            let mut t = Tone::default();
+            t.levels.master = gamma_levels(0.05, 0.95, 1.8, 0.0, 1.0);
+            t
+        };
+        let levels_channel_curves = {
+            let mut t = Tone::default();
+            t.levels.green = gamma_levels(0.0, 1.0, 0.7, 0.02, 0.98);
+            t.curves.red = curve(&[[0.0, 0.1], [0.5, 0.4], [1.0, 1.0]]);
+            t.curves.blue = curve(&[[0.0, 0.0], [0.3, 0.5], [1.0, 0.9]]);
+            t
+        };
+        let vibrance = {
+            let mut t = Tone::default();
+            t.saturation.vibrance = -60.0;
+            t
+        };
+        let bw_split = {
+            let mut t = Tone::default();
+            t.levels.master = gamma_levels(0.0, 1.0, 1.3, 0.0, 1.0);
+            t.bw.on = true;
+            t.bw.red = 40.0;
+            t.bw.green = 50.0;
+            t.bw.blue = 10.0;
+            t.toning.on = true;
+            t.toning.highlights.hue = 40.0;
+            t.toning.highlights.strength = 60.0;
+            t.toning.shadows.hue = 210.0;
+            t.toning.shadows.strength = 30.0;
+            t.toning.split = true;
+            t
+        };
+        let grey_tone = {
+            let mut t = Tone::default();
+            t.levels.master = gamma_levels(0.03, 0.97, 1.6, 0.0, 1.0);
+            t.curves.master = curve(&[[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
+            t
+        };
+        let grey_toned = {
+            let mut t = grey_tone.clone();
+            t.toning.on = true;
+            t.toning.highlights.hue = 30.0;
+            t.toning.highlights.strength = 50.0;
+            t
+        };
+        let cases: [(&str, Tone, u8); 7] = [
+            ("five tools", five, 3),
+            ("levels alone", levels_alone, 3),
+            ("levels + channel curves", levels_channel_curves, 3),
+            ("vibrance -60", vibrance, 3),
+            ("b&w + split toning", bw_split, 3),
+            ("grey", grey_tone, 1),
+            ("grey + toning", grey_toned, 1),
+        ];
+        let values = [
+            0.0,
+            1.0,
+            1e-30,
+            1e-6,
+            0.002,
+            0.0183,
+            0.18,
+            0.5,
+            0.9,
+            1.5,
+            7.0,
+            -0.0,
+            -0.3,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+        ];
+        let n = values.len();
+        for (name, tone, scan) in cases {
+            let Some(stage) = ToneStage::new(&tone, scan) else {
+                panic!("{name}: stage is identity");
+            };
+            let inc = usize::from(stage.in_channels);
+            let outc = usize::from(stage.out_channels);
+            for pixels in [64 * 3 + 17, 64, 5] {
+                let src: Vec<f32> = (0..pixels * inc)
+                    .map(|i| {
+                        let p = i / inc;
+                        let c = i % inc;
+                        values[(p * (7 + 6 * c) + 3 * c + p / 11) % n]
+                    })
+                    .collect();
+                let mut blocked = vec![0.25_f32; pixels * outc];
+                let mut single = vec![0.5_f32; pixels * outc];
+                stage.apply(&src, &mut blocked);
+                apply_per_pixel(&stage, &src, &mut single);
+                for (i, (a, b)) in blocked.iter().zip(&single).enumerate() {
+                    assert!(
+                        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                        "{name}, {pixels} px, place {i}: {a} against {b}"
+                    );
                 }
             }
         }
