@@ -60,7 +60,7 @@ impl Window {
                 open: false,
             },
             bw_panel: ToolPanel {
-                title: "Black-and-white",
+                title: "Black & White",
                 open: false,
             },
             toning_panel: ToolPanel {

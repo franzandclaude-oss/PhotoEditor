@@ -60,7 +60,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
             open: false,
         },
         bw_panel: ToolPanel {
-            title: "Black-and-white",
+            title: "Black & White",
             open: false,
         },
         toning_panel: ToolPanel {

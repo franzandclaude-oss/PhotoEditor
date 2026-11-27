@@ -902,7 +902,7 @@ mod tests {
         let bw = BwMix::default();
         for (gray, drawn) in [(false, true), (true, false)] {
             let mut panel = ToolPanel {
-                title: "Black-and-white",
+                title: "Black & White",
                 open: true,
             };
             let grew = Frames::new().run(vec![], |ui| {
