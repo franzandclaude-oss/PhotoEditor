@@ -614,3 +614,23 @@ Gates: fmt and clippy pass; **1080 passed, 0 failed, 9 ignored**; release golden
 ## Ste's two ideas and the panel names, by hand on the Mac (27 November, at `138fb90`)
 
 Ste, on a copy of `Lots.tif`: titles light up with a hand pointer and still fold (decision 190); the Levels *Black* eyedropper on Master left Master's numbers alone and drew red, green and blue marks, matching the Red tab's handles; the Curves *Grey* eyedropper on the sky drew faint colour curves behind the master (decision 189); the panel names read Film Setup, Colour Balance, Saturation & Vibrance, Black & White (decisions 191 to 193). **All pass.**
+
+## The tone stage in blocks of 64 pixels (Mac, 27 November; decision 194)
+
+### In plain English
+
+The editor now works through the picture 64 pixels at a time, one step at a time across the 64, so the Mac can overlap its slow sums instead of waiting on each one. Every pixel comes out exactly as before. Dragging a slider with five tools on `Lots.tif` now redraws **29 times a second (was 18.8)**, against the Mac's target of 30; `BAD.tif` **35 (was 24)**.
+
+### Figures (Mac)
+
+| | Before (decision 188) | After |
+|---|---|---|
+| Tone stage alone, `Lots.tif` | 262 ns a pixel | **171 to 173** |
+| Tone stage alone, `BAD.tif` | 273 | **166 to 168** |
+| `redraw_bench` `Lots.tif`, full tone | 18.8 a second | **29.0, 29.4, 29.4** (three runs) |
+| `redraw_bench` `BAD.tif`, full tone | 24.0 | **35.2, 34.8** |
+| Full redraw `Lots.tif` | 162.4 ms | 121.1 to 121.4 |
+| Full redraw `BAD.tif` | 117.4 ms | 91.0 to 91.9 |
+
+Gates at `1876293`: fmt and clippy pass; **1081 passed, 0 failed, 9 ignored**; release golden 9 of 9 and samples pass, golden files unchanged. Independent check: no Critical or Important finding; its two Minor test gaps (no 3-in 1-out case; the vibrance case not on the blocked path) fixed in `1876293`.
+
