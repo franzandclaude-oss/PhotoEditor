@@ -22,7 +22,7 @@ fn a_display_profile_read_reaches_the_window() {
     loop {
         let effects = w.session.pump(w.now);
         let read = effects.into_iter().find_map(|e| match e {
-            Effect::DisplayProfileRead { monitor, profile } => Some((monitor, profile)),
+            Effect::DisplayProfileRead { monitor, read } => Some((monitor, read.profile)),
             _ => None,
         });
         if let Some((monitor, profile)) = read {

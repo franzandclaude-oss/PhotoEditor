@@ -302,6 +302,9 @@ pub struct PhotoState {
     /// Goes up by one on every change that must reach disk. Only ever
     /// compared with revisions of the same `PhotoId`.
     pub revision: u64,
+    /// An edit changed the tone since the session last asked
+    /// ([`PhotoState::take_tone_edited`]).
+    tone_edited: bool,
     /// Newest revision of this `PhotoId` known to be on disk.
     pub saved_revision: u64,
     pub scan_match: ScanMatch,
@@ -483,6 +486,7 @@ impl PhotoState {
             last_saved: disk.sidecar,
             saved_to: disk.saved_to,
             revision: 0,
+            tone_edited: false,
             saved_revision: 0,
             scan_match: disk.scan_match,
             base_match: disk.scan_match,
@@ -655,15 +659,49 @@ impl PhotoState {
         self.history().current()
     }
 
-    /// Changes the current version's document. A change that changes
+    /// Changes the current version's document. The tone is made valid
+    /// first (R-C5), so a value that isn't a number can neither be kept
+    /// nor make every edit look like a change. A change that changes
     /// nothing is not an edit.
     pub fn edit(&mut self, f: impl FnOnce(&mut EditDoc)) {
+        self.apply_edit(f, |history, doc| history.commit(doc));
+    }
+
+    /// The part `edit` and `edit_dragging` share: apply `f` to a copy, make
+    /// the tone valid, and only if something changed note a tone edit, hand
+    /// the new document to `commit` and bump the revision.
+    fn apply_edit(
+        &mut self,
+        f: impl FnOnce(&mut EditDoc),
+        commit: impl FnOnce(&mut History<EditDoc>, EditDoc),
+    ) {
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
+        doc.tone.make_valid();
         if doc != **self.doc() {
-            self.history_mut().commit(doc);
+            self.tone_edited |= doc.tone != self.doc().tone;
+            commit(self.history_mut(), doc);
             self.revision += 1;
         }
+    }
+
+    /// The version whose tone an edit has changed since this was last
+    /// asked, if any (undo, redo and version switches are not edits).
+    pub fn take_tone_edited(&mut self) -> Option<usize> {
+        std::mem::take(&mut self.tone_edited).then(|| self.current_version())
+    }
+
+    /// One step of a drag (Task 11): as [`PhotoState::edit`], but steps
+    /// with the same `tag` share one undo step until [`PhotoState::end_drag`]
+    /// (or an undo, a redo or any other edit).
+    pub fn edit_dragging(&mut self, tag: &'static str, f: impl FnOnce(&mut EditDoc)) {
+        self.apply_edit(f, |history, doc| history.commit_coalesced(doc, tag));
+    }
+
+    /// The drag is over: what it did stays as one undo step, or none if it
+    /// ended where it began.
+    pub fn end_drag(&mut self) {
+        self.history_mut().end_coalesce();
     }
 
     /// Steps back. `Ok(false)` if there is nothing to undo. Refused, with
@@ -1466,6 +1504,30 @@ mod tests {
         // An edit that changes nothing is not an edit.
         state.edit(|_| {});
         assert_eq!(state.revision, 3);
+    }
+
+    #[test]
+    fn an_edit_is_made_valid_before_it_is_compared_or_kept() {
+        // R-C5: a value that isn't a number would otherwise never equal
+        // itself, so every later edit would look like a change; and the
+        // edits could not be saved.
+        let s = scanned();
+        let mut state = s.fresh();
+        state.edit(|doc| doc.tone.levels.master.gamma = f32::NAN);
+        assert_eq!(state.revision, 0, "NaN gives the default: no change");
+        assert_eq!(state.doc().tone.validate(), Ok(()));
+        assert!(!state.can_undo());
+
+        state.edit(|doc| doc.tone.levels.red.gamma = 50.0);
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.doc().tone.levels.red.gamma, 9.99);
+        // The same edit again changes nothing.
+        state.edit(|doc| doc.tone.levels.red.gamma = 50.0);
+        assert_eq!(state.revision, 1);
+        state.edit(|doc| doc.tone.balance.tint = f32::INFINITY);
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.doc().tone.validate(), Ok(()));
+        assert!(state.current_sidecar().validate().is_ok());
     }
 
     #[test]

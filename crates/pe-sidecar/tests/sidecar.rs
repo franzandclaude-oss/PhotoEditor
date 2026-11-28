@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use base64::Engine as _;
-use pe_engine::{EditDoc, Fingerprint, InputProfileChoice};
+use pe_engine::{EditDoc, Fingerprint, InputProfileChoice, MAX_CURVE_POINTS, Tone};
 use pe_sidecar::{
     FORMAT_VERSION, Loaded, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, SaveStep,
     Sidecar, SidecarError, fallback_path, find_orphan, load, load_main_only, load_preview, matches,
@@ -386,11 +386,26 @@ fn foreign_tmp_files_are_left_alone() {
     let t2 = with_suffix(&path, ".bak.tmp");
     fs::write(&t1, b"someone else's").unwrap();
     fs::write(&t2, b"also not ours").unwrap();
+    // Names in our own pattern, old, from another run or another machine.
+    let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    let t3 = with_suffix(&path, ".0123456789abcdef.tmp");
+    let t4 = with_suffix(&path, ".bak.0123456789abcdef.tmp");
+    for p in [&t3, &t4] {
+        fs::write(p, b"another run's").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+    }
     let a = fresh();
     save(&path, &a, None).unwrap();
     save(&path, &next(&a), None).unwrap();
     assert!(save_failing_at(&path, &next(&next(&a)), None, SaveStep::ReplaceMain).is_err());
     assert!(matches!(load(&path), Ok(Loaded::Ok(_))));
+    assert_eq!(fs::read(&t3).unwrap(), b"another run's");
+    assert_eq!(fs::read(&t4).unwrap(), b"another run's");
     assert_eq!(fs::read(&t1).unwrap(), b"someone else's");
     assert_eq!(fs::read(&t2).unwrap(), b"also not ours");
 }
@@ -1107,7 +1122,7 @@ fn orphan_is_found_by_fingerprint() {
 }
 
 #[test]
-fn old_leftover_temps_are_removed_by_load() {
+fn old_leftover_temps_are_left_alone_by_load() {
     let (dir, path) = place();
     save(&path, &fresh(), None).unwrap();
     let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
@@ -1132,8 +1147,9 @@ fn old_leftover_temps_are_removed_by_load() {
     fs::write(&recent, b"maybe in use").unwrap();
 
     assert!(matches!(load(&path), Ok(Loaded::Ok(_))));
-    assert!(!old_main.exists());
-    assert!(!old_bak.exists());
+    // The app deletes nothing it did not make this run (S2-B2 rule).
+    assert_eq!(fs::read(&old_main).unwrap(), b"left over");
+    assert_eq!(fs::read(&old_bak).unwrap(), b"left over");
     assert!(recent.exists());
     assert!(foreign.exists());
     assert!(foreign_2.exists());
@@ -1384,7 +1400,7 @@ fn each_distinct_profile_is_stored_once() {
     assert_eq!(json.matches(adobe.as_str()).count(), 1);
     assert_eq!(json.matches(srgb.as_str()).count(), 1);
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 2);
+    assert_eq!(value["format_version"], 3);
     assert_eq!(value["profiles"].as_array().unwrap().len(), 2);
 
     let (_dir, path) = place();
@@ -1437,7 +1453,7 @@ fn version_1_json(s: &Sidecar) -> Vec<u8> {
 }
 
 #[test]
-fn a_format_1_file_still_loads_and_is_saved_as_format_2() {
+fn a_format_1_file_still_loads_and_is_saved_as_format_3() {
     let s = five_versions();
     let old = version_1_json(&s);
     // Format 1 really did hold a copy per version.
@@ -1465,9 +1481,30 @@ fn a_format_1_file_still_loads_and_is_saved_as_format_2() {
     assert_eq!(from_bak, s);
 }
 
-/// `s` stored as format 2, then changed by `damage` before it is written.
+/// `s` stored in the current format, then changed by `damage` before it is written.
 fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Outcome {
+    plant_damaged_as(FORMAT_VERSION, s, damage)
+}
+
+/// `s` stored as format 2 or 3, then changed by `damage` before it is
+/// written. Format 2 is format 3 without the tone settings.
+fn plant_damaged_as(
+    format: u32,
+    s: &Sidecar,
+    damage: impl FnOnce(&mut serde_json::Value),
+) -> Outcome {
     let mut value: serde_json::Value = serde_json::from_slice(&edit_json(s)).unwrap();
+    assert!(format == 2 || format == 3);
+    if format == 2 {
+        value["format_version"] = 2.into();
+        for version in value["versions"].as_array_mut().unwrap() {
+            version["doc"]
+                .as_object_mut()
+                .unwrap()
+                .remove("tone")
+                .unwrap();
+        }
+    }
     damage(&mut value);
     let (_dir, path) = place();
     fs::write(
@@ -1478,14 +1515,33 @@ fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Ou
     outcome(&path)
 }
 
+type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
+
 #[test]
 fn a_damaged_profile_table_is_refused() {
     let s = five_versions();
-    // The undamaged file loads, so each refusal below is the damage's.
-    assert_eq!(plant_damaged(&s, |_| {}), Outcome::Ok(s.clone()));
+    // Format 2 is read through `migrate`, format 3 directly: both keep
+    // every check.
+    for format in [2, 3] {
+        // The undamaged file loads, so each refusal below is the damage's.
+        assert_eq!(
+            plant_damaged_as(format, &s, |_| {}),
+            Outcome::Ok(s.clone()),
+            "format {format}"
+        );
+        for (what, damage) in profile_table_damage() {
+            assert_eq!(
+                plant_damaged_as(format, &s, damage),
+                Outcome::Corrupt,
+                "format {format}: {what}"
+            );
+        }
+    }
+}
 
-    type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
-    let cases: Vec<(&str, Damage)> = vec![
+/// Every way the profile table can be damaged.
+fn profile_table_damage() -> Vec<(&'static str, Damage)> {
+    vec![
         (
             "a reference past the end of the table",
             Box::new(|v| v["versions"][0]["profile"] = 7.into()),
@@ -1538,10 +1594,7 @@ fn a_damaged_profile_table_is_refused() {
                     .collect();
             }),
         ),
-    ];
-    for (what, damage) in cases {
-        assert_eq!(plant_damaged(&s, damage), Outcome::Corrupt, "{what}");
-    }
+    ]
 }
 
 // ---------------------------------------------------- the container check (R5-M3)
@@ -1672,7 +1725,7 @@ fn a_container_with_trailing_bytes_or_none_is_refused() {
 // ---------------------------------------------------- a fixed format 1 file (IH-14)
 
 #[test]
-fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_2() {
+fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_3() {
     // `tests/data/format1_custom_profile.pedit` was written by the code at
     // `6342870`, the commit before format 2, not by today's serialiser:
     // three versions (Adobe RGB from a file turned once; the same, turned
@@ -1708,14 +1761,254 @@ fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_2() {
     }
     assert_eq!(s.versions[2].doc.input_profile, InputProfileChoice::Auto);
 
-    // Saved again, it is format 2, with the profile once in the table.
+    // Format 1 had no tone.
+    assert!(s.versions.iter().all(|v| v.doc.tone == Tone::default()));
+
+    // Saved again, it is format 3, with the profile once in the table.
     save(&path, &s, None).unwrap();
     let saved = fs::read(&path).unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
     let mut json = String::new();
     std::io::Read::read_to_string(&mut archive.by_name("edit.json").unwrap(), &mut json).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 2);
+    assert_eq!(value["format_version"], 3);
     assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(load_main_only(&path).unwrap(), s);
+}
+
+// ------------------------------------------------------------------ format 3: tone
+
+/// The `edit.json` of the file at `path`, as JSON.
+fn stored_json(path: &Path) -> serde_json::Value {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("edit.json").unwrap(), &mut json).unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn a_format_2_file_written_by_the_stage_1_code_opens_and_saves_as_format_3() {
+    // `tests/data/format2_stage1.pedit` was written by the stage 1 code (the
+    // stage 1 merge, `1266056`), not by today's serialiser: two versions
+    // ("Version 1": Adobe RGB from a file, turned once; "Second": sRGB,
+    // turned three times), the first current, save count 11, a fixed
+    // lineage. Format 2 has no tone.
+    let (_dir, path) = place();
+    fs::copy("tests/data/format2_stage1.pedit", &path).unwrap();
+    assert_eq!(stored_json(&path)["format_version"], 2);
+    let Outcome::Ok(s) = outcome(&path) else {
+        panic!("the stage 1 file did not open")
+    };
+    assert_eq!(s.format_version, FORMAT_VERSION);
+    assert_eq!(FORMAT_VERSION, 3);
+    assert_eq!(s.save_count, 11);
+    assert_eq!(s.lineage, "fedcba9876543210fedcba9876543210");
+    assert_eq!(s.fingerprint.sample_hash, "f0rmat2f1xture");
+    assert_eq!(s.current, 0);
+    let names: Vec<&str> = s.versions.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["Version 1", "Second"]);
+    let turns: Vec<u8> = s
+        .versions
+        .iter()
+        .map(|v| v.doc.geometry.quarter_turns)
+        .collect();
+    assert_eq!(turns, [1, 3]);
+    let adobe =
+        base64::engine::general_purpose::STANDARD.encode(pe_color::IccProfile::adobe_rgb().bytes());
+    match &s.versions[0].doc.input_profile {
+        InputProfileChoice::Custom { name, icc_base64 } => {
+            assert_eq!(name, "Adobe RGB (file)");
+            assert_eq!(&**icc_base64, adobe);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.versions[1].doc.input_profile, InputProfileChoice::Srgb);
+    assert!(s.versions.iter().all(|v| v.doc.tone == Tone::default()));
+
+    // Saved once: the file says 3 and loads as it was; the backup is the
+    // stage 1 file, which still opens.
+    save(&path, &s, None).unwrap();
+    let value = stored_json(&path);
+    assert_eq!(value["format_version"], 3);
+    assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
+    assert!(value["versions"][0]["doc"]["tone"].is_object());
+    assert_eq!(load_main_only(&path).unwrap(), s);
+    assert_eq!(stored_json(&bak(&path))["format_version"], 2);
+    assert_eq!(load_main_only(&bak(&path)).unwrap(), s);
+
+    // Saved again: the backup is now format 3 too.
+    let second = next(&s);
+    save(&path, &second, None).unwrap();
+    assert_eq!(stored_json(&path)["format_version"], 3);
+    assert_eq!(stored_json(&bak(&path))["format_version"], 3);
+    assert_eq!(load_main_only(&path).unwrap(), second);
+    assert_eq!(load_main_only(&bak(&path)).unwrap(), s);
+}
+
+#[test]
+fn format_4_is_too_new() {
+    assert_eq!(FORMAT_VERSION, 3);
+    let s = fresh();
+    let mut value: serde_json::Value = serde_json::from_slice(&edit_json(&s)).unwrap();
+    for (format, want) in [
+        (3, Outcome::Ok(s.clone())),
+        (4, Outcome::TooNew),
+        (5, Outcome::TooNew),
+    ] {
+        value["format_version"] = format.into();
+        let (_dir, path) = place();
+        fs::write(
+            &path,
+            zip_with(&[("edit.json", &serde_json::to_vec(&value).unwrap())]),
+        )
+        .unwrap();
+        assert_eq!(outcome(&path), want, "format {format}");
+        if format > 3 {
+            assert!(matches!(load_main_only(&path), Err(SidecarError::TooNew)));
+        }
+    }
+}
+
+/// A file of format 3 whose `which` version (of two) holds `tone`.
+fn with_stored_tone(which: usize, tone: serde_json::Value) -> Outcome {
+    let mut s = fresh();
+    s.add_version("Two");
+    s.current = 0;
+    plant_damaged(&s, |value| {
+        value["format_version"] = 3.into();
+        value["versions"][which]["doc"]["tone"] = tone;
+    })
+}
+
+#[test]
+fn tone_values_out_of_range_make_the_file_corrupt() {
+    use serde_json::json;
+    // A tone that keeps the rules is read as it was written.
+    let Outcome::Ok(s) = with_stored_tone(1, json!({ "levels": { "master": { "gamma": 2 } } }))
+    else {
+        panic!("a valid tone was refused")
+    };
+    assert_eq!(s.versions[1].doc.tone.levels.master.gamma, 2.0);
+    assert_eq!(s.versions[0].doc.tone, Tone::default());
+
+    for (why, tone) in [
+        ("gamma 0", json!({ "levels": { "master": { "gamma": 0 } } })),
+        (
+            "gamma not a number",
+            json!({ "levels": { "master": { "gamma": null } } }),
+        ),
+        (
+            "input black above input white",
+            json!({ "levels": { "red": { "in_black": 0.8, "in_white": 0.2 } } }),
+        ),
+        (
+            "input black 1/255 below input white",
+            json!({ "levels": { "blue": { "in_black": 0.5, "in_white": 0.5 + 1.0 / 255.0 } } }),
+        ),
+        (
+            "output white above 1",
+            json!({ "levels": { "green": { "out_white": 1.5 } } }),
+        ),
+        (
+            "strength 1e30",
+            json!({ "toning": { "highlights": { "strength": 1e30 } } }),
+        ),
+        (
+            "hue 360",
+            json!({ "toning": { "shadows": { "hue": 360 } } }),
+        ),
+        ("toning balance", json!({ "toning": { "balance": -101 } })),
+        ("temperature", json!({ "balance": { "temperature": 101 } })),
+        ("tint", json!({ "balance": { "tint": -1e30 } })),
+        (
+            "saturation",
+            json!({ "saturation": { "saturation": 100.5 } }),
+        ),
+        ("vibrance", json!({ "saturation": { "vibrance": -150 } })),
+        ("mix", json!({ "bw": { "green": 301 } })),
+        (
+            "one point",
+            json!({ "curves": { "master": { "points": [[0.5, 0.5]] } } }),
+        ),
+        (
+            "points out of order",
+            json!({ "curves": { "blue": { "points": [[1, 1], [0, 0]] } } }),
+        ),
+        (
+            "points too close",
+            json!({ "curves": { "green": { "points": [[0, 0], [0.5, 0.5], [0.501, 0.6], [1, 1]] } } }),
+        ),
+        (
+            "a point off the graph",
+            json!({ "curves": { "red": { "points": [[0, 0], [0.5, 1.5], [1, 1]] } } }),
+        ),
+        (
+            "a point of three",
+            json!({ "curves": { "red": { "points": [[0, 0, 0], [1, 1]] } } }),
+        ),
+        ("not a tone", json!(5)),
+    ] {
+        for which in [0, 1] {
+            assert_eq!(
+                with_stored_tone(which, tone.clone()),
+                Outcome::Corrupt,
+                "{why} in {which}"
+            );
+        }
+    }
+}
+
+#[test]
+fn long_curve_lists_make_the_file_corrupt() {
+    let points = |count: usize| -> serde_json::Value {
+        (0..count)
+            .map(|i| serde_json::json!([i as f64 / (count - 1) as f64, 0.5]))
+            .collect()
+    };
+    let Outcome::Ok(s) = with_stored_tone(
+        0,
+        serde_json::json!({ "curves": { "red": { "points": points(MAX_CURVE_POINTS) } } }),
+    ) else {
+        panic!("16 points were refused")
+    };
+    assert_eq!(
+        s.versions[0].doc.tone.curves.red.points.len(),
+        MAX_CURVE_POINTS
+    );
+
+    for count in [MAX_CURVE_POINTS + 1, 1000, 100_000] {
+        let tone = serde_json::json!({ "curves": { "master": { "points": points(count) } } });
+        assert_eq!(
+            with_stored_tone(1, tone),
+            Outcome::Corrupt,
+            "{count} points"
+        );
+    }
+}
+
+#[test]
+fn a_tone_saves_and_loads_as_it_was() {
+    let mut s = fresh();
+    let tone = &mut s.versions[0].doc.tone;
+    tone.levels.master.in_black = 10.0 / 255.0;
+    tone.levels.master.in_white = 12.0 / 255.0;
+    tone.levels.master.gamma = 9.99;
+    tone.curves.master.points = vec![
+        [0.0, 0.0],
+        [3.0 / 255.0, 1.0],
+        [4.0 / 255.0, 0.0],
+        [1.0, 1.0],
+    ];
+    tone.toning.on = true;
+    tone.toning.highlights.hue = 359.9;
+    let (_dir, path) = place();
+    save(&path, &s, None).unwrap();
+    assert_eq!(outcome(&path), Outcome::Ok(s.clone()));
+
+    // A tone that breaks the rules is never written.
+    let mut bad = next(&s);
+    bad.versions[0].doc.tone.levels.red.gamma = f32::NAN;
+    assert!(matches!(bad.validate(), Err(SidecarError::Corrupt)));
+    assert!(save(&path, &bad, None).is_err());
+    assert_eq!(outcome(&path), Outcome::Ok(s));
 }

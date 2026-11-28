@@ -6,12 +6,17 @@
 //! clamped only when [`FromWorking`] produces output. Grey images stay as one
 //! channel of linear luminance.
 
+mod fast_display;
 mod profiles;
 mod quantize;
 mod transform;
 
 pub mod precision;
+#[cfg(feature = "test-profiles")]
+#[doc(hidden)]
+pub mod test_profiles;
 
+pub use fast_display::{FastDisplay, Refusal};
 pub use profiles::IccProfile;
 pub use quantize::{quantize_u8, quantize_u16};
 pub use transform::{Ch, FromWorking, ToWorking};

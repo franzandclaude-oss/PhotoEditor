@@ -1,9 +1,10 @@
 //! Export (plan, Task 11): what to write, checked before any work starts,
 //! and the profile to write it in.
 
-use crate::install::{Placed, move_no_replace, put_in_place};
+use crate::error::name_of;
+use crate::install::{Left, NotPlaced, Placed, move_no_replace, put_in_place};
 use crate::source::{SourceStamp, stamp_at};
-use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
+use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory, ToneStage};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -146,14 +147,40 @@ fn custom(icc_base64: &str) -> Result<IccProfile, EngineError> {
     Ok(IccProfile::from_bytes(&bytes)?)
 }
 
-/// Everything about an export that can be known before it starts, or why
-/// it can't be done. `src_w` × `src_h` is the picture as it will be
-/// exported (turned), `src_channels` 1 or 3.
+/// The sizes and channels of an export from the numbers alone, with
+/// "Source" taken as grey for one channel. **Use [`check_export`]**: it
+/// gives the channels after tone and what "Source" really is for the
+/// photo (a black-and-white colour photo's is a colour profile). Kept for
+/// tests of the size rules.
+#[doc(hidden)]
 pub fn resolve_export(
     spec: &ExportSpec,
     src_w: u32,
     src_h: u32,
     src_channels: u8,
+) -> Result<ResolvedExport, EngineError> {
+    resolve_export_with(spec, src_w, src_h, src_channels, src_channels == 1)
+}
+
+/// Whether "Source" is a greyscale profile for `doc` applied to `scan`: the
+/// one rule for "Source". It is the scan's own profile, so of the scan's
+/// kind, except for a toned grey scan, which is written in Adobe RGB (call
+/// C3). A colour photo made black-and-white keeps its scan's colour
+/// profile (Ste's choice, decision 42).
+fn source_is_gray(scan: &Scan, doc: &EditDoc) -> bool {
+    scan.level0.channels == 1 && doc.tone.output_channels(1) == 1
+}
+
+/// Everything about an export that can be known before it starts, or why
+/// it can't be done. `src_w` × `src_h` is the picture as it will be
+/// exported (turned), `src_channels` 1 or 3 (after tone), and
+/// `source_gray` whether "Source" is a greyscale profile.
+fn resolve_export_with(
+    spec: &ExportSpec,
+    src_w: u32,
+    src_h: u32,
+    src_channels: u8,
+    source_gray: bool,
 ) -> Result<ResolvedExport, EngineError> {
     validate_spec(spec)?;
     let (width, height) = output_pixels(&spec.size, src_w, src_h)?;
@@ -176,7 +203,7 @@ pub fn resolve_export(
         }
         ExportFormat::Tiff { .. } => {
             let gray_profile = match spec.profile {
-                OutputProfile::Source => src_channels == 1,
+                OutputProfile::Source => source_gray,
                 ref other => is_gray(other)?,
             };
             match (src_channels, gray_profile) {
@@ -202,20 +229,68 @@ pub fn resolve_export(
     })
 }
 
-/// The profile the exported file is written in.
+/// Everything about exporting `doc` applied to `scan` that can be known
+/// before it starts (sizes, channels, the JPEG's buffer), or why it can't
+/// be done: the picture as it will be exported, turned, with its channels
+/// after tone ([`Tone::output_channels`](crate::Tone::output_channels)).
+/// Export, the app's check before queueing and the export window all use
+/// this.
+///
+/// "Source" is counted as the kind of profile it will be for this photo
+/// (`source_is_gray`): a black-and-white colour photo under Source is one
+/// channel written in a colour profile, as R = G = B in a standard RGB
+/// profile (call C3; Ste's choice on decision 42).
+///
+/// Where the size and channel rules refuse and [`resolve_output_profile`]
+/// refuses too, the profile's reason is given: those rules know only the
+/// channel count, and so can't tell a toned photo in a greyscale profile
+/// (call C15) from a colour one with black-and-white off.
+pub fn check_export(
+    spec: &ExportSpec,
+    scan: &Scan,
+    doc: &EditDoc,
+) -> Result<ResolvedExport, EngineError> {
+    let level = &*scan.level0;
+    let (w, h) = doc.geometry.output_size(level.width, level.height);
+    let channels = doc.tone.output_channels(level.channels);
+    let source_gray = source_is_gray(scan, doc);
+    resolve_export_with(spec, w, h, channels, source_gray).map_err(|err| {
+        match resolve_output_profile(spec, scan, doc) {
+            Err(why) => why,
+            Ok(_) => err,
+        }
+    })
+}
+
+/// The profile the exported file is written in, for `doc` applied to
+/// `scan`.
+///
+/// "Source" is the scan's own profile (Adobe RGB for a colour scan without
+/// one, Gray Gamma 2.2 for a grey one), except for a toned grey scan,
+/// which is written in Adobe RGB (call C3). A colour photo made
+/// black-and-white keeps its scan's colour profile: in a standard RGB
+/// profile its pixels are R = G = B. It is written in Gray Gamma 2.2 only
+/// when that is chosen.
+///
+/// A photo of three channels after tone can't be written in a greyscale
+/// profile: a toned one says so (call C15), and a colour one with
+/// black-and-white off gives stage 1's sentence.
 pub fn resolve_output_profile(
     spec: &ExportSpec,
     scan: &Scan,
     doc: &EditDoc,
 ) -> Result<IccProfile, EngineError> {
-    let gray = scan.level0.channels == 1;
+    let scan_gray = scan.level0.channels == 1;
+    let gray_after = doc.tone.output_channels(scan.level0.channels) == 1;
     if let ExportFormat::Jpeg { .. } = spec.format {
         return Ok(IccProfile::srgb());
     }
     let profile = match &spec.profile {
         OutputProfile::Source => match &scan.meta.icc {
+            // A toned grey scan (call C3).
+            _ if scan_gray && !source_is_gray(scan, doc) => IccProfile::adobe_rgb(),
             Some(bytes) => IccProfile::from_bytes(bytes)?,
-            None if gray => IccProfile::gray_gamma22(),
+            None if scan_gray => IccProfile::gray_gamma22(),
             None => IccProfile::adobe_rgb(),
         },
         OutputProfile::Srgb => IccProfile::srgb(),
@@ -225,11 +300,14 @@ pub fn resolve_output_profile(
         OutputProfile::GrayGamma22 => IccProfile::gray_gamma22(),
         OutputProfile::Custom { icc_base64, .. } => custom(icc_base64)?,
     };
-    let _ = doc;
-    if !gray && profile.is_gray() {
-        return Err(bad(
-            "a colour scan can't be written in a greyscale profile yet",
-        ));
+    if !gray_after && profile.is_gray() {
+        // Stage 1's sentence only for a colour photo with black-and-white
+        // off; three channels otherwise means toned.
+        return Err(if !scan_gray && !doc.tone.bw.on {
+            bad("a colour scan can't be written in a greyscale profile yet")
+        } else {
+            EngineError::TonedNeedsColour
+        });
     }
     Ok(profile)
 }
@@ -245,6 +323,91 @@ pub struct ExportHooks<'a> {
     /// For Replace: after the old file is set aside, before the export is
     /// put in its place.
     pub before_install: Option<&'a dyn Fn()>,
+    /// Put the export in place by copying, as on a disk that can't move
+    /// without replacing, from a source whose reads fail after the new
+    /// file is made (S2-F2, R-C7). Unix only: elsewhere the copy fails
+    /// before making its file.
+    #[doc(hidden)]
+    pub force_copy_failing_read: bool,
+}
+
+/// What is at an export's name now, by the export's own rules (S2-F1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DestinationNow {
+    Absent,
+    /// A file whose identity and modified time are known.
+    Present(SourceStamp),
+    /// Something there that can't be replaced safely: a folder, a broken
+    /// link, a file whose identity or time the system won't give, or the
+    /// scan itself. Why, as a sentence for the user.
+    Unusable(String),
+}
+
+/// What the user agreed to when choosing the export's name (S2-F1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Destination {
+    /// Nothing was there: nothing may be replaced.
+    Absent,
+    /// This file was there, and the user agreed to replace it.
+    Confirmed(SourceStamp),
+}
+
+/// What is at `dest` now, by the export's own rules (`symlink_metadata`,
+/// stamp, the scan's identity). Reads the disk: for the worker (R-C6).
+pub fn destination_now(dest: &Path, scan: &Scan) -> DestinationNow {
+    use std::io::ErrorKind;
+    let name = name_of(dest);
+    let unusable = DestinationNow::Unusable;
+    let link = match std::fs::symlink_metadata(dest) {
+        Ok(link) => link,
+        Err(err) if err.kind() == ErrorKind::NotFound => return DestinationNow::Absent,
+        Err(err) => {
+            return unusable(format!(
+                "Couldn't look at {name}: {err}. Choose a different name or folder."
+            ));
+        }
+    };
+    // What a link leads to; for anything else, the thing itself.
+    let target = match std::fs::metadata(dest) {
+        Ok(target) => target,
+        Err(_) if link.file_type().is_symlink() => {
+            return unusable(format!(
+                "{name} is a link to something that isn't there, so it can't be replaced. Choose a different name."
+            ));
+        }
+        Err(err) => {
+            return unusable(format!(
+                "Couldn't look at {name}: {err}. Choose a different name or folder."
+            ));
+        }
+    };
+    if link.is_dir() || target.is_dir() {
+        return unusable(format!(
+            "There is a folder called {name} there. Choose a different name."
+        ));
+    }
+    // A pipe, a device or the like, or a link to one (S2-I3). Only an
+    // ordinary file is replaced; the identity read below would also refuse
+    // one swapped in after this look, without waiting on it.
+    if !target.is_file() {
+        return unusable(EngineError::NotAnOrdinaryFile(dest.to_path_buf()).to_string());
+    }
+    match known_stamp_at(dest) {
+        None => unusable(format!(
+            "This computer won't say exactly which file {name} is, so it can't be replaced safely. Choose a different name."
+        )),
+        Some(there) if may_be_the_scan(dest, scan, &there) => {
+            unusable(EngineError::WouldOverwriteScan.to_string())
+        }
+        Some(there) => DestinationNow::Present(there),
+    }
+}
+
+/// Whether a free `.replaced` name is left for `dest` (S2-F3, R-C18).
+/// Advisory: a name can be taken after this answer, so the export still
+/// decides when it sets the old file aside.
+pub fn can_keep_old(dest: &Path) -> bool {
+    (1..=MAX_KEPT).any(|n| std::fs::symlink_metadata(replaced_name(dest, n)).is_err())
 }
 
 /// Rows rendered together, in parallel.
@@ -260,6 +423,12 @@ const BANDS_AT_ONCE: usize = 4;
 /// or cancel that file, and only that file, is deleted (B3). `dest` is
 /// refused if it is the scan itself, checked by file identity before
 /// anything is written and again just before the rename.
+///
+/// `expected` is what the user agreed to at `dest` (S2-F1). If what is
+/// there when the export starts is not that (something there when nothing
+/// was, or a file other than the one agreed to, or that file changed),
+/// `ConfirmAgain` before anything is written. A file agreed to and since
+/// gone leaves nothing to replace.
 #[allow(clippy::too_many_arguments)]
 pub fn export(
     renderer: &Renderer,
@@ -268,6 +437,7 @@ pub fn export(
     spec: &ExportSpec,
     meta: Option<&ExportMeta>,
     dest: &Path,
+    expected: Destination,
     mem: &Arc<ScanMemory>,
     p: &Progress,
 ) -> Result<(), EngineError> {
@@ -278,6 +448,7 @@ pub fn export(
         spec,
         meta,
         dest,
+        expected,
         mem,
         p,
         &ExportHooks::default(),
@@ -294,6 +465,7 @@ pub fn export_hooked(
     spec: &ExportSpec,
     meta: Option<&ExportMeta>,
     dest: &Path,
+    expected: Destination,
     mem: &Arc<ScanMemory>,
     p: &Progress,
     hooks: &ExportHooks,
@@ -302,10 +474,22 @@ pub fn export_hooked(
     // created or touched before this.
     let level = &*scan.level0;
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
-    let resolved = resolve_export(spec, src_w, src_h, level.channels)?;
+    let resolved = check_export(spec, scan, doc)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
-    // What is at `dest` now, which the user has agreed to replace.
+    let stage = renderer.tone_stage(&doc.tone);
+    // What is at `dest` now. It must be what the user agreed to when
+    // choosing the name (S2-F1): an export may wait in a queue, and the
+    // file there may have changed meanwhile. A file agreed to and since
+    // gone leaves nothing to replace.
     let approved = refuse_the_scan(dest, scan)?;
+    let as_agreed = match (expected, &approved) {
+        (_, None) => true,
+        (Destination::Absent, Some(_)) => false,
+        (Destination::Confirmed(agreed), Some(there)) => there.is_same_file(&agreed),
+    };
+    if !as_agreed {
+        return Err(EngineError::ConfirmAgain(dest.to_path_buf()));
+    }
     // Windows: the scan is held open without delete sharing, so the system
     // itself refuses a rename over it while the export runs.
     let _held = hold_scan(&scan.path);
@@ -336,6 +520,7 @@ pub fn export_hooked(
         ppi,
         file,
         (src_w, src_h, level.channels),
+        stage.as_deref(),
         p,
     );
     match written {
@@ -370,18 +555,38 @@ fn refuse_the_scan(dest: &Path, scan: &Scan) -> Result<Option<SourceStamp>, Engi
     if std::fs::symlink_metadata(dest).is_err() {
         return Ok(None);
     }
-    let there = stamp_at(dest).filter(|s| s.modified_ms.is_some() && s.file_id.is_some());
-    let may_be_opened = match (scan.source.file_id, there.and_then(|s| s.file_id)) {
+    // Something that isn't an ordinary file, or a link to one, put there
+    // since the name was chosen (S2-I3): said as such. One swapped in
+    // after this look is still refused below, without waiting on it.
+    if std::fs::metadata(dest).is_ok_and(|there| !there.is_file()) {
+        return Err(EngineError::NotAnOrdinaryFile(dest.to_path_buf()));
+    }
+    match known_stamp_at(dest) {
+        Some(there) if !may_be_the_scan(dest, scan, &there) => Ok(Some(there)),
+        _ => Err(EngineError::WouldOverwriteScan),
+    }
+}
+
+/// The file at `dest` now, if the system gives both its identity and its
+/// modified time.
+fn known_stamp_at(dest: &Path) -> Option<SourceStamp> {
+    stamp_at(dest).filter(|s| s.modified_ms.is_some() && s.file_id.is_some())
+}
+
+/// Whether `there`, the file at `dest`, is or may be the scan: the file
+/// opened, wherever it is now, or whatever has its name. Without the
+/// opened file's identity, any file may be.
+fn may_be_the_scan(dest: &Path, scan: &Scan, there: &SourceStamp) -> bool {
+    let may_be_opened = match (scan.source.file_id, there.file_id) {
         (Some(opened), Some(there)) => opened == there,
         _ => true,
     };
-    let has_its_name = same_file::is_same_file(dest, &scan.path).unwrap_or(false);
-    if may_be_opened || has_its_name {
-        Err(EngineError::WouldOverwriteScan)
-    } else {
-        Ok(there)
-    }
+    may_be_opened || same_file::is_same_file(dest, &scan.path).unwrap_or(false)
 }
+
+/// How many names a replaced file can be kept under: `.replaced` and
+/// `.replaced.2` to `.replaced.1000` (S2-F3).
+const MAX_KEPT: u32 = 1000;
 
 /// The `n`th name for a file set aside: `<dest>.replaced`, `.replaced.2`, …
 fn replaced_name(dest: &Path, n: u32) -> PathBuf {
@@ -393,24 +598,30 @@ fn replaced_name(dest: &Path, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Why the file at `dest` could not be set aside.
+enum NotSetAside {
+    /// Every `.replaced` name is taken (S2-F3).
+    NoNameLeft,
+    /// `Unsupported` on a disk that can't move without replacing.
+    Io(std::io::Error),
+}
+
 /// Moves what is at `dest` to the first free `.replaced` name, never
 /// replacing anything: where it is now and, if the system says, what it
-/// is. `None` if nothing is at `dest` now. `Unsupported` on a disk that
-/// can't move without replacing.
-fn set_aside(dest: &Path) -> std::io::Result<Option<(PathBuf, Option<SourceStamp>)>> {
+/// is. `None` if nothing is at `dest` now. A name taken is never
+/// overwritten, however late it was taken.
+fn set_aside(dest: &Path) -> Result<Option<(PathBuf, Option<SourceStamp>)>, NotSetAside> {
     use std::io::ErrorKind;
-    for n in 1..=1000 {
+    for n in 1..=MAX_KEPT {
         let aside = replaced_name(dest, n);
         match move_no_replace(dest, &aside) {
             Ok(moved) => return Ok(Some((aside, moved))),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
+            Err(err) => return Err(NotSetAside::Io(err)),
         }
     }
-    Err(std::io::Error::other(
-        "no free name to set the old file aside",
-    ))
+    Err(NotSetAside::NoNameLeft)
 }
 
 #[cfg(windows)]
@@ -501,23 +712,41 @@ impl TempFile {
                 // Gone: nothing to replace.
                 Ok(None) => None,
                 // Before anything has changed.
-                Err(err) if err.kind() == ErrorKind::Unsupported => {
+                Err(NotSetAside::NoNameLeft) => {
+                    return Err(EngineError::TooManyKept(dest.to_path_buf()));
+                }
+                Err(NotSetAside::Io(err)) if err.kind() == ErrorKind::Unsupported => {
                     return Err(EngineError::CantReplaceHere(dest.to_path_buf()));
                 }
-                Err(_) => return Err(failed()),
+                Err(NotSetAside::Io(_)) => return Err(failed()),
             },
         };
         if let Some(hook) = hooks.before_install {
             hook();
         }
-        match put_in_place(&self.path, dest) {
+        match put_in_place(&self.path, dest, hooks.force_copy_failing_read) {
             Ok(placed) => {
                 // A copy leaves this export's own temporary file, removed
                 // on drop; a move leaves nothing to remove.
                 self.committed = placed == Placed::Moved;
                 Ok(())
             }
-            Err(err) => {
+            // A copy that made its file and then failed (S2-F2). The file
+            // is left, emptied through its handle if it could be; a copy
+            // only runs where nothing could be set aside, so nothing was.
+            Err(NotPlaced {
+                left: left @ (Left::Emptied | Left::Incomplete),
+                ..
+            }) => {
+                // A copy runs only where a move can't, and then setting
+                // aside refused first (`CantReplaceHere`).
+                debug_assert!(aside.is_none(), "a copy ran after setting aside");
+                Err(EngineError::LeftIncomplete {
+                    dest: dest.to_path_buf(),
+                    emptied: left == Left::Emptied,
+                })
+            }
+            Err(NotPlaced { err, .. }) => {
                 // What was set aside goes back if its name is free again.
                 let kept_at = aside.filter(|aside| move_no_replace(aside, dest).is_err());
                 if err.kind() == ErrorKind::AlreadyExists || kept_at.is_some() {
@@ -552,8 +781,9 @@ fn random(attempt: u64) -> u64 {
     h.finish()
 }
 
-/// Renders, resizes, converts and writes every row into `file`, then
-/// flushes and syncs it.
+/// Renders, tones, resizes, converts and writes every row into `file`,
+/// then flushes and syncs it. `stage` is the document's tone, `None` when
+/// it does nothing.
 #[allow(clippy::too_many_arguments)]
 fn write_pixels(
     renderer: &Renderer,
@@ -564,16 +794,20 @@ fn write_pixels(
     meta: Option<&ExportMeta>,
     ppi: Option<f32>,
     file: std::fs::File,
-    (src_w, src_h, src_ch): (u32, u32, u8),
+    (src_w, src_h, scan_ch): (u32, u32, u8),
+    stage: Option<&ToneStage>,
     p: &Progress,
 ) -> Result<(), EngineError> {
     let out_ch = resolved.out_channels;
     let (out_w, out_h) = (resolved.width, resolved.height);
+    // Channels after tone: what is resized and converted.
+    let src_ch = stage.map_or(scan_ch, ToneStage::out_channels);
     let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
     let to_out = FromWorking::new(profile, ch(src_ch), ch(out_ch))?;
     let mut resizer = Resizer::new(src_w, src_h, out_w, out_h, src_ch)?;
     let mut sink = Sink::new(spec, resolved, profile, meta, ppi, &file)?;
 
+    let working_len = src_w as usize * usize::from(scan_ch);
     let row_len = src_w as usize * usize::from(src_ch);
     // Resized rows wait here until there are enough to convert in parallel.
     let rows = Rows {
@@ -610,13 +844,18 @@ fn write_pixels(
             .par_iter()
             .map(|&y| {
                 let rows = BAND.min(src_h - y);
-                let len = rows as usize * row_len;
-                let mut band = Vec::new();
-                band.try_reserve_exact(len)
-                    .map_err(|_| EngineError::too_large(len as u64 * 4))?;
-                band.resize(len, 0.0);
+                let mut band = buffer(rows as usize * working_len)?;
+                band.resize(rows as usize * working_len, 0.0);
                 renderer.working_rows(doc, y, rows, &mut band)?;
-                Ok(band)
+                // Tone, in design order before the resize, in parallel
+                // (A10).
+                let Some(stage) = stage else {
+                    return Ok(band);
+                };
+                let mut toned = buffer(rows as usize * row_len)?;
+                toned.resize(rows as usize * row_len, 0.0);
+                stage.apply(&band, &mut toned);
+                Ok(toned)
             })
             .collect();
         for band in bands {

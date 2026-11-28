@@ -23,6 +23,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 zune-jpeg = "0.5.15"
 sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
+unicode-normalization = "0.1.26"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
@@ -33,6 +34,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSValue"] }
 
 [dev-dependencies]
+pe-color = { path = "../pe-color", features = ["test-profiles"] }
 pe-testkit = { path = "../pe-testkit" }
 tempfile = "3.27.0"
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }

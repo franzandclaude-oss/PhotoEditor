@@ -7,6 +7,7 @@
 //! fields and variants are part of the file format.
 
 use crate::geometry::Geometry;
+use crate::tone::Tone;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -64,10 +65,35 @@ pub enum InputProfileChoice {
 }
 
 /// Every edit made to one photo.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Not `Eq`: the tone settings are numbers with a fraction (R-C15).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditDoc {
     pub film: FilmSetup,
     pub input_profile: InputProfileChoice,
     pub geometry: Geometry,
+    /// Added in format 3 of the edits file; earlier files have the default.
+    pub tone: Tone,
+}
+
+impl EditDoc {
+    /// Whether `other` sends the same picture into Levels as this one, so
+    /// the histogram of what goes into Levels is the same for both: the
+    /// same film setup, input profile and balance. Levels, Curves,
+    /// saturation, black-and-white and toning come after it, and a turn
+    /// doesn't change what is counted, so none of them matter.
+    pub fn same_levels_input(&self, other: &EditDoc) -> bool {
+        self.film == other.film
+            && self.input_profile == other.input_profile
+            && self.tone.balance == other.tone.balance
+    }
+
+    /// Whether `other` sends the same picture into Curves as this one: the
+    /// same as [`EditDoc::same_levels_input`] and the same Levels, which
+    /// come just before Curves. Curves, saturation, black-and-white and
+    /// toning come after it, and a turn doesn't change what is counted.
+    pub fn same_curves_input(&self, other: &EditDoc) -> bool {
+        self.same_levels_input(other) && self.tone.levels == other.tone.levels
+    }
 }

@@ -18,10 +18,22 @@ pub enum EngineError {
     OutOfRange,
     #[error("That would overwrite your original scan. Choose a different name or folder.")]
     WouldOverwriteScan,
+    /// What is at the export's name is not an ordinary file (a pipe, a
+    /// device, a folder, or a link to one): never looked into or replaced
+    /// (S2-I3).
+    #[error(
+        "{} isn't an ordinary file, so it can't be replaced. Choose a different name.",
+        name_of(.0)
+    )]
+    NotAnOrdinaryFile(std::path::PathBuf),
     #[error("Couldn't save to {0}. Check the disk has space and the folder can be written to.")]
     SaveFailed(std::path::PathBuf),
     #[error("That export size can't be used: {0}.")]
     BadExportSize(String),
+    /// A toned photo (three channels after tone) in a greyscale profile:
+    /// the toning would be lost (call C15).
+    #[error("A toned photo needs a colour profile. Choose sRGB, Adobe RGB or another colour one.")]
+    TonedNeedsColour,
     /// Replace on a disk that can't move a file without replacing (on the
     /// Mac, exFAT and FAT): refused before anything is changed (R6-B1).
     #[error(
@@ -37,6 +49,44 @@ pub enum EngineError {
         dest: std::path::PathBuf,
         kept_at: Option<std::path::PathBuf>,
     },
+    /// What is at the export's name now is not what the user agreed to
+    /// (S2-F1): nothing there was agreed and something is, or the file
+    /// agreed to replace has changed. Refused before anything is written.
+    #[error(
+        "{} changed after you chose where to export, so nothing was written. Export again to choose what to do.",
+        name_of(.0)
+    )]
+    ConfirmAgain(std::path::PathBuf),
+    /// A copy into place failed after it had made its file (S2-F2): on a
+    /// disk that can't move without replacing. The file was left, emptied
+    /// through its own handle if possible; nothing is deleted by name.
+    #[error("{}", left_incomplete(dest, *emptied))]
+    LeftIncomplete {
+        dest: std::path::PathBuf,
+        /// The file left could be emptied.
+        emptied: bool,
+    },
+    /// Every name a replaced file can be kept under is taken (S2-F3).
+    #[error(
+        "There are already 1,000 kept copies of {} (files ending .replaced). Delete some, or export under a new name.",
+        name_of(.0)
+    )]
+    TooManyKept(std::path::PathBuf),
+}
+
+/// The file name of `path`, for messages; the whole path if it has none.
+pub(crate) fn name_of(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn left_incomplete(dest: &std::path::Path, emptied: bool) -> String {
+    let what = if emptied { "an empty" } else { "an incomplete" };
+    format!(
+        "Couldn't finish saving {}: {what} file was left with that name. Delete it, or export under a new name.",
+        name_of(dest)
+    )
 }
 
 fn destination_changed(dest: &std::path::Path, kept_at: Option<&std::path::Path>) -> String {

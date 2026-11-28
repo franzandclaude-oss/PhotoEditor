@@ -1,9 +1,12 @@
 //! The tiles uploaded to the GPU, as textures: kept within a budget, least
-//! recently drawn first out, and keyed by generation so that a tile of the
-//! previous generation stays on screen until its replacement has arrived
-//! (plan, Task 13b). The GPU itself is behind [`TextureAlloc`], so all of
-//! this is tested without one.
+//! recently drawn first out, and keyed by stream and generation so that a
+//! tile of the previous generation stays on screen until its replacement
+//! has arrived (plan, Task 13b). The after and the before pictures (Task
+//! 17) are two streams, each with its own generations: nothing is ever
+//! drawn for one from the other. The GPU itself is behind [`TextureAlloc`],
+//! so all of this is tested without one.
 
+use crate::before_after::Stream;
 use pe_engine::{DisplayTile, GUTTER, TileId};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -30,12 +33,16 @@ struct Entry<H> {
     used: Cell<u64>,
 }
 
+type Key = (Stream, u64, TileId);
+
 /// See the module's description.
 pub struct GpuTiles<A: TextureAlloc> {
     budget: u64,
     held: u64,
+    /// Both streams are in use: each may hold half the budget.
+    both: bool,
     clock: Cell<u64>,
-    entries: HashMap<(u64, TileId), Entry<A::Handle>>,
+    entries: HashMap<Key, Entry<A::Handle>>,
 }
 
 impl<A: TextureAlloc> GpuTiles<A> {
@@ -43,6 +50,7 @@ impl<A: TextureAlloc> GpuTiles<A> {
         GpuTiles {
             budget: budget_bytes,
             held: 0,
+            both: false,
             clock: Cell::new(0),
             entries: HashMap::new(),
         }
@@ -54,17 +62,66 @@ impl<A: TextureAlloc> GpuTiles<A> {
         now
     }
 
-    fn remove(&mut self, key: &(u64, TileId)) {
+    fn remove(&mut self, key: &Key) {
         if let Some(entry) = self.entries.remove(key) {
             self.held -= entry.bytes;
         }
     }
 
-    /// Uploads `tile` for `generation`, then frees the least recently drawn
-    /// textures until the total is within the budget again. The new one is
+    /// Bytes held for `stream`.
+    fn held_by(&self, stream: Stream) -> u64 {
+        self.entries
+            .iter()
+            .filter(|((s, _, _), _)| *s == stream)
+            .map(|(_, entry)| entry.bytes)
+            .sum()
+    }
+
+    /// Whether the textures of `stream` are over what it may hold: the
+    /// whole budget, or half of it while both streams are in use.
+    fn over_budget(&self, stream: Stream) -> bool {
+        match self.both {
+            true => self.held_by(stream) > self.budget / 2,
+            false => self.held > self.budget,
+        }
+    }
+
+    /// Whether both streams are in use: each then holds at most half the
+    /// budget, and is trimmed to it now. Going back to one does not free
+    /// anything by itself: the caller forgets the stream it has stopped
+    /// using, or leaves its textures to be freed, least recently used
+    /// first, as the one budget fills.
+    pub fn set_both_streams(&mut self, both: bool) {
+        if self.both == both {
+            return;
+        }
+        self.both = both;
+        // Each stream is cut back to its half at once, not at its next
+        // upload: an idle split view holds no more than the budget.
+        if both {
+            self.trim(Stream::After, None);
+            self.trim(Stream::Before, None);
+        }
+    }
+
+    /// Frees every texture of `stream`.
+    pub fn forget_stream(&mut self, stream: Stream) {
+        self.forget_where(|(s, _, _)| *s == stream);
+    }
+
+    /// Uploads `tile` for `generation` of `stream`, then frees the least
+    /// recently drawn textures until the total is within the budget again
+    /// (the stream's half of it, while both are in use). The new one is
     /// never the one freed.
-    pub fn insert(&mut self, generation: u64, tile: DisplayTile, alloc: &mut A, linear: bool) {
-        let key = (generation, tile.id);
+    pub fn insert(
+        &mut self,
+        stream: Stream,
+        generation: u64,
+        tile: DisplayTile,
+        alloc: &mut A,
+        linear: bool,
+    ) {
+        let key = (stream, generation, tile.id);
         self.remove(&key);
         let bytes = texture_bytes(&tile);
         let handle = alloc.upload(&tile, linear);
@@ -78,11 +135,17 @@ impl<A: TextureAlloc> GpuTiles<A> {
             },
         );
         self.held += bytes;
-        while self.held > self.budget && self.entries.len() > 1 {
+        self.trim(stream, Some(key));
+    }
+
+    /// Frees the least recently drawn textures until `stream` is within
+    /// its budget, never the one `keep`.
+    fn trim(&mut self, stream: Stream, keep: Option<Key>) {
+        while self.over_budget(stream) {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(k, _)| **k != key)
+                .filter(|(k, _)| Some(**k) != keep && (!self.both || k.0 == stream))
                 .min_by_key(|(_, entry)| entry.used.get())
                 .map(|(k, _)| *k);
             match oldest {
@@ -92,55 +155,56 @@ impl<A: TextureAlloc> GpuTiles<A> {
         }
     }
 
-    /// The texture to draw for `id`: this generation's, else the newest
-    /// older one. Counts as drawn.
-    pub fn best_for(&self, generation: u64, id: TileId) -> Option<&A::Handle> {
-        let entry = match self.entries.get(&(generation, id)) {
+    /// The texture to draw for `id`: this generation's of `stream`, else
+    /// the newest older one of the same stream. Counts as drawn.
+    pub fn best_for(&self, stream: Stream, generation: u64, id: TileId) -> Option<&A::Handle> {
+        let entry = match self.entries.get(&(stream, generation, id)) {
             Some(entry) => entry,
             None => self
                 .entries
                 .iter()
-                .filter(|((g, i), _)| *i == id && *g < generation)
-                .max_by_key(|((g, _), _)| *g)
+                .filter(|((s, g, i), _)| *s == stream && *i == id && *g < generation)
+                .max_by_key(|((_, g, _), _)| *g)
                 .map(|(_, entry)| entry)?,
         };
         entry.used.set(self.tick());
         Some(&entry.handle)
     }
 
-    /// Frees the older generations' textures of `id`: called when this
-    /// generation's has arrived.
-    pub fn retire_older_than(&mut self, generation: u64, id: TileId) {
-        let older: Vec<_> = self
-            .entries
+    /// The generation of the texture [`GpuTiles::best_for`] would give for
+    /// `id`, without counting it as drawn.
+    pub fn newest(&self, stream: Stream, generation: u64, id: TileId) -> Option<u64> {
+        self.entries
             .keys()
-            .filter(|(g, i)| *i == id && *g < generation)
-            .copied()
-            .collect();
-        for key in older {
-            self.remove(&key);
-        }
+            .filter(|(s, g, i)| *s == stream && *i == id && *g <= generation)
+            .map(|(_, g, _)| *g)
+            .max()
     }
 
-    /// Frees every texture older than `generation`: for a new photo, or a
-    /// change of layout (a turn), where an older tile would be drawn in the
-    /// wrong place.
-    pub fn forget_older_than(&mut self, generation: u64) {
-        let older: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|(g, _)| *g < generation)
-            .copied()
-            .collect();
-        for key in older {
+    /// Frees the older generations' textures of `id` in `stream`: called
+    /// when this generation's has arrived.
+    pub fn retire_older_than(&mut self, stream: Stream, generation: u64, id: TileId) {
+        self.forget_where(|(s, g, i)| *s == stream && *i == id && *g < generation);
+    }
+
+    /// Frees every texture of `stream` older than `generation`: for a new
+    /// photo, or a change of layout (a turn), where an older tile would be
+    /// drawn in the wrong place.
+    pub fn forget_older_than(&mut self, stream: Stream, generation: u64) {
+        self.forget_where(|(s, g, _)| *s == stream && *g < generation);
+    }
+
+    fn forget_where(&mut self, gone: impl Fn(&Key) -> bool) {
+        let keys: Vec<_> = self.entries.keys().filter(|k| gone(k)).copied().collect();
+        for key in keys {
             self.remove(&key);
         }
     }
 
     /// Whether this generation's texture of `id` is here (not an older
     /// one): if not, the tile is still wanted.
-    pub fn contains(&self, generation: u64, id: TileId) -> bool {
-        self.entries.contains_key(&(generation, id))
+    pub fn contains(&self, stream: Stream, generation: u64, id: TileId) -> bool {
+        self.entries.contains_key(&(stream, generation, id))
     }
 
     /// Bytes held.
@@ -237,51 +301,63 @@ mod tests {
         let mut alloc = Fake::default();
         let mut tiles = GpuTiles::new(3 * one);
         for tx in 0..3 {
-            tiles.insert(1, tile(1, id(tx)), &mut alloc, true);
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
         }
         assert_eq!(tiles.len(), 3);
         // Tile 0 is drawn, so tile 1 is now the least recently used.
-        assert!(tiles.best_for(1, id(0)).is_some());
-        tiles.insert(1, tile(1, id(3)), &mut alloc, true);
+        assert!(tiles.best_for(Stream::After, 1, id(0)).is_some());
+        tiles.insert(Stream::After, 1, tile(1, id(3)), &mut alloc, true);
 
         assert_eq!(tiles.len(), 3);
         assert!(tiles.held_bytes() <= 3 * one);
         assert_eq!(alloc.alive.get(), 3, "the evicted texture was not freed");
-        assert!(tiles.best_for(1, id(1)).is_none());
+        assert!(tiles.best_for(Stream::After, 1, id(1)).is_none());
         for tx in [0, 2, 3] {
-            assert!(tiles.best_for(1, id(tx)).is_some(), "tile {tx}");
+            assert!(
+                tiles.best_for(Stream::After, 1, id(tx)).is_some(),
+                "tile {tx}"
+            );
         }
 
         // A budget smaller than one tile still keeps the newest.
         let mut small = GpuTiles::new(one / 2);
-        small.insert(1, tile(1, id(0)), &mut alloc, true);
-        small.insert(1, tile(1, id(1)), &mut alloc, true);
+        small.insert(Stream::After, 1, tile(1, id(0)), &mut alloc, true);
+        small.insert(Stream::After, 1, tile(1, id(1)), &mut alloc, true);
         assert_eq!(small.len(), 1);
-        assert!(small.best_for(1, id(1)).is_some());
+        assert!(small.best_for(Stream::After, 1, id(1)).is_some());
     }
 
     #[test]
     fn old_generation_is_served_until_replaced() {
         let mut alloc = Fake::default();
         let mut tiles = GpuTiles::new(GIB);
-        tiles.insert(1, tile(1, id(0)), &mut alloc, true);
+        tiles.insert(Stream::After, 1, tile(1, id(0)), &mut alloc, true);
 
         // Generation 2 wanted, not yet here: generation 1 is drawn.
-        assert_eq!(tiles.best_for(2, id(0)).unwrap().name, (1, id(0)));
+        assert_eq!(
+            tiles.best_for(Stream::After, 2, id(0)).unwrap().name,
+            (1, id(0))
+        );
         // A newer generation than the one asked for is never drawn.
-        assert!(tiles.best_for(0, id(0)).is_none());
+        assert!(tiles.best_for(Stream::After, 0, id(0)).is_none());
 
         assert!(
-            !tiles.contains(2, id(0)),
+            !tiles.contains(Stream::After, 2, id(0)),
             "an older one is not this generation's"
         );
-        tiles.insert(2, tile(2, id(0)), &mut alloc, true);
-        assert!(tiles.contains(2, id(0)));
-        assert_eq!(tiles.best_for(2, id(0)).unwrap().name, (2, id(0)));
+        tiles.insert(Stream::After, 2, tile(2, id(0)), &mut alloc, true);
+        assert!(tiles.contains(Stream::After, 2, id(0)));
+        assert_eq!(
+            tiles.best_for(Stream::After, 2, id(0)).unwrap().name,
+            (2, id(0))
+        );
         assert_eq!(alloc.alive.get(), 2);
-        tiles.retire_older_than(2, id(0));
+        tiles.retire_older_than(Stream::After, 2, id(0));
         assert_eq!(alloc.alive.get(), 1, "generation 1 was not freed");
-        assert_eq!(tiles.best_for(2, id(0)).unwrap().name, (2, id(0)));
+        assert_eq!(
+            tiles.best_for(Stream::After, 2, id(0)).unwrap().name,
+            (2, id(0))
+        );
         assert_eq!(tiles.held_bytes(), texture_bytes(&tile(2, id(0))));
     }
 
@@ -289,10 +365,16 @@ mod tests {
     fn the_newest_older_generation_is_chosen() {
         let mut alloc = Fake::default();
         let mut tiles = GpuTiles::new(GIB);
-        tiles.insert(1, tile(1, id(0)), &mut alloc, true);
-        tiles.insert(3, tile(3, id(0)), &mut alloc, true);
-        assert_eq!(tiles.best_for(5, id(0)).unwrap().name, (3, id(0)));
-        assert_eq!(tiles.best_for(2, id(0)).unwrap().name, (1, id(0)));
+        tiles.insert(Stream::After, 1, tile(1, id(0)), &mut alloc, true);
+        tiles.insert(Stream::After, 3, tile(3, id(0)), &mut alloc, true);
+        assert_eq!(
+            tiles.best_for(Stream::After, 5, id(0)).unwrap().name,
+            (3, id(0))
+        );
+        assert_eq!(
+            tiles.best_for(Stream::After, 2, id(0)).unwrap().name,
+            (1, id(0))
+        );
     }
 
     #[test]
@@ -300,13 +382,13 @@ mod tests {
         let mut alloc = Fake::default();
         let mut tiles = GpuTiles::new(GIB);
         for tx in 0..4 {
-            tiles.insert(1, tile(1, id(tx)), &mut alloc, true);
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
         }
-        tiles.insert(2, tile(2, id(0)), &mut alloc, false);
-        tiles.forget_older_than(2);
+        tiles.insert(Stream::After, 2, tile(2, id(0)), &mut alloc, false);
+        tiles.forget_older_than(Stream::After, 2);
         assert_eq!(tiles.len(), 1);
         assert_eq!(alloc.alive.get(), 1);
-        assert!(tiles.best_for(2, id(1)).is_none());
+        assert!(tiles.best_for(Stream::After, 2, id(1)).is_none());
         assert_eq!(tiles.held_bytes(), texture_bytes(&tile(2, id(0))));
     }
 
@@ -314,10 +396,92 @@ mod tests {
     fn reinserting_a_tile_replaces_it() {
         let mut alloc = Fake::default();
         let mut tiles = GpuTiles::new(GIB);
-        tiles.insert(1, tile(1, id(0)), &mut alloc, true);
-        tiles.insert(1, tile(1, id(0)), &mut alloc, true);
+        tiles.insert(Stream::After, 1, tile(1, id(0)), &mut alloc, true);
+        tiles.insert(Stream::After, 1, tile(1, id(0)), &mut alloc, true);
         assert_eq!(tiles.len(), 1);
         assert_eq!(alloc.alive.get(), 1);
         assert_eq!(tiles.held_bytes(), texture_bytes(&tile(1, id(0))));
+    }
+
+    #[test]
+    fn a_missing_after_tile_is_never_drawn_from_before() {
+        let mut alloc = Fake::default();
+        let mut tiles = GpuTiles::new(GIB);
+        // Only the before side has the tile, in an older generation too.
+        tiles.insert(Stream::Before, 1, tile(1, id(0)), &mut alloc, true);
+        tiles.insert(Stream::Before, 2, tile(2, id(0)), &mut alloc, true);
+        assert!(tiles.best_for(Stream::After, 2, id(0)).is_none());
+        assert!(tiles.best_for(Stream::After, 9, id(0)).is_none());
+        assert_eq!(tiles.newest(Stream::After, 9, id(0)), None);
+        assert!(!tiles.contains(Stream::After, 2, id(0)));
+        // And the other way round.
+        tiles.insert(Stream::After, 1, tile(1, id(1)), &mut alloc, true);
+        assert!(tiles.best_for(Stream::Before, 5, id(1)).is_none());
+        // Each side falls back within itself.
+        assert_eq!(
+            tiles.best_for(Stream::Before, 5, id(0)).unwrap().name,
+            (2, id(0))
+        );
+    }
+
+    #[test]
+    fn retiring_and_forgetting_stay_within_a_stream() {
+        let mut alloc = Fake::default();
+        let mut tiles = GpuTiles::new(GIB);
+        for stream in [Stream::After, Stream::Before] {
+            tiles.insert(stream, 1, tile(1, id(0)), &mut alloc, true);
+            tiles.insert(stream, 2, tile(2, id(0)), &mut alloc, true);
+        }
+        tiles.retire_older_than(Stream::After, 2, id(0));
+        assert_eq!(tiles.len(), 3);
+        assert!(tiles.contains(Stream::Before, 1, id(0)));
+        tiles.forget_older_than(Stream::Before, 3);
+        assert_eq!(tiles.len(), 1);
+        assert!(tiles.contains(Stream::After, 2, id(0)));
+    }
+
+    #[test]
+    fn while_both_streams_are_used_each_gets_half_the_budget() {
+        let one = texture_bytes(&tile(1, id(0)));
+        let mut alloc = Fake::default();
+        let mut tiles = GpuTiles::new(4 * one);
+        tiles.set_both_streams(true);
+        for tx in 0..6 {
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
+        }
+        // The after side alone can't take more than half.
+        assert_eq!(tiles.len(), 2);
+        for tx in 0..2 {
+            tiles.insert(Stream::Before, 1, tile(1, id(tx)), &mut alloc, true);
+        }
+        assert_eq!(tiles.len(), 4);
+        assert!(tiles.held_bytes() <= 4 * one);
+        // The before side's textures go when the split view closes, and
+        // the after side may use it all again.
+        tiles.set_both_streams(false);
+        tiles.forget_stream(Stream::Before);
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(alloc.alive.get(), 2);
+        for tx in 2..6 {
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
+        }
+        assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn starting_the_split_trims_each_stream_to_half_at_once() {
+        let one = texture_bytes(&tile(1, id(0)));
+        let mut alloc = Fake::default();
+        let mut tiles = GpuTiles::new(4 * one);
+        for tx in 0..4 {
+            tiles.insert(Stream::After, 1, tile(1, id(tx)), &mut alloc, true);
+        }
+        assert_eq!(tiles.held_bytes(), 4 * one);
+        tiles.set_both_streams(true);
+        assert!(tiles.held_bytes() <= 2 * one, "{}", tiles.held_bytes());
+        assert_eq!(alloc.alive.get(), 2);
+        // Setting it again changes nothing more.
+        tiles.set_both_streams(true);
+        assert_eq!(tiles.len(), 2);
     }
 }

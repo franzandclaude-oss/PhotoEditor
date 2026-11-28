@@ -3,16 +3,21 @@
 //! 13b). The arithmetic is in small functions at the top, tested without a
 //! window.
 
-use crate::session::PhotoView;
+use crate::before_after::{Compare, Shown, Stream, before_use, sides};
+use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
-use crate::view::gpu_tiles::{GpuTiles, TextureAlloc};
+use crate::tools::ImageTool;
+use crate::view::gpu_tiles::TextureAlloc;
+use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
-use crate::worker::{TileRequest, Worker};
-use eframe::egui::{self, Color32, CursorIcon, PointerButton, Rect, Sense, pos2};
+use crate::worker::{TileFailure, Worker};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Stroke, pos2, vec2,
+};
 use pe_color::IccProfile;
-use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, TILE, TileId, level_for};
-use std::collections::HashSet;
+use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The largest zoom: 16 screen pixels per photo pixel.
 pub const MAX_ZOOM: f32 = 16.0;
@@ -26,6 +31,19 @@ pub const ZOOM_STEP: f32 = 1.25;
 /// Behind the photo: a neutral grey, so it does not tint how the photo
 /// looks.
 pub const BACKGROUND: Color32 = Color32::from_gray(38);
+
+/// Half the width, in points, of the split divider's strip that can be
+/// grabbed.
+const DIVIDER_GRAB: f32 = 6.0;
+
+/// A small label on a dark ground, `pos` being its `anchor` corner.
+fn badge(painter: &egui::Painter, pos: egui::Pos2, anchor: Align2, text: &str) {
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), Color32::WHITE);
+    let rect = anchor.anchor_size(pos, galley.size() + vec2(12.0, 6.0));
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
+    painter.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+}
 
 /// Finished tiles uploaded per frame; the rest wait with the worker.
 const UPLOADS_PER_FRAME: usize = 8;
@@ -96,6 +114,121 @@ pub fn tile_size(id: TileId, level_size: [u32; 2]) -> [u32; 2] {
     ]
 }
 
+/// The visible tiles of `level` for the view `t` of a `viewport`, nearest
+/// the middle first.
+pub fn visible_tiles(
+    renderer: &Renderer,
+    doc: &EditDoc,
+    t: &ViewTransform,
+    viewport: [f32; 2],
+    level: u8,
+) -> Vec<TileId> {
+    let (w, h) = renderer.output_size(doc, 0);
+    let (lw, lh) = renderer.output_size(doc, level);
+    let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, [w, h]), level, [lw, lh]);
+    let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
+    nearest_centre_first(&mut ids, t, viewport);
+    ids
+}
+
+// ------------------------------------------------------ pressing the photo
+
+/// A press on the photo made while an image tool is in use: where to
+/// sample, in the pixels of the level on screen (Task 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageClick {
+    pub level: u8,
+    pub at: [u32; 2],
+}
+
+/// The pixel of `level` under `screen` (physical pixels of the viewport),
+/// for an image of `image` pixels at level 0 in output orientation; none
+/// when the press is not on the image.
+pub fn click_on_image(
+    t: &ViewTransform,
+    screen: [f32; 2],
+    image: [u32; 2],
+    geometry: &Geometry,
+    level: u8,
+) -> Option<ImageClick> {
+    let [x, y] = t.image_at(screen);
+    // Pixel edges are whole numbers: the pixel under a point is the whole
+    // number at or below it, and a point at or past the far edge is off the
+    // photo. (NaN is off it too.)
+    let inside = |v: f32, size: u32| v >= 0.0 && v < size as f32;
+    if !inside(x, image[0]) || !inside(y, image[1]) {
+        return None;
+    }
+    // The levels are made from the photo as scanned, each the size before
+    // it halved and rounded up, and a sample is placed in the level's own
+    // turned picture. So find the level-0 scanned pixel pressed, take the
+    // level pixel that holds it, and turn that pixel as the level is turned.
+    // Shifting the turned coordinate instead can pick a neighbour when the
+    // size is not a multiple of the level's step.
+    let (src_w, src_h) = geometry.output_size(image[0], image[1]);
+    let (sx, sy) = geometry.source_of(x as u32, y as u32, src_w, src_h);
+    let (level_w, level_h) = (src_w.div_ceil(1 << level), src_h.div_ceil(1 << level));
+    let (ax, ay) = geometry.output_of(sx >> level, sy >> level, level_w, level_h);
+    Some(ImageClick {
+        level,
+        at: [ax, ay],
+    })
+}
+
+// --------------------------------------------------------- the histogram
+
+/// Which documents have had their visible tiles arrive, for the histogram
+/// (Task 10): once a generation is resolved with every visible tile drawn,
+/// so the histogram never slows the redraw (A11). Whether to ask the
+/// worker is the session's: it is keyed by the photo, its opening, the
+/// version, the document and the fit level, not by the viewer's generation
+/// (B7), so zooming and panning, which resolve new generations of the same
+/// document, don't ask again ([`Session::want_histogram`]).
+///
+/// Not wished for: a generation resolved with a tile that failed (the
+/// failure is in the top bar already; the next generation of the same
+/// document to resolve cleanly wishes for it), or one whose document is no
+/// longer the photo's (its histogram would be dropped when it came).
+///
+/// [`Session::want_histogram`]: crate::session::Session::want_histogram
+#[derive(Default)]
+struct HistogramAsk {
+    /// The generation started last, and its document: the only one that
+    /// can be resolved next, perhaps frames later.
+    latest: Option<(u64, Arc<EditDoc>)>,
+}
+
+impl HistogramAsk {
+    /// After a frame: the document whose visible tiles have just all
+    /// arrived, if it is still `current`.
+    fn after_frame(
+        &mut self,
+        outcome: &FrameOutcome,
+        current: &Arc<EditDoc>,
+    ) -> Option<Arc<EditDoc>> {
+        let resolved = outcome.resolved;
+        // The resolved generation was the one being drawn: started in an
+        // earlier frame, or in this one before any started after it.
+        let started = self
+            .latest
+            .iter()
+            .map(|(generation, doc)| (*generation, doc))
+            .chain(outcome.started.iter().map(|s| (s.generation, &s.doc)));
+        let mut resolved_doc = None;
+        for (generation, doc) in started {
+            if resolved.is_some_and(|r| r.generation == generation) {
+                resolved_doc = Some(Arc::clone(doc));
+            }
+        }
+        if let Some(last) = outcome.started.last() {
+            self.latest = Some((last.generation, Arc::clone(&last.doc)));
+        }
+        let doc = resolved_doc?;
+        let clean = resolved.is_some_and(|r| !r.failed);
+        (clean && Arc::ptr_eq(&doc, current)).then_some(doc)
+    }
+}
+
 // ------------------------------------------------------------ the viewer
 
 /// Uploads tiles as egui textures. Bytes go through unchanged: alpha is
@@ -120,26 +253,6 @@ impl TextureAlloc for EguiTextures {
         let TileId { level, tx, ty } = tile.id;
         self.ctx
             .load_texture(format!("tile {level}/{tx}/{ty}"), image, options)
-    }
-}
-
-/// What the tiles on screen were made for. When it changes, a new
-/// generation starts; the previous one stays on screen until replaced.
-struct Made {
-    photo: u64,
-    /// Held, so that its address cannot be reused by another document while
-    /// it is compared.
-    doc: Arc<EditDoc>,
-    display: u64,
-    linear: bool,
-}
-
-impl Made {
-    fn same_as(&self, other: &Made) -> bool {
-        self.photo == other.photo
-            && Arc::ptr_eq(&self.doc, &other.doc)
-            && self.display == other.display
-            && self.linear == other.linear
     }
 }
 
@@ -191,31 +304,46 @@ impl Placement {
 /// See the module's description.
 pub struct Viewer {
     textures: EguiTextures,
-    gpu: GpuTiles<EguiTextures>,
+    tiles: TileView<EguiTextures>,
     placement: Placement,
     layout: Option<Layout>,
-    made: Option<Made>,
-    generation: u64,
+    /// The view and viewport of the last frame drawn.
+    last_view: Option<(ViewTransform, [f32; 2])>,
     /// The colour profile of the screen the window is on; sRGB until it
     /// has been read.
     display: IccProfile,
-    /// On the last frame drawn, every visible tile was there at the level
-    /// the zoom asks for.
-    sharp: bool,
+    /// The level a fit view of the window uses, as of the last frame.
+    fit_level: u8,
+    histograms: HistogramAsk,
+    /// The split view (Task 17).
+    compare: Compare,
+    /// The before picture has been shown and is kept, even when `\` is let
+    /// go. Only closing the split view with the key up
+    /// ([`Compare::toggle_split`]) or closing the photo ([`Viewer::clear`])
+    /// resets it here; another photo, version or layout is dropped by the
+    /// tile view itself when it next sees the kept stream.
+    before_kept: bool,
 }
 
 impl Viewer {
     pub fn new(ctx: egui::Context, texture_budget: u64) -> Self {
         Viewer {
             textures: EguiTextures { ctx },
-            gpu: GpuTiles::new(texture_budget),
+            tiles: TileView::new(texture_budget),
             placement: Placement::default(),
             layout: None,
-            made: None,
-            generation: 0,
+            last_view: None,
             display: IccProfile::srgb(),
-            sharp: false,
+            fit_level: 0,
+            histograms: HistogramAsk::default(),
+            compare: Compare::default(),
+            before_kept: false,
         }
+    }
+
+    /// Whether the before-and-after split view is open.
+    pub fn split(&self) -> bool {
+        self.compare.split
     }
 
     /// The zoom on screen (physical pixels per photo pixel), once a photo
@@ -224,10 +352,36 @@ impl Viewer {
         self.placement.transform.map(|t| t.zoom)
     }
 
+    /// The viewer's tile generation: it goes up whenever what the tiles
+    /// are drawn from changes (the photo, its edits, the screen's profile,
+    /// the filtering). Not the photo's own generation (B7).
+    pub fn generation(&self) -> u64 {
+        self.tiles.generation()
+    }
+
     /// Whether every visible tile was drawn at the right level on the last
-    /// frame (for the `--debug` readout).
+    /// frame, those that failed aside (for the `--debug` readout).
     pub fn sharp(&self) -> bool {
-        self.sharp
+        self.tiles.sharp()
+    }
+
+    /// Edits drawn in the second up to `now`, and those drawn with a part
+    /// missing (for the `--debug` readout).
+    pub fn edits_drawn(&self, now: Instant) -> EditsDrawn {
+        self.tiles.edits_drawn(now)
+    }
+
+    /// The tiles that couldn't be drawn, for the top bar: see
+    /// [`TileView::failures_shown`].
+    pub fn tile_failures(&self) -> Vec<TileFailure> {
+        self.tiles.failures_shown()
+    }
+
+    /// The level a fit view of the photo in the current window uses (B7),
+    /// as of the last frame drawn: the level the histogram is counted at
+    /// (call C10), whatever the zoom. 0 before a photo has been shown.
+    pub fn fit_level(&self) -> u8 {
+        self.fit_level
     }
 
     /// The screen's colour profile. A different one starts a new
@@ -237,31 +391,53 @@ impl Viewer {
         self.display = profile;
     }
 
-    /// No photo is open: frees every texture.
-    pub fn clear(&mut self) {
-        self.gpu.forget_older_than(u64::MAX);
+    /// No photo is open: frees every texture, and tells the worker the
+    /// before picture is not wanted.
+    pub fn clear(&mut self, worker: &Worker) {
+        self.tiles.clear(worker);
         self.placement = Placement::default();
         self.layout = None;
-        self.made = None;
-        self.sharp = false;
+        self.last_view = None;
+        self.fit_level = 0;
+        self.histograms = HistogramAsk::default();
+        // The split view closes with the photo; the divider stays where it
+        // was put.
+        self.compare.split = false;
+        self.before_kept = false;
     }
 
     /// Draws `photo` in the rest of `ui`, after applying `commands` and the
-    /// mouse.
+    /// mouse. `tool` is what a press on the photo is for now, and
+    /// `options.clipping` whether the clipping overlay is drawn over the
+    /// tiles (Task 12; the overlay is part of the tile request, so a change
+    /// of it draws the tiles again).
+    ///
+    /// `options.held`: `\` is held, so the whole view shows the before picture, and
+    /// the tools on the image do nothing (Task 17). In the split view they
+    /// act on the right (after) side only.
+    ///
+    /// Returns the histogram wanted, when the visible tiles of the photo's
+    /// document have all just arrived (for the session to ask for, Task
+    /// 10), and the place pressed when an eyedropper is in use (Task 12):
+    /// at the press, not the release, and never while Space is held (that
+    /// pans).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         photo: &PhotoView<'_>,
         worker: &Worker,
         commands: &[Command],
-    ) {
+        tool: ImageTool,
+        options: ViewOptions,
+    ) -> ViewerOutput {
+        let ViewOptions { clipping, held } = options;
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, BACKGROUND);
         let ppp = ui.ctx().pixels_per_point();
         let viewport = [rect.width() * ppp, rect.height() * ppp];
         if viewport[0] < 1.0 || viewport[1] < 1.0 {
-            return;
+            return ViewerOutput::default();
         }
         let doc = photo.state.doc();
         let renderer = photo.renderer;
@@ -304,13 +480,19 @@ impl Viewer {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
                     moved = true;
                 }
+                Command::ToggleSplit => {
+                    if self.compare.toggle_split(held) {
+                        self.before_kept = false;
+                    }
+                }
                 // The window acts on these; a turn re-fits through the layout.
                 Command::Open
                 | Command::RotateCw
                 | Command::RotateCcw
                 | Command::Undo
                 | Command::Redo
-                | Command::Export => {}
+                | Command::Export
+                | Command::ShowPanel(_) => {}
             }
         }
 
@@ -349,57 +531,56 @@ impl Viewer {
         // Nearest filtering at 100% and above, linear below; a change of
         // either starts a new generation, as an edit does.
         let linear = t.zoom < 1.0;
-        let made = Made {
-            photo: photo.generation,
-            doc: Arc::clone(doc),
-            display: self.display.hash(),
-            linear,
-        };
-        if !self.made.as_ref().is_some_and(|m| m.same_as(&made)) {
-            self.generation += 1;
-            self.made = Some(made);
-        }
-        let generation = self.generation;
-        if new_layout {
-            self.gpu.forget_older_than(generation);
-        }
-
-        // The visible tiles of the level for this zoom.
         let levels = photo.scan.level_count();
-        let level = level_for(t.zoom, levels);
+        self.fit_level = level_for(fit.zoom, levels);
+        let visible = |level: u8| visible_tiles(renderer, doc, &t, viewport, level);
+        let view_moved = self.last_view != Some((t, viewport));
+        self.last_view = Some((t, viewport));
+        let shown = self.compare.shown(held);
+        let before = before_use(shown, &mut self.before_kept);
+        let outcome = self.tiles.frame(
+            &FrameInput {
+                now: Instant::now(),
+                key: DrawKey {
+                    photo: photo.generation,
+                    version: photo.state.current_version(),
+                    display: self.display.hash(),
+                    linear,
+                    clipping,
+                },
+                doc,
+                renderer: Arc::downgrade(renderer),
+                display: &self.display,
+                new_layout,
+                moved: view_moved,
+                level: level_for(t.zoom, levels),
+                levels,
+                visible: &visible,
+                uploads: UPLOADS_PER_FRAME,
+                before,
+            },
+            worker,
+            &mut self.textures,
+        );
+        // Once the visible tiles of a document have arrived, its histogram
+        // is wanted, at the fit level.
+        let wanted = self
+            .histograms
+            .after_frame(&outcome, doc)
+            .map(|doc| HistogramFor {
+                photo: photo.state.photo,
+                opening: photo.generation,
+                version: photo.state.current_version(),
+                doc,
+                level: self.fit_level,
+            });
+        if let Some(after) = outcome.repaint_after {
+            ui.ctx().request_repaint_after(after);
+        }
         let level_size = |level: u8| {
             let (lw, lh) = renderer.output_size(doc, level);
             [lw, lh]
         };
-        let size = level_size(level);
-        let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, image), level, size);
-        let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
-        nearest_centre_first(&mut ids, &t, viewport);
-
-        // Take what has finished; ask for what is missing.
-        for (made_for, tile) in worker.take_tiles(UPLOADS_PER_FRAME) {
-            if made_for == generation {
-                let id = tile.id;
-                self.gpu
-                    .insert(generation, tile, &mut self.textures, linear);
-                self.gpu.retire_older_than(generation, id);
-            }
-        }
-        let missing: Vec<TileId> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.gpu.contains(generation, *id))
-            .collect();
-        self.sharp = missing.is_empty();
-        worker.want_tiles(
-            &TileRequest {
-                generation,
-                renderer: Arc::downgrade(renderer),
-                doc: Arc::clone(doc),
-                display: self.display.clone(),
-            },
-            &missing,
-        );
 
         // Screen edges in points. Snapping is to whole physical pixels of
         // the window, so equal edges stay equal (M2).
@@ -414,7 +595,7 @@ impl Viewer {
                 pos2(at(rect.min.x, r[2]), at(rect.min.y, r[3])),
             )
         };
-        let draw = |id: TileId, handle: &egui::TextureHandle| {
+        let draw = |painter: &egui::Painter, id: TileId, handle: &egui::TextureHandle| {
             let [tw, th] = tile_size(id, level_size(id.level));
             let screen = t.tile_screen_rect(id.level, id.tx, id.ty, tw, th, false);
             let [u0, v0, u1, v1] = ViewTransform::tile_uv_rect(tw, th);
@@ -426,36 +607,144 @@ impl Viewer {
             );
         };
 
-        // Under tiles not yet here: the nearest coarser tile already
-        // uploaded. Then the tiles themselves, or their previous version.
-        let mut underneath = HashSet::new();
-        for id in &ids {
-            if self.gpu.best_for(generation, *id).is_some() {
-                continue;
+        // The divider, in the split view: a thin strip that is dragged. It
+        // is on a whole physical pixel, so the two sides meet without a
+        // seam.
+        let mut divider_x = self.compare.divider_x(rect);
+        let mut divider_busy = false;
+        if shown == Shown::Split {
+            let strip = Rect::from_min_max(
+                pos2(divider_x - DIVIDER_GRAB, rect.min.y),
+                pos2(divider_x + DIVIDER_GRAB, rect.max.y),
+            );
+            let handle = ui.interact(strip, ui.scope_id().with("split divider"), Sense::drag());
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
-            for coarse in coarser(*id, levels) {
-                if underneath.contains(&coarse) {
-                    break;
-                }
-                if let Some(handle) = self.gpu.best_for(generation, coarse) {
-                    draw(coarse, handle);
-                    underneath.insert(coarse);
-                    break;
+            if handle.dragged()
+                && let Some(at) = handle.interact_pointer_pos()
+            {
+                self.compare.drag_to(at.x, rect);
+            }
+            divider_busy = handle.hovered() || handle.dragged();
+            divider_x = self.compare.divider_x(rect);
+            divider_x = (divider_x * ppp).round() / ppp;
+        }
+
+        // Each part of the view from its own stream; the before side is
+        // never painted from the after stream, nor the after from the
+        // before.
+        for (stream, clip) in sides(shown, rect, divider_x) {
+            let painter = painter.with_clip_rect(clip);
+            let ids = match stream {
+                Stream::After => &outcome.draw,
+                Stream::Before => &outcome.draw_before,
+            };
+            for id in ids {
+                if let Some(handle) = self.tiles.texture_of(stream, *id) {
+                    draw(&painter, *id, handle);
                 }
             }
         }
-        for id in &ids {
-            if let Some(handle) = self.gpu.best_for(generation, *id) {
-                draw(*id, handle);
-            }
+        if shown == Shown::Split {
+            let line = Stroke::new(2.0, Color32::from_white_alpha(200));
+            painter.line_segment(
+                [pos2(divider_x, rect.min.y), pos2(divider_x, rect.max.y)],
+                line,
+            );
+            painter.circle(
+                pos2(divider_x, rect.center().y),
+                9.0,
+                Color32::from_black_alpha(160),
+                line,
+            );
+            badge(
+                &painter,
+                pos2(divider_x - 8.0, rect.min.y + 8.0),
+                Align2::RIGHT_TOP,
+                "Before",
+            );
+            badge(
+                &painter,
+                pos2(divider_x + 8.0, rect.min.y + 8.0),
+                Align2::LEFT_TOP,
+                "After",
+            );
+        } else if shown == Shown::Before {
+            badge(
+                &painter,
+                pos2(rect.min.x + 8.0, rect.min.y + 8.0),
+                Align2::LEFT_TOP,
+                "Before",
+            );
         }
         self.placement.transform = Some(t);
+
+        // An image tool in use (an eyedropper, or the on-image curve point):
+        // the cursor says so, and a press on the photo asks for a sample
+        // there. Whatever the tool, the pixel under the pointer is told, for
+        // the curve marker (Task 14).
+        let mut click = None;
+        let mut hover = None;
+        // Only the after picture takes them: not while `\` is held, not on
+        // the before side of the split, nor on its divider.
+        let on_after = |at: egui::Pos2| match shown {
+            Shown::After => true,
+            Shown::Before => false,
+            Shown::Split => at.x >= divider_x + DIVIDER_GRAB && !divider_busy,
+        };
+        if !space && let Some(at) = response.hover_pos().filter(|at| on_after(*at)) {
+            let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
+            let under = click_on_image(&t, screen, image, &doc.geometry, level_for(t.zoom, levels));
+            if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+                    click = under;
+                }
+            }
+            hover = under;
+        }
+        // A whole drag up the picture: its height on screen, and no more
+        // than the space it is shown in (decision 120).
+        let span = (image[1] as f32 * t.zoom / ppp).min(rect.height());
+        ViewerOutput {
+            wanted,
+            click,
+            hover,
+            span,
+        }
     }
+}
+
+/// What the window asks of the viewer each frame, besides the tool.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewOptions {
+    /// The clipping overlay is drawn over the tiles (Task 12).
+    pub clipping: bool,
+    /// `\` is held (Task 17).
+    pub held: bool,
+}
+
+/// What a frame of the viewer asks of the window.
+#[derive(Debug, Default)]
+pub struct ViewerOutput {
+    /// The histogram wanted: see [`Viewer::show`].
+    pub wanted: Option<HistogramFor>,
+    /// Where the photo was pressed for an image tool.
+    pub click: Option<ImageClick>,
+    /// The pixel under the pointer, when it is over the photo (not while
+    /// Space is held, which pans).
+    pub hover: Option<ImageClick>,
+    /// The photo's height on screen, in points, no more than the viewer's:
+    /// what a drag up the picture is measured against.
+    pub span: f32,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::before_after::{Compare, HeldKey, Shown, Stream, sides};
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
 
     fn fit_for(viewport: [f32; 2]) -> ViewTransform {
         ViewTransform::fit([2272, 1511], viewport)
@@ -567,9 +856,371 @@ mod tests {
         assert!(coarser(id(3, 0, 0), 4).is_empty());
     }
 
+    /// A frame that started `started` (generation, document) and resolved
+    /// `resolved` (generation, failed).
+    fn frame(started: &[(u64, &Arc<EditDoc>)], resolved: Option<(u64, bool)>) -> FrameOutcome {
+        use crate::view::pacing::{Resolved, Started};
+        FrameOutcome {
+            started: started
+                .iter()
+                .map(|(generation, doc)| Started {
+                    generation: *generation,
+                    doc: Arc::clone(doc),
+                    level: 0,
+                    edit: false,
+                })
+                .collect(),
+            resolved: resolved.map(|(generation, failed)| Resolved {
+                generation,
+                failed,
+                took: std::time::Duration::ZERO,
+            }),
+            ..FrameOutcome::default()
+        }
+    }
+
+    /// The document a histogram is wished for after each of `frames`.
+    fn wished(
+        ask: &mut HistogramAsk,
+        frame: FrameOutcome,
+        current: &Arc<EditDoc>,
+    ) -> Option<Arc<EditDoc>> {
+        ask.after_frame(&frame, current)
+    }
+
+    /// The histogram is wished for once the visible tiles of a document
+    /// have arrived: the document of the generation resolved, which may
+    /// have started frames before; not when a tile failed, nor when the
+    /// document has moved on since. (Whether to ask the worker again, B7,
+    /// is the session's: `tests/histogram.rs`.)
+    #[test]
+    fn the_document_whose_tiles_arrived_is_wished_for() {
+        let mut ask = HistogramAsk::default();
+        let a = Arc::new(EditDoc::default());
+        assert!(wished(&mut ask, frame(&[(1, &a)], None), &a).is_none());
+        let doc = wished(&mut ask, frame(&[], Some((1, false))), &a).unwrap();
+        assert!(Arc::ptr_eq(&doc, &a));
+        // Started and resolved in one frame.
+        let doc = wished(&mut ask, frame(&[(2, &a)], Some((2, false))), &a).unwrap();
+        assert!(Arc::ptr_eq(&doc, &a));
+
+        // Resolved with a tile that failed.
+        let b = Arc::new(EditDoc::default());
+        assert!(wished(&mut ask, frame(&[(3, &b)], Some((3, true))), &b).is_none());
+        assert!(wished(&mut ask, frame(&[(4, &b)], Some((4, false))), &b).is_some());
+
+        // Resolved after the document moved on; then, in one frame, the
+        // waiting document is started, and resolved in the next.
+        let c = Arc::new(EditDoc::default());
+        let d = Arc::new(EditDoc::default());
+        assert!(wished(&mut ask, frame(&[(5, &c)], None), &c).is_none());
+        assert!(wished(&mut ask, frame(&[(6, &d)], Some((5, false))), &d).is_none());
+        let doc = wished(&mut ask, frame(&[], Some((6, false))), &d).unwrap();
+        assert!(Arc::ptr_eq(&doc, &d));
+    }
+
+    #[test]
+    fn a_press_gives_the_pixel_of_the_level_on_screen() {
+        let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
+        let click =
+            |screen, level| click_on_image(&t, screen, [4500, 3000], &Geometry::default(), level);
+        // The middle of the viewport is the middle of the image.
+        assert_eq!(
+            click([600.0, 450.0], 0),
+            Some(ImageClick {
+                level: 0,
+                at: [2250, 1500]
+            })
+        );
+        // At level 2 the same place is a quarter as far in.
+        assert_eq!(
+            click([600.7, 450.9], 2),
+            Some(ImageClick {
+                level: 2,
+                at: [562, 375]
+            })
+        );
+        // The first and the last pixel of the image.
+        let corner = t.offset;
+        assert_eq!(
+            click([corner[0] + 0.2, corner[1] + 0.2], 0).map(|c| c.at),
+            Some([0, 0])
+        );
+        let end = [corner[0] + 4499.9, corner[1] + 2999.9];
+        assert_eq!(click(end, 0).map(|c| c.at), Some([4499, 2999]));
+    }
+
+    /// The level pixel holding the level-0 source pixel under a press, for
+    /// every turn and level: found by brute force from the pyramid's sizes
+    /// (each level is the size before it, halved and rounded up).
+    #[test]
+    fn a_press_gives_the_level_pixel_holding_the_clicked_pixel_after_a_turn() {
+        for (src_w, src_h) in [(5u32, 3u32), (7, 5), (6, 4), (9, 7)] {
+            for turns in 0..4u8 {
+                let geometry = Geometry {
+                    quarter_turns: turns,
+                };
+                let (ow, oh) = geometry.output_size(src_w, src_h);
+                let t = ViewTransform::actual_pixels([ow, oh], [100.0, 100.0]);
+                for level in 1..=2u8 {
+                    let (lw, lh) = (src_w.div_ceil(1 << level), src_h.div_ceil(1 << level));
+                    let (low, loh) = geometry.output_size(lw, lh);
+                    for y in 0..oh {
+                        for x in 0..ow {
+                            let screen =
+                                [t.offset[0] + x as f32 + 0.5, t.offset[1] + y as f32 + 0.5];
+                            let got = click_on_image(&t, screen, [ow, oh], &geometry, level)
+                                .unwrap()
+                                .at;
+                            let (sx, sy) = geometry.source_of(x, y, src_w, src_h);
+                            let held = (sx >> level, sy >> level);
+                            let want = (0..low)
+                                .flat_map(|lx| (0..loh).map(move |ly| (lx, ly)))
+                                .find(|&(lx, ly)| geometry.source_of(lx, ly, lw, lh) == held)
+                                .unwrap();
+                            assert_eq!(
+                                (got[0], got[1]),
+                                want,
+                                "{src_w}x{src_h}, {turns} turns, level {level}, click {x},{y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_off_the_image_samples_nothing() {
+        let t = ViewTransform::actual_pixels([4500, 3000], [1200.0, 900.0]);
+        let off = |screen| click_on_image(&t, screen, [4500, 3000], &Geometry::default(), 0);
+        let corner = t.offset;
+        assert_eq!(off([corner[0] - 0.5, corner[1] + 10.0]), None);
+        assert_eq!(off([corner[0] + 10.0, corner[1] - 0.5]), None);
+        assert_eq!(off([corner[0] + 4500.0, corner[1] + 10.0]), None);
+        assert_eq!(off([corner[0] + 10.0, corner[1] + 3000.0]), None);
+        // A fitted photo has a margin round it.
+        let fit = ViewTransform::fit([4500, 3000], [1200.0, 900.0]);
+        assert_eq!(
+            click_on_image(&fit, [3.0, 3.0], [4500, 3000], &Geometry::default(), 2),
+            None
+        );
+        assert!(
+            click_on_image(&fit, [600.0, 450.0], [4500, 3000], &Geometry::default(), 2).is_some()
+        );
+    }
+
     #[test]
     fn edge_tiles_are_smaller() {
         assert_eq!(tile_size(id(0, 0, 0), [1100, 700]), [TILE, TILE]);
         assert_eq!(tile_size(id(0, 2, 1), [1100, 700]), [76, 188]);
+    }
+
+    // ------------------------------------------ before and after
+
+    fn key_event(key: Key, pressed: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// One real pass with `events`: whether `\` is held after it.
+    fn held_after(ctx: &Context, key: &mut HeldKey, events: Vec<Event>, typing: bool) -> bool {
+        ctx.begin_pass(RawInput {
+            events,
+            ..RawInput::default()
+        });
+        let held = ctx.input(|i| key.update(i, typing));
+        ctx.end_pass().textures_delta.clear();
+        held
+    }
+
+    fn shift(on: bool) -> Event {
+        Event::ModifiersChanged(match on {
+            true => Modifiers::SHIFT,
+            false => Modifiers::NONE,
+        })
+    }
+
+    /// A key event as a Mac reports it: its logical key, and the physical
+    /// key it came from.
+    fn key_from(key: Key, physical: Option<Key>, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: physical,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Holding `\` shows the before side; letting go shows the after side
+    /// (or the split) in the very same frame, with nothing to wait for. It
+    /// is a key held, not a command, and is ignored while typing.
+    #[test]
+    fn releasing_the_key_shows_after_at_once() {
+        let ctx = Context::default();
+        let mut key = HeldKey::default();
+        let plain = Compare::default();
+        let split = Compare {
+            split: true,
+            ..Compare::default()
+        };
+        assert!(!held_after(&ctx, &mut key, vec![], false));
+        assert_eq!(plain.shown(false), Shown::After);
+
+        let held = held_after(&ctx, &mut key, vec![key_event(Key::Backslash, true)], false);
+        assert!(held);
+        assert_eq!(plain.shown(held), Shown::Before);
+        assert_eq!(split.shown(held), Shown::Before, "the whole view");
+        // Still down on the next frames.
+        assert!(held_after(&ctx, &mut key, vec![], false));
+
+        let held = held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false)],
+            false,
+        );
+        assert!(!held);
+        assert_eq!(plain.shown(held), Shown::After);
+        assert_eq!(split.shown(held), Shown::Split);
+
+        // A text field has the keyboard: the key is the field's.
+        assert!(!held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, true)],
+            true
+        ));
+        held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false)],
+            false,
+        );
+
+        // With Shift down it is the split view's key, not this one.
+        let shifted = key_from(Key::Backslash, None, true, Modifiers::SHIFT);
+        assert!(!held_after(
+            &ctx,
+            &mut key,
+            vec![shift(true), shifted],
+            false
+        ));
+        held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, false), shift(false)],
+            false,
+        );
+    }
+
+    /// Hold `\`, press Shift, let go of `\` (a Mac reports that release as
+    /// the pipe key, so egui's own list of keys down keeps Backslash), let
+    /// go of Shift: the view is back on the after picture, not stuck.
+    #[test]
+    fn the_key_never_sticks_when_shift_changes_the_release() {
+        let ctx = Context::default();
+        let mut key = HeldKey::default();
+        let back = Some(Key::Backslash);
+        assert!(held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, true)],
+            false
+        ));
+        assert!(held_after(&ctx, &mut key, vec![shift(true)], false));
+        let release = key_from(Key::Pipe, back, false, Modifiers::SHIFT);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+        assert!(!held_after(&ctx, &mut key, vec![shift(false)], false));
+        assert!(!held_after(&ctx, &mut key, vec![], false));
+
+        // A press known only by its physical key still holds, and a release
+        // by the physical key lets go.
+        let press = key_from(Key::Pipe, back, true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let release = key_from(Key::Backslash, back, false, Modifiers::NONE);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+
+        // On a layout where `\` is AltGr+a key (logical Backslash, physical
+        // Minus), the release may be reported as anything: the physical key
+        // that started the hold lets go of it.
+        let press = key_from(Key::Backslash, Some(Key::Minus), true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let release = key_from(Key::Num0, Some(Key::Minus), false, Modifiers::NONE);
+        assert!(!held_after(&ctx, &mut key, vec![release], false));
+        // Another key's release changes nothing.
+        let press = key_from(Key::Backslash, Some(Key::Minus), true, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![press], false));
+        let other = key_from(Key::A, Some(Key::A), false, Modifiers::NONE);
+        assert!(held_after(&ctx, &mut key, vec![other], false));
+        held_after(&ctx, &mut key, vec![Event::WindowFocused(false)], false);
+
+        // The window losing focus lets go too.
+        assert!(held_after(
+            &ctx,
+            &mut key,
+            vec![key_event(Key::Backslash, true)],
+            false
+        ));
+        assert!(!held_after(
+            &ctx,
+            &mut key,
+            vec![Event::WindowFocused(false)],
+            false
+        ));
+        assert!(!held_after(&ctx, &mut key, vec![], false));
+    }
+
+    /// The split view draws the left of the divider from the before
+    /// stream and the right from the after stream; a held key draws the
+    /// whole view from the before stream; otherwise the after stream draws
+    /// it all.
+    #[test]
+    fn split_draws_each_side_from_its_own_stream() {
+        let view = Rect::from_min_max(pos2(100.0, 20.0), pos2(1100.0, 620.0));
+        let compare = Compare {
+            split: true,
+            ..Compare::default()
+        };
+        // The divider starts in the middle.
+        let x = compare.divider_x(view);
+        assert_eq!(x, 600.0);
+        assert_eq!(
+            sides(Shown::Split, view, x),
+            [
+                (
+                    Stream::Before,
+                    Rect::from_min_max(pos2(100.0, 20.0), pos2(600.0, 620.0))
+                ),
+                (
+                    Stream::After,
+                    Rect::from_min_max(pos2(600.0, 20.0), pos2(1100.0, 620.0))
+                ),
+            ]
+        );
+        assert_eq!(sides(Shown::Before, view, x), [(Stream::Before, view)]);
+        assert_eq!(sides(Shown::After, view, x), [(Stream::After, view)]);
+
+        // Dragged, the divider follows the pointer, and is kept so that
+        // both sides stay visible.
+        let mut compare = compare;
+        compare.drag_to(400.0, view);
+        assert_eq!(compare.divider_x(view), 400.0);
+        compare.drag_to(-50.0, view);
+        let left = compare.divider_x(view);
+        assert!(left > 100.0 && left < 200.0, "{left}");
+        compare.drag_to(5000.0, view);
+        let right = compare.divider_x(view);
+        assert!(right < 1100.0 && right > 1000.0, "{right}");
+        // A narrow view: still inside it.
+        let narrow = Rect::from_min_max(pos2(0.0, 0.0), pos2(30.0, 30.0));
+        compare.drag_to(-9.0, narrow);
+        assert!((0.0..=30.0).contains(&compare.divider_x(narrow)));
     }
 }

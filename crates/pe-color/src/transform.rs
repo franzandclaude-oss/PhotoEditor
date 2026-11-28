@@ -95,13 +95,13 @@ fn check_kind(profile: &IccProfile, ch: Ch) -> Result<(), ColorError> {
     }
 }
 
-fn rgb<T>(values: &[T]) -> &[[T; 3]] {
+pub(crate) fn rgb<T>(values: &[T]) -> &[[T; 3]] {
     let (pixels, rest) = values.as_chunks::<3>();
     assert!(rest.is_empty(), "RGB data is not a whole number of pixels");
     pixels
 }
 
-fn rgb_mut<T>(values: &mut [T]) -> &mut [[T; 3]] {
+pub(crate) fn rgb_mut<T>(values: &mut [T]) -> &mut [[T; 3]] {
     let (pixels, rest) = values.as_chunks_mut::<3>();
     assert!(rest.is_empty(), "RGB data is not a whole number of pixels");
     pixels
@@ -237,7 +237,7 @@ const NEUTRAL_EPSILON: f32 = 1e-4;
 /// that close, all three take the green value. A profile whose neutral really
 /// is uneven (a calibrated display with a curve per channel) differs by far
 /// more and is left alone.
-fn make_neutrals_exact(pixels: &mut [[f32; 3]]) {
+pub(crate) fn make_neutrals_exact(pixels: &mut [[f32; 3]]) {
     for px in pixels {
         let [r, g, b] = *px;
         if r.max(g).max(b) - r.min(g).min(b) <= NEUTRAL_EPSILON {

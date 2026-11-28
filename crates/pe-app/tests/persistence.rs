@@ -11,6 +11,7 @@ mod common;
 
 use common::*;
 use pe_app::disk_writer::{DiskStep, DiskWriter};
+use pe_app::drag::DragToken;
 use pe_app::photo_state::{Doubt, OpenOutcome, Resolution, ScanMatch};
 use pe_app::save_queue::{Baseline, SaveRequest, SidecarWriter};
 use pe_app::session::{Action, Banner, CloseStep, Refusal};
@@ -2092,4 +2093,346 @@ fn other_edits_in_the_app_folder_are_set_aside_as_the_notice_says() {
         2,
         "not kept"
     );
+}
+
+// ------------------------------------------------- drags (Task 11, B4, R-C11)
+
+const DRAG: &str = "levels";
+
+/// A fresh token for the open photo and version.
+fn token(w: &mut World) -> DragToken {
+    w.session.drag_token().expect("a photo is open")
+}
+
+/// One step of a drag: the master Levels gamma.
+fn drag_step(w: &mut World, token: DragToken, gamma: f32) {
+    w.act(Action::EditDrag {
+        token,
+        tag: DRAG,
+        edit: Box::new(move |doc: &mut EditDoc| doc.tone.levels.master.gamma = gamma),
+    });
+}
+
+fn gamma(w: &World) -> f32 {
+    w.state().doc().tone.levels.master.gamma
+}
+
+/// The drag the session has open, as the window sees it.
+fn open_drag(w: &World) -> Option<DragToken> {
+    w.session.view().photo.and_then(|photo| photo.drag)
+}
+
+/// A photo open and one plain edit made (gamma 1.2), so that "back to
+/// before" is a state with something behind it.
+fn edited_photo() -> (World, PathBuf) {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 700, 500);
+    w.open(&a);
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.tone.levels.master.gamma = 1.2
+    })));
+    (w, a)
+}
+
+#[test]
+fn a_drag_is_one_undo_step() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    for i in 1..=30 {
+        drag_step(&mut w, t, 1.2 + i as f32 * 0.01);
+    }
+    w.act(Action::EndDrag(t));
+    assert_eq!(gamma(&w), 1.2 + 0.30);
+
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.2, "one Undo is back to before the drag");
+    w.act(Action::Undo);
+    assert_eq!(
+        gamma(&w),
+        1.0,
+        "and the plain edit before it is its own step"
+    );
+    assert!(!w.state().can_undo());
+    w.act(Action::Redo);
+    w.act(Action::Redo);
+    assert_eq!(gamma(&w), 1.2 + 0.30, "the drag is one step to redo too");
+}
+
+#[test]
+fn a_drag_that_ends_where_it_began_leaves_no_step() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.5);
+    drag_step(&mut w, t, 1.2);
+    w.act(Action::EndDrag(t));
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.0, "the first Undo undid the plain edit");
+}
+
+#[test]
+fn a_drag_step_after_undo_adds_no_step() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    // The button is still held when Undo is pressed.
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.2);
+    assert_eq!(open_drag(&w), None, "Undo ended the drag");
+    // The held slider reports once more: refused.
+    drag_step(&mut w, t, 1.6);
+    assert_eq!(gamma(&w), 1.2, "the late step changed nothing");
+    assert!(w.refusal().is_none(), "and it is not worth a message");
+    // One more Undo still goes back, to before the plain edit.
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.0);
+}
+
+#[test]
+fn a_drag_step_after_a_redo_is_refused_too() {
+    let (mut w, _a) = edited_photo();
+    w.act(Action::Undo);
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::Undo);
+    w.act(Action::Redo);
+    assert_eq!(gamma(&w), 1.4);
+    drag_step(&mut w, t, 1.8);
+    assert_eq!(gamma(&w), 1.4, "a redo ended the drag as an undo does");
+}
+
+#[test]
+fn a_drag_step_after_a_switch_is_refused() {
+    // Another photo.
+    let mut w = World::new();
+    let a = w.scan("a.tif", 700, 500);
+    let b = w.scan("b.tif", 720, 500);
+    w.open(&a);
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.open(&b);
+    drag_step(&mut w, t, 1.7);
+    w.act(Action::EndDrag(t));
+    assert_eq!(gamma(&w), 1.0, "the new photo is untouched");
+    assert!(!w.state().can_undo(), "and has no step");
+    assert_eq!(open_drag(&w), None);
+
+    // Another version of the same photo.
+    w.act(Action::AddVersion("Two".into()));
+    assert_eq!(w.state().current_version(), 1);
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::SwitchVersion(0));
+    assert_eq!(open_drag(&w), None, "switching version ended the drag");
+    drag_step(&mut w, t, 1.7);
+    assert_eq!(gamma(&w), 1.0, "version 0 is untouched");
+    assert!(!w.state().can_undo());
+    w.act(Action::SwitchVersion(1));
+    assert_eq!(
+        gamma(&w),
+        1.4,
+        "version 1 keeps what the drag made before the switch"
+    );
+    drag_step(&mut w, t, 1.9);
+    assert_eq!(gamma(&w), 1.4, "and the old token can't drag it again");
+}
+
+#[test]
+fn a_lost_end_drag_does_not_merge_two_drags() {
+    let (mut w, _a) = edited_photo();
+    let first = token(&mut w);
+    w.act(Action::StartDrag(first));
+    drag_step(&mut w, first, 1.3);
+    // The first drag's EndDrag never comes. A second drag starts.
+    let second = token(&mut w);
+    assert_ne!(first, second);
+    w.act(Action::StartDrag(second));
+    drag_step(&mut w, first, 1.35);
+    assert_eq!(
+        gamma(&w),
+        1.3,
+        "the first drag's token is no longer the open one"
+    );
+    drag_step(&mut w, second, 1.6);
+    w.act(Action::EndDrag(second));
+    assert_eq!(gamma(&w), 1.6);
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.3, "the second drag is a step of its own");
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.2, "and the first another");
+}
+
+#[test]
+fn an_end_drag_of_an_old_token_does_not_end_the_open_drag() {
+    let (mut w, _a) = edited_photo();
+    let first = token(&mut w);
+    w.act(Action::StartDrag(first));
+    let second = token(&mut w);
+    w.act(Action::StartDrag(second));
+    w.act(Action::EndDrag(first));
+    assert_eq!(open_drag(&w), Some(second));
+    drag_step(&mut w, second, 1.5);
+    assert_eq!(gamma(&w), 1.5);
+}
+
+#[test]
+fn a_token_that_is_not_current_cannot_start_a_drag() {
+    let mut w = World::new();
+    let a = w.scan("a.tif", 700, 500);
+    w.open(&a);
+    let stale = DragToken {
+        photo: w.state().photo + 1,
+        version: 0,
+        id: 99,
+    };
+    w.act(Action::StartDrag(stale));
+    assert_eq!(open_drag(&w), None);
+    let other_version = DragToken {
+        version: 3,
+        ..token(&mut w)
+    };
+    w.act(Action::StartDrag(other_version));
+    assert_eq!(open_drag(&w), None);
+    drag_step(&mut w, stale, 1.5);
+    drag_step(&mut w, other_version, 1.5);
+    assert_eq!(gamma(&w), 1.0);
+}
+
+/// Every action that must end an open drag does, and cancels its token.
+/// Each is on a photo of its own, and fails if its action is taken out of
+/// the list in `act_inner`.
+#[test]
+fn what_ends_a_drag_ends_it() {
+    type Make = fn() -> Action;
+    let table: [(&str, Make); 12] = [
+        ("Undo", || Action::Undo),
+        ("Redo", || Action::Redo),
+        ("RequestClose", || Action::RequestClose),
+        ("CloseAnyway", || Action::CloseAnyway),
+        ("Edit", || {
+            Action::Edit(Box::new(|doc: &mut EditDoc| {
+                doc.tone.levels.red.gamma = 1.1
+            }))
+        }),
+        ("AddVersion", || Action::AddVersion("Two".into())),
+        ("DeleteVersion", || Action::DeleteVersion(0)),
+        ("SwitchVersion", || Action::SwitchVersion(0)),
+        ("Resolve", || Action::Resolve(Resolution::KeepEdits)),
+        ("DiscardUnsaved", || Action::DiscardUnsaved),
+        ("Reload", || Action::Reload),
+        ("Open", || Action::Open(PathBuf::from("other.tif"))),
+    ];
+    for (name, make) in table {
+        let (mut w, _a) = edited_photo();
+        let t = token(&mut w);
+        w.act(Action::StartDrag(t));
+        assert_eq!(open_drag(&w), Some(t), "{name}: started");
+        w.act(make());
+        assert_eq!(open_drag(&w), None, "{name} ends the drag");
+        // And its token is cancelled, whatever the photo is now.
+        let before = w.session.view().photo.map(|p| p.state.doc().clone());
+        drag_step(&mut w, t, 1.9);
+        let after = w.session.view().photo.map(|p| p.state.doc().clone());
+        assert_eq!(before, after, "{name}: a late step changed something");
+    }
+}
+
+#[test]
+fn a_profile_file_arriving_ends_the_drag() {
+    let (mut w, _a) = edited_photo();
+    let profile = w.root.path().join("colour.icc");
+    fs::write(&profile, IccProfile::srgb().bytes()).unwrap();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::ChooseProfileFile(profile));
+    assert_eq!(open_drag(&w), Some(t), "choosing it is not yet an edit");
+    w.settle("the profile", |w| {
+        matches!(doc(w).input_profile, InputProfileChoice::Custom { .. })
+    });
+    assert_eq!(open_drag(&w), None, "its arrival ended the drag");
+    let before = doc(&w);
+    drag_step(&mut w, t, 1.9);
+    assert_eq!(doc(&w), before);
+}
+
+#[test]
+fn an_end_drag_closes_the_drag() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    drag_step(&mut w, t, 1.4);
+    w.act(Action::EndDrag(t));
+    assert_eq!(open_drag(&w), None);
+    drag_step(&mut w, t, 1.8);
+    assert_eq!(gamma(&w), 1.4, "its token is spent");
+    // The next drag is a step of its own.
+    let next = token(&mut w);
+    w.act(Action::StartDrag(next));
+    drag_step(&mut w, next, 1.6);
+    w.act(Action::EndDrag(next));
+    w.act(Action::Undo);
+    assert_eq!(gamma(&w), 1.4);
+}
+
+#[test]
+fn a_drag_step_is_made_valid_like_any_edit() {
+    let (mut w, _a) = edited_photo();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    w.act(Action::EditDrag {
+        token: t,
+        tag: DRAG,
+        edit: Box::new(|doc: &mut EditDoc| {
+            doc.tone.levels.master.in_black = 0.9;
+            doc.tone.levels.master.in_white = 0.9;
+            doc.tone.levels.red.gamma = f32::NAN;
+        }),
+    });
+    w.act(Action::EndDrag(t));
+    assert_eq!(w.state().doc().tone.validate(), Ok(()));
+    assert_eq!(w.state().doc().tone.levels.red.gamma, 1.0);
+}
+
+#[test]
+fn a_drag_saves_after_it_ends_and_not_while_the_edits_keep_coming() {
+    let (mut w, a) = edited_photo();
+    w.save();
+    let t = token(&mut w);
+    w.act(Action::StartDrag(t));
+    for i in 1..=10 {
+        drag_step(&mut w, t, 1.2 + i as f32 * 0.05);
+        w.advance(100);
+    }
+    assert!(w.idle());
+    assert_eq!(
+        stored(&a).current_doc().tone.levels.master.gamma,
+        1.2,
+        "nothing was written while edits came faster than the 500 ms wait"
+    );
+    w.act(Action::EndDrag(t));
+    w.save();
+    assert_eq!(stored(&a).current_doc().tone.levels.master.gamma, 1.7);
+}
+
+#[test]
+fn no_drag_token_while_another_photo_is_being_opened() {
+    let (mut w, a, b) = world_ab();
+    w.open(&a);
+    assert!(w.session.drag_token().is_some());
+    w.jobs.hold(JobKind::Load);
+    w.act(Action::Open(b.clone()));
+    assert!(
+        frozen(&w),
+        "the open photo is view-only while the next loads"
+    );
+    assert_eq!(w.session.drag_token(), None);
+    w.jobs.release(JobKind::Load);
+    w.settle("the second photo", |w| w.is_open(&b));
+    assert!(w.session.drag_token().is_some());
 }

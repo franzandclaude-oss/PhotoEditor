@@ -13,23 +13,41 @@
 //! - **Tiles are wanted, not queued.** There is one wanted list, replaced
 //!   whole by every [`Worker::want_tiles`]. A tile is checked again when it
 //!   starts, and at most [`MAX_TILES_IN_FLIGHT`] are being drawn or waiting
-//!   to be taken.
+//!   to be taken. A tile is handed to the pool only when one of its threads
+//!   is free for it (Task 9): a tile's rows are drawn in bands on the
+//!   pool's free threads, and a thread waiting for the rest of its own
+//!   tile takes up whatever waits in its pool, so it would otherwise take
+//!   up a whole other tile and finish its own late.
+//! - **The tile pool holds tile work only.** Every other job (the scan
+//!   check, rebuilds, thumbnails, profile reads, destination checks,
+//!   folder memory) has a pool of its own, for the same reason: a tile
+//!   thread must never find a whole-file hash waiting in its pool.
 //! - **Wanting a tile does not keep a photo alive.** Only a tile that is
 //!   being drawn holds the renderer, and only until it has finished.
 
+use crate::before_after::Stream;
 use crate::dirs::AppDirs;
-use crate::display_profile::{MonitorId, ProfileSource, read_display_profile};
-use crate::export::folder_memory::{FolderMemory, load_folder_memory, save_folder_memory};
+use crate::display_profile::{DisplayProfileRead, MonitorId, ProfileSource, read_display_profile};
+use crate::export::folder_memory::{
+    FolderMemory, failure_note, load_folder_memory, save_folder_memory,
+};
+use crate::export::presets::{
+    ExportPreset, load_presets as load_export_presets, save_preset as save_export_preset,
+};
 use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, RebuildKey, Unsaved};
+use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
+use crate::strip::listing::try_list_scans;
 use crate::strip::thumbs::{Thumb, make_thumb};
+use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    DisplayTile, EditDoc, EngineError, ExportSpec, InputProfileChoice, Linearizer, LoadHooks,
-    Notice, Progress, Renderer, Reservation, Scan, ScanHeader, ScanMemory, SourceFile, SourceStamp,
-    TileCache, TileId, build_reduced, export, hash_source, load_scan_hooked, reduced_bytes_needed,
-    resolve_effective_input_profile, scan_bytes_needed,
+    Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, Histogram,
+    InputProfileChoice, Linearizer, LoadHooks, Notice, Overlay, Progress, Renderer, Reservation,
+    Scan, ScanHeader, ScanMemory, ScreenPath, SourceFile, SourceStamp, TileCache, TileId,
+    ToneTrace, build_reduced, can_keep_old, destination_now, export, hash_source, load_scan_hooked,
+    reduced_bytes_needed, resolve_effective_input_profile, scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -70,6 +88,16 @@ pub struct LoadedPhoto {
     pub remembered: FolderMemory,
 }
 
+/// A folder's scans as the worker listed them for the strip.
+#[derive(Debug)]
+pub struct Listing {
+    pub folder: PathBuf,
+    /// The token the listing was asked for with.
+    pub token: u64,
+    /// The scans in natural order, or why the folder couldn't be read.
+    pub scans: Result<Vec<PathBuf>, String>,
+}
+
 /// Work for the background.
 #[derive(Debug)]
 pub enum Job {
@@ -107,8 +135,9 @@ pub enum Job {
         request: u64,
         path: PathBuf,
     },
-    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`. The
-    /// session runs one at a time.
+    /// Export `doc` applied to `scan` (level 0 only, R2-B4) to `dest`, if
+    /// what is there is still what the user agreed to (`expected`, S2-F1).
+    /// The session runs one at a time.
     Export {
         id: u64,
         renderer: Arc<Renderer>,
@@ -117,6 +146,18 @@ pub enum Job {
         spec: ExportSpec,
         meta: Option<ExportMeta>,
         dest: PathBuf,
+        expected: Destination,
+    },
+    /// Before an export is asked for: make `folder`, then say what is at
+    /// `dest` (S2-F1, R-C6), so the window does no file work. `scan`
+    /// (level 0 only) is the photo's, for refusing the scan itself by its
+    /// identity; it is let go before the answer is sent.
+    CheckDestination {
+        photo: PhotoId,
+        folder: PathBuf,
+        dest: PathBuf,
+        token: u64,
+        scan: Scan,
     },
     /// Remember `memory` for the folder of scans `folder`. `seq` orders the
     /// writes: one that has been overtaken by a newer one for the same
@@ -132,6 +173,90 @@ pub enum Job {
         monitor: MonitorId,
         source: ProfileSource,
     },
+    /// Count the histogram of `doc` at `level` (the fit view's, B7), on
+    /// the pool of other jobs, never the tile pool (decision 61). At most
+    /// one is made at a time; a newer request replaces one that is waiting.
+    /// `photo`, `opening` (the photo's own generation: its renderer),
+    /// `version`, `doc` and `level` are handed back with the result, so
+    /// that one no longer current can be dropped. Holds the renderer
+    /// weakly, as a tile request does.
+    Histogram {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        renderer: Weak<Renderer>,
+        level: u8,
+    },
+    /// Sample the picture at `at` (output coordinates at `level`), a
+    /// [`SAMPLE_RADIUS`] square averaged and traced through the tone stage
+    /// (Task 12), on the pool of other jobs, never the tile pool (decision
+    /// 61). Every field but `renderer` and `level` and `at` is handed back
+    /// with the result, so that a reply that is no longer wanted can be
+    /// dropped (B5, S2-M3). Holds the renderer weakly, as a tile request
+    /// does.
+    Sample {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        tool_use: ToolUse,
+        seq: u64,
+        renderer: Weak<Renderer>,
+        level: u8,
+        at: [u32; 2],
+        purpose: SamplePurpose,
+    },
+    /// List the saved settings in the Presets folder (Task 18), so that the
+    /// window reads no file. `token` is handed back with the reply, so that
+    /// only the newest one asked for counts.
+    ListPresets { token: u64 },
+    /// Write `preset` into the Presets folder, never replacing a file
+    /// there. `token` is handed back with the result.
+    SavePreset { token: u64, preset: SettingsPreset },
+    /// List the scans in `folder` for the strip, so that the window reads no
+    /// folder. The answer is kept for [`Worker::take_listings`], with
+    /// `token`, so that only the newest one asked for counts.
+    ListFolder { folder: PathBuf, token: u64 },
+    /// List the export presets in `dir`, so that the export window reads no
+    /// file. The answer is kept for [`Worker::take_export_preset_answers`].
+    ListExportPresets { dir: PathBuf, token: u64 },
+    /// Save `preset` in `dir` (never a built-in's name, never a spec that
+    /// fails the check), and list the presets again if it was saved.
+    SaveExportPreset {
+        dir: PathBuf,
+        token: u64,
+        preset: ExportPreset,
+    },
+}
+
+/// The worker's answer about export presets, for the export window.
+#[derive(Debug)]
+pub enum ExportPresetAnswer {
+    /// The list asked for with `token`: the built-ins, then the user's.
+    Listed {
+        token: u64,
+        presets: Result<Vec<ExportPreset>, String>,
+    },
+    /// The save asked for with `token`: the list as it is now, or why not.
+    Saved {
+        token: u64,
+        result: Result<Vec<ExportPreset>, String>,
+    },
+}
+
+/// The radius of a sample: a 5 × 5 average, at the level on screen.
+pub const SAMPLE_RADIUS: u32 = 2;
+
+/// Why an export wasn't written. Typed, so that the session can ask again
+/// (B6).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportFailure {
+    /// What is at the name is not what was agreed to (S2-F1). Nothing was
+    /// written.
+    ConfirmAgain(PathBuf),
+    /// Anything else, as a sentence for the user.
+    Other(String),
 }
 
 /// Why a scan could not be checked against its stored hash.
@@ -157,6 +282,12 @@ pub struct TileRequest {
     pub renderer: Weak<Renderer>,
     pub doc: Arc<EditDoc>,
     pub display: IccProfile,
+    /// What is drawn over each tile (Task 12). Part of the request, so a
+    /// change of it is a new generation and the tiles are drawn again.
+    pub overlay: Overlay,
+    /// Which picture it is for (Task 17): the edited one, or the one with
+    /// every tone group off. Each stream has its own generations.
+    pub stream: Stream,
 }
 
 /// Something the background has to report.
@@ -199,15 +330,65 @@ pub enum Done {
         id: u64,
         fraction: f32,
     },
-    /// Where the export went, or why it didn't.
+    /// Whether the export was written, or why it wasn't.
     Exported {
         id: u64,
-        result: Result<PathBuf, String>,
+        result: Result<(), ExportFailure>,
     },
-    /// The colour profile of `monitor`'s screen (sRGB when it has none).
+    /// What is at the destination asked about with `token`; whether a
+    /// `.replaced` name is left for a file there (S2-F3).
+    DestinationChecked {
+        photo: PhotoId,
+        token: u64,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
+    },
+    /// The colour profile of `monitor`'s screen (sRGB when it has none,
+    /// or none usable), and whether it fell back (B8).
     DisplayProfile {
         monitor: MonitorId,
-        profile: IccProfile,
+        read: DisplayProfileRead,
+    },
+    /// The histogram asked for with `photo`, `opening`, `version`, `doc`
+    /// and `level`. Boxed: it is far larger than the other reports.
+    /// Nothing is reported for one that couldn't be made.
+    Histogram {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        level: u8,
+        /// The final picture's.
+        histogram: Box<Histogram>,
+        /// The picture going into Levels (`Histograms::levels_input`): the
+        /// Levels panel's graph.
+        levels_input: Box<Histogram>,
+        /// The picture going into Curves (`Histograms::curves_input`): the
+        /// Curves panel's graph.
+        curves_input: Box<Histogram>,
+    },
+    /// The sample asked for with the same fields, traced. Nothing is
+    /// reported for one that couldn't be taken.
+    Sampled {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        tool_use: ToolUse,
+        seq: u64,
+        purpose: SamplePurpose,
+        trace: ToneTrace,
+    },
+    /// The saved settings asked for with `token`: each file's preset, or
+    /// its name and why it can't be used.
+    PresetsListed {
+        token: u64,
+        presets: Vec<Result<SettingsPreset, (String, String)>>,
+    },
+    /// The save asked for with `token`: where the file is, or why not.
+    PresetSaved {
+        token: u64,
+        result: Result<PathBuf, String>,
     },
 }
 
@@ -220,9 +401,19 @@ pub enum JobKind {
     Rebuild,
     ReadProfile,
     Export,
+    CheckDestination,
+    Histogram,
+    Sample,
+    ListPresets,
+    SavePreset,
+    ListFolder,
+    ListExportPresets,
+    SaveExportPreset,
 }
 
 type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
+
+type TileHook = dyn Fn(TileId) -> Result<(), EngineError> + Send + Sync;
 
 /// Counters for tests.
 #[doc(hidden)]
@@ -230,6 +421,10 @@ type JobHook = dyn Fn(JobKind, u64) -> Result<(), String> + Send + Sync;
 pub struct WorkerStats {
     /// Tiles drawn.
     pub tiles_rendered: u64,
+    /// Of those, the tiles of the before stream (Task 17).
+    pub before_tiles_rendered: u64,
+    /// Tiles that couldn't be drawn.
+    pub tiles_failed: u64,
     /// Tiles that were started but found stale, and so were not drawn.
     pub tiles_skipped: u64,
 }
@@ -260,6 +455,9 @@ pub enum LoadEvent {
 pub struct WorkerHooks {
     /// Called on the load thread. May block.
     pub on_load: Option<Arc<dyn Fn(LoadEvent) + Send + Sync>>,
+    /// Called on a pool thread as a tile's job begins, before it checks
+    /// whether its generation is still the current one. May block.
+    pub tile_job_starts: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
     /// Called on a pool thread just before a tile is drawn. May block.
     pub before_tile: Option<Arc<dyn Fn(TileId) + Send + Sync>>,
     /// Replaces the five seconds a load waits for memory.
@@ -267,6 +465,11 @@ pub struct WorkerHooks {
     /// Called as a job begins, on the thread that runs it, with the job's
     /// token or photo. May block. `Err` makes the job fail with that text.
     pub before_job: Option<Arc<JobHook>>,
+    /// Called before a tile is drawn; `Err` makes it fail with that text
+    /// instead.
+    pub fail_tile: Option<Arc<TileHook>>,
+    /// Draws tiles on this many threads, not one fewer than the cores.
+    pub tile_threads: Option<usize>,
 }
 
 impl fmt::Debug for WorkerHooks {
@@ -274,6 +477,94 @@ impl fmt::Debug for WorkerHooks {
         f.debug_struct("WorkerHooks")
             .field("memory_wait", &self.memory_wait)
             .finish_non_exhaustive()
+    }
+}
+
+/// What kind of error a tile failed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileFailureKind {
+    /// It would fail the same way every time until something changes.
+    Deterministic,
+    /// There wasn't enough memory: it might work later as it is.
+    Memory,
+}
+
+impl TileFailureKind {
+    fn of(error: &EngineError) -> Self {
+        match error {
+            EngineError::TooLarge { .. } => TileFailureKind::Memory,
+            _ => TileFailureKind::Deterministic,
+        }
+    }
+}
+
+/// A tile that couldn't be drawn, in the viewer's tile generation it was
+/// asked for (B7). It is not tried again in that generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileFailure {
+    /// The stream it was asked for in (Task 17).
+    pub stream: Stream,
+    pub generation: u64,
+    pub id: TileId,
+    pub kind: TileFailureKind,
+    /// Why, as a sentence for the user. Shared by every tile that failed
+    /// for the same reason.
+    pub message: Arc<str>,
+}
+
+/// The tiles that failed in the current generation. Each id is here once,
+/// and each different reason once, shared by the ids that failed for it.
+#[derive(Default)]
+struct Failed {
+    /// Each failed id, with where its reason is in `reasons`.
+    ids: HashMap<TileId, usize>,
+    reasons: Vec<(TileFailureKind, Arc<str>)>,
+}
+
+impl Failed {
+    fn contains(&self, id: TileId) -> bool {
+        self.ids.contains_key(&id)
+    }
+
+    fn insert(&mut self, id: TileId, error: &EngineError) {
+        let kind = TileFailureKind::of(error);
+        let message = error.to_string();
+        let at = match self
+            .reasons
+            .iter()
+            .position(|(k, m)| *k == kind && **m == *message)
+        {
+            Some(at) => at,
+            None => {
+                self.reasons.push((kind, message.into()));
+                self.reasons.len() - 1
+            }
+        };
+        self.ids.insert(id, at);
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.reasons.clear();
+    }
+
+    /// Grouped by reason, in the order the reasons were first seen, so
+    /// the top bar's lines keep their places from frame to frame.
+    fn list(&self, stream: Stream, generation: u64) -> Vec<TileFailure> {
+        let mut ids: Vec<(&TileId, &usize)> = self.ids.iter().collect();
+        ids.sort_by_key(|(id, at)| (**at, id.level, id.ty, id.tx));
+        ids.into_iter()
+            .map(|(id, at)| {
+                let (kind, message) = &self.reasons[*at];
+                TileFailure {
+                    stream,
+                    generation,
+                    id: *id,
+                    kind: *kind,
+                    message: Arc::clone(message),
+                }
+            })
+            .collect()
     }
 }
 
@@ -313,13 +604,110 @@ struct Tiles {
     rendering: HashSet<(u64, TileId)>,
     /// Drawn for the current generation and not yet taken.
     finished: Vec<(u64, DisplayTile)>,
-    paused: bool,
+    /// Failed in the current generation: not tried again until the next.
+    failed: Failed,
 }
 
 impl Tiles {
     fn in_flight(&self) -> usize {
         self.rendering.len() + self.finished.len()
     }
+
+    /// Something is wanted of this stream: it is in use.
+    fn in_use(&self) -> bool {
+        self.request.is_some()
+    }
+}
+
+/// The tile state of both streams (Task 17), kept under one lock.
+#[derive(Default)]
+struct Streams {
+    after: Tiles,
+    before: Tiles,
+    paused: bool,
+}
+
+impl Streams {
+    fn of(&mut self, stream: Stream) -> &mut Tiles {
+        match stream {
+            Stream::After => &mut self.after,
+            Stream::Before => &mut self.before,
+        }
+    }
+
+    fn get(&self, stream: Stream) -> &Tiles {
+        match stream {
+            Stream::After => &self.after,
+            Stream::Before => &self.before,
+        }
+    }
+
+    fn rendering(&self) -> usize {
+        self.after.rendering.len() + self.before.rendering.len()
+    }
+
+    /// How many tiles `stream` may have in flight: the whole of
+    /// [`MAX_TILES_IN_FLIGHT`], or half while the other stream has work
+    /// (tiles wanted, being drawn, or drawn and not yet taken). A stream
+    /// that is wanted but has nothing to do takes nothing from the other.
+    ///
+    /// The halved cap only stops new work from starting. Tiles already in
+    /// flight are not recalled, so when the other stream becomes busy the
+    /// total can briefly exceed [`MAX_TILES_IN_FLIGHT`], and then drains.
+    fn cap(&self, stream: Stream) -> usize {
+        let other = self.get(match stream {
+            Stream::After => Stream::Before,
+            Stream::Before => Stream::After,
+        });
+        let busy = other.in_use() && (!other.wanted.is_empty() || other.in_flight() > 0);
+        match busy {
+            true => MAX_TILES_IN_FLIGHT / 2,
+            false => MAX_TILES_IN_FLIGHT,
+        }
+    }
+}
+
+/// A histogram asked for and not yet started.
+struct HistogramJob {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+    renderer: Weak<Renderer>,
+    level: u8,
+}
+
+/// Histograms: at most one made at a time; a newer request replaces the
+/// one waiting.
+#[derive(Default)]
+struct Histograms {
+    waiting: Option<HistogramJob>,
+    /// One is being made: it takes the waiting one when it finishes.
+    running: bool,
+}
+
+/// A sample asked for the curve marker and not yet started.
+struct SampleJob {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+    tool_use: ToolUse,
+    seq: u64,
+    renderer: Weak<Renderer>,
+    level: u8,
+    at: [u32; 2],
+    purpose: SamplePurpose,
+}
+
+/// The curve marker's samples (Task 14): at most one made at a time and at
+/// most one waiting; a newer one replaces the one waiting (it has a higher
+/// `seq`), so a pointer that moves faster than a sample is taken never
+/// piles up work. Other samples (a press) are each their own job.
+#[derive(Default)]
+struct Markers {
+    waiting: Option<SampleJob>,
+    running: bool,
 }
 
 /// At most this many thumbnails are made at once (plan, Task 15).
@@ -358,17 +746,38 @@ struct Shared {
     rebuild: Mutex<Option<Arc<AtomicBool>>>,
     /// How to stop the export that is running.
     export: Mutex<Option<Arc<AtomicBool>>>,
+    /// The tile pool: tiles and their bands only.
     pool: rayon::ThreadPool,
+    /// Every other job of the pool's kind (the scan check, rebuilds,
+    /// thumbnails, profile reads, destination checks, folder memory, the
+    /// screen's profile). Kept apart so that a tile thread waiting for its
+    /// own tile's last band, which takes up whatever waits in its pool,
+    /// only ever finds tile work there.
+    jobs: rayon::ThreadPool,
     done: Mutex<Vec<Done>>,
     load: Mutex<LoadSlot>,
     load_wanted: Condvar,
-    tiles: Mutex<Tiles>,
+    tiles: Mutex<Streams>,
     thumbs: Mutex<Thumbs>,
+    /// Folder listings made for the strip, not yet taken.
+    listings: Mutex<Vec<Listing>>,
+    /// Answers about export presets, not yet taken.
+    export_presets: Mutex<Vec<ExportPresetAnswer>>,
+    histograms: Mutex<Histograms>,
+    markers: Mutex<Markers>,
     tiles_rendered: AtomicU64,
+    before_tiles_rendered: AtomicU64,
+    tiles_failed: AtomicU64,
     tiles_skipped: AtomicU64,
+    /// Which way the last tile drawn went to the screen (Task 9).
+    screen_path: Mutex<Option<ScreenPath>>,
     /// The newest folder-memory write made for each folder. Held while
     /// writing, so the writes to one folder happen in order.
     folder_writes: Mutex<HashMap<PathBuf, u64>>,
+    /// Held across save-or-list, then post, for export presets, so the
+    /// answers are posted in the order the disk changed: a listing made
+    /// before a save is never posted after that save's answer.
+    export_preset_io: Mutex<()>,
 }
 
 impl Shared {
@@ -384,8 +793,8 @@ impl Shared {
     }
 }
 
-/// The background of the app: one thread that loads photos and a pool that
-/// draws tiles. Results are collected with [`Worker::poll`] and
+/// The background of the app: one thread that loads photos, a pool that
+/// draws tiles, and a pool for the other jobs. Results are collected with [`Worker::poll`] and
 /// [`Worker::take_tiles`]; `wake` is called whenever there is something to
 /// collect.
 pub struct Worker {
@@ -427,22 +836,14 @@ impl Worker {
         hooks: WorkerHooks,
     ) -> Self {
         // One core is left for the window.
-        let threads = thread::available_parallelism()
-            .map_or(2, |n| n.get())
-            .saturating_sub(1)
-            .max(1);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("tiles-{i}"))
-            .build()
-            // Only fails if threads cannot be started at all; then one
-            // thread per task, made by rayon on demand, is the best left.
-            .unwrap_or_else(|_| {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(1)
-                    .build()
-                    .unwrap_or_else(|err| panic!("no background threads can be started: {err}"))
-            });
+        let threads = hooks.tile_threads.unwrap_or_else(|| {
+            thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .saturating_sub(1)
+                .max(1)
+        });
+        let pool = make_pool(threads, "tiles");
+        let jobs = make_pool(threads, "jobs");
         let shared = Arc::new(Shared {
             cache,
             mem,
@@ -454,14 +855,23 @@ impl Worker {
             rebuild: Mutex::new(None),
             export: Mutex::new(None),
             pool,
+            jobs,
             done: Mutex::new(Vec::new()),
             load: Mutex::new(LoadSlot::default()),
             load_wanted: Condvar::new(),
-            tiles: Mutex::new(Tiles::default()),
+            tiles: Mutex::new(Streams::default()),
             thumbs: Mutex::new(Thumbs::default()),
+            listings: Mutex::new(Vec::new()),
+            export_presets: Mutex::new(Vec::new()),
+            histograms: Mutex::new(Histograms::default()),
+            markers: Mutex::new(Markers::default()),
             tiles_rendered: AtomicU64::new(0),
+            before_tiles_rendered: AtomicU64::new(0),
+            tiles_failed: AtomicU64::new(0),
             tiles_skipped: AtomicU64::new(0),
+            screen_path: Mutex::new(None),
             folder_writes: Mutex::new(HashMap::new()),
+            export_preset_io: Mutex::new(()),
         });
         let for_loads = Arc::clone(&shared);
         // If the thread cannot be started, loads are never answered; the
@@ -495,7 +905,7 @@ impl Worker {
             } => {
                 let cancel = replace_running(&self.shared.verify);
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = verify_scan(&shared, photo, &path, expected, &cancel);
                     if let (Some(result), false) = (result, cancel.load(Ordering::SeqCst)) {
                         shared.send(Done::ScanVerified { photo, result });
@@ -511,7 +921,7 @@ impl Worker {
             } => {
                 let cancel = replace_running(&self.shared.rebuild);
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = rebuild(&shared, photo, &scan, &profile, &cancel);
                     // Level 0 is let go before anything is reported.
                     drop(scan);
@@ -532,7 +942,7 @@ impl Worker {
                 path,
             } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let result = shared
                         .before_job(JobKind::ReadProfile, photo)
                         .and_then(|()| read_profile(&path));
@@ -552,6 +962,7 @@ impl Worker {
                 spec,
                 meta,
                 dest,
+                expected,
             } => {
                 let cancel = Arc::new(AtomicBool::new(false));
                 *lock(&self.shared.export) = Some(Arc::clone(&cancel));
@@ -560,19 +971,27 @@ impl Worker {
                 // hold a pool thread that tiles need. It renders its bands
                 // on the pool itself.
                 let spawned = thread::Builder::new().name("export".into()).spawn(move || {
-                    let result = shared.before_job(JobKind::Export, id).and_then(|()| {
-                        let report = |fraction: f32| {
-                            shared.send(Done::ExportProgress { id, fraction });
-                        };
-                        let p = Progress {
-                            report: &report,
-                            cancel: &cancel,
-                        };
-                        let meta = meta.as_ref();
-                        export(&renderer, &scan, &doc, &spec, meta, &dest, &shared.mem, &p)
-                            .map(|()| dest.clone())
-                            .map_err(|err| err.to_string())
-                    });
+                    let result = shared
+                        .before_job(JobKind::Export, id)
+                        .map_err(ExportFailure::Other)
+                        .and_then(|()| {
+                            let report = |fraction: f32| {
+                                shared.send(Done::ExportProgress { id, fraction });
+                            };
+                            let p = Progress {
+                                report: &report,
+                                cancel: &cancel,
+                            };
+                            let meta = meta.as_ref();
+                            let (mem, dest) = (&shared.mem, dest.as_path());
+                            export(&renderer, &scan, &doc, &spec, meta, dest, expected, mem, &p)
+                                .map_err(|err| match err {
+                                    EngineError::ConfirmAgain(at) => {
+                                        ExportFailure::ConfirmAgain(at)
+                                    }
+                                    err => ExportFailure::Other(err.to_string()),
+                                })
+                        });
                     // Level 0 is let go before the result is reported.
                     drop((renderer, scan, doc));
                     *lock(&shared.export) = None;
@@ -582,9 +1001,33 @@ impl Worker {
                     *lock(&self.shared.export) = None;
                     self.shared.send(Done::Exported {
                         id,
-                        result: Err("Couldn't start the export.".into()),
+                        result: Err(ExportFailure::Other("Couldn't start the export.".into())),
                     });
                 }
+            }
+            Job::CheckDestination {
+                photo,
+                folder,
+                dest,
+                token,
+                scan,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::CheckDestination, photo)
+                        .and_then(|()| check_destination(&folder, &dest, &scan));
+                    // Level 0 is let go before the answer is sent.
+                    drop(scan);
+                    let room_to_keep =
+                        !matches!(result, Ok(DestinationNow::Present(_))) || can_keep_old(&dest);
+                    shared.send(Done::DestinationChecked {
+                        photo,
+                        token,
+                        result,
+                        room_to_keep,
+                    });
+                });
             }
             Job::RememberFolder {
                 folder,
@@ -592,7 +1035,7 @@ impl Worker {
                 seq,
             } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
+                self.shared.jobs.spawn(move || {
                     let mut written = lock(&shared.folder_writes);
                     let newest = written.get(&folder).copied();
                     if newest.is_some_and(|newest| newest >= seq) {
@@ -600,16 +1043,149 @@ impl Worker {
                     }
                     // Not being remembered is no reason to bother the
                     // user: the folder simply starts from the defaults.
-                    if save_folder_memory(&shared.dirs.config, &folder, &memory).is_ok() {
-                        written.insert(folder, seq);
+                    // It goes in the log, so it isn't lost without a trace.
+                    match save_folder_memory(&shared.dirs.config, &folder, &memory) {
+                        Ok(()) => {
+                            written.insert(folder, seq);
+                        }
+                        Err(err) => eprintln!("{}", failure_note(&folder, &err)),
                     }
+                });
+            }
+            Job::Histogram {
+                photo,
+                opening,
+                version,
+                doc,
+                renderer,
+                level,
+            } => {
+                let job = HistogramJob {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    renderer,
+                    level,
+                };
+                let start = {
+                    let mut histograms = lock(&self.shared.histograms);
+                    histograms.waiting = Some(job);
+                    !std::mem::replace(&mut histograms.running, true)
+                };
+                if start {
+                    let shared = Arc::clone(&self.shared);
+                    self.shared.jobs.spawn(move || make_histograms(&shared));
+                }
+            }
+            Job::Sample {
+                photo,
+                opening,
+                version,
+                doc,
+                tool_use,
+                seq,
+                renderer,
+                level,
+                at,
+                purpose,
+            } => {
+                let job = SampleJob {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    tool_use,
+                    seq,
+                    renderer,
+                    level,
+                    at,
+                    purpose,
+                };
+                let shared = Arc::clone(&self.shared);
+                match purpose.kind() {
+                    PurposeKind::CurveMarker => {
+                        let start = {
+                            let mut markers = lock(&self.shared.markers);
+                            markers.waiting = Some(job);
+                            !std::mem::replace(&mut markers.running, true)
+                        };
+                        if start {
+                            self.shared.jobs.spawn(move || make_marker_samples(&shared));
+                        }
+                    }
+                    _ => self.shared.jobs.spawn(move || {
+                        if let Some(done) = make_sample(&shared, job) {
+                            shared.send(done);
+                        }
+                    }),
+                }
+            }
+            Job::ListPresets { token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let presets = match shared.before_job(JobKind::ListPresets, token) {
+                        Ok(()) => list_presets(&preset_folder(&shared.dirs)),
+                        Err(why) => vec![Err((String::new(), why))],
+                    };
+                    shared.send(Done::PresetsListed { token, presets });
+                });
+            }
+            Job::SavePreset { token, preset } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let result = shared
+                        .before_job(JobKind::SavePreset, token)
+                        .and_then(|()| save_preset(&preset_folder(&shared.dirs), &preset));
+                    shared.send(Done::PresetSaved { token, result });
+                });
+            }
+            Job::ListFolder { folder, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let scans = shared
+                        .before_job(JobKind::ListFolder, token)
+                        .and_then(|()| try_list_scans(&folder).map_err(|err| err.to_string()));
+                    lock(&shared.listings).push(Listing {
+                        folder,
+                        token,
+                        scans,
+                    });
+                    (shared.wake)();
+                });
+            }
+            Job::ListExportPresets { dir, token } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let held = shared.before_job(JobKind::ListExportPresets, token);
+                    // One lock from listing to posting (after any test
+                    // hold, which must not stop other jobs).
+                    let _order = lock(&shared.export_preset_io);
+                    let presets = held.map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets)
+                        .push(ExportPresetAnswer::Listed { token, presets });
+                    (shared.wake)();
+                });
+            }
+            Job::SaveExportPreset { dir, token, preset } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    let held = shared.before_job(JobKind::SaveExportPreset, token);
+                    // One lock from writing to posting, so a slower save
+                    // cannot post its older list after a newer answer.
+                    let _order = lock(&shared.export_preset_io);
+                    let result = held
+                        .and_then(|()| save_export_preset(&dir, &preset).map_err(|e| e.to_string()))
+                        .map(|()| load_export_presets(&dir));
+                    lock(&shared.export_presets).push(ExportPresetAnswer::Saved { token, result });
+                    (shared.wake)();
                 });
             }
             Job::DisplayProfile { monitor, source } => {
                 let shared = Arc::clone(&self.shared);
-                self.shared.pool.spawn(move || {
-                    let profile = read_display_profile(source);
-                    shared.send(Done::DisplayProfile { monitor, profile });
+                self.shared.jobs.spawn(move || {
+                    let read = read_display_profile(source);
+                    shared.send(Done::DisplayProfile { monitor, read });
                 });
             }
         }
@@ -659,17 +1235,22 @@ impl Worker {
         slot.pending = None;
     }
 
-    /// Replaces the whole wanted list. Tiles no longer wanted are dropped
-    /// before they run; a tile already being drawn, or finished and
-    /// waiting, for the same generation is not started again.
+    /// Replaces the whole wanted list of the request's stream, and of that
+    /// stream only. Tiles no longer wanted are dropped before they run; a
+    /// tile already being drawn, finished and waiting, or failed, for the
+    /// same generation is not started again.
     pub fn want_tiles(&self, request: &TileRequest, ids: &[TileId]) {
         {
-            let mut tiles = lock(&self.shared.tiles);
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(request.stream);
             if tiles.request.is_none() || tiles.generation != request.generation {
                 tiles.generation = request.generation;
                 // Finished tiles of an older generation will never be
                 // taken: they must not go on counting as in flight.
                 tiles.finished.clear();
+                // Something the tiles depend on has changed: a tile that
+                // failed is tried again.
+                tiles.failed.clear();
             }
             tiles.request = Some(request.clone());
             let generation = tiles.generation;
@@ -679,6 +1260,7 @@ impl Worker {
                 .filter(|id| {
                     !tiles.rendering.contains(&(generation, *id))
                         && !tiles.finished.iter().any(|(_, tile)| tile.id == *id)
+                        && !tiles.failed.contains(*id)
                 })
                 .collect();
             tiles.wanted = wanted;
@@ -686,11 +1268,20 @@ impl Worker {
         dispatch(&self.shared);
     }
 
-    /// Up to `max` finished tiles, with their generation. Tiles not taken
-    /// stay counted against [`MAX_TILES_IN_FLIGHT`].
+    /// Up to `max` finished tiles of the after stream, with their
+    /// generation. Tiles not taken stay counted against the after
+    /// stream's share of [`MAX_TILES_IN_FLIGHT`]. The after stream only:
+    /// the app uses [`Worker::take_tiles_of`].
+    #[doc(hidden)]
     pub fn take_tiles(&self, max: usize) -> Vec<(u64, DisplayTile)> {
+        self.take_tiles_of(Stream::After, max)
+    }
+
+    /// Up to `max` finished tiles of `stream`, with their generation.
+    pub fn take_tiles_of(&self, stream: Stream, max: usize) -> Vec<(u64, DisplayTile)> {
         let taken: Vec<_> = {
-            let mut tiles = lock(&self.shared.tiles);
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(stream);
             let count = max.min(tiles.finished.len());
             tiles.finished.drain(..count).collect()
         };
@@ -700,26 +1291,69 @@ impl Worker {
         taken
     }
 
+    /// How many finished tiles of `stream` are waiting to be taken.
+    pub fn finished_waiting(&self, stream: Stream) -> usize {
+        lock(&self.shared.tiles).get(stream).finished.len()
+    }
+
+    /// `stream` is no longer wanted: what it has waiting is dropped, what
+    /// is being drawn for it is thrown away when done, and the other
+    /// stream has the whole of the in-flight cap again.
+    pub fn stop_stream(&self, stream: Stream) {
+        {
+            let mut streams = lock(&self.shared.tiles);
+            let tiles = streams.of(stream);
+            tiles.wanted.clear();
+            tiles.finished.clear();
+            tiles.failed.clear();
+            tiles.request = None;
+        }
+        dispatch(&self.shared);
+    }
+
     #[doc(hidden)]
     pub fn stats(&self) -> WorkerStats {
         WorkerStats {
             tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
+            before_tiles_rendered: self.shared.before_tiles_rendered.load(Ordering::SeqCst),
+            tiles_failed: self.shared.tiles_failed.load(Ordering::SeqCst),
             tiles_skipped: self.shared.tiles_skipped.load(Ordering::SeqCst),
         }
     }
 
+    /// The tiles of the current tile generation that couldn't be drawn.
+    /// One entry per failed tile, grouped by reason in the order the
+    /// reasons were first seen. The after stream only: the app uses
+    /// [`Worker::tile_failures_of`].
+    #[doc(hidden)]
+    pub fn tile_failures(&self) -> Vec<TileFailure> {
+        self.tile_failures_of(Stream::After)
+    }
+
+    /// [`Worker::tile_failures`] for one stream.
+    pub fn tile_failures_of(&self, stream: Stream) -> Vec<TileFailure> {
+        let streams = lock(&self.shared.tiles);
+        let tiles = streams.get(stream);
+        tiles.failed.list(stream, tiles.generation)
+    }
+
+    /// Which way the last tile drawn went to the screen (Task 9): `None`
+    /// until a tile has been drawn.
+    pub fn screen_path(&self) -> Option<ScreenPath> {
+        lock(&self.shared.screen_path).clone()
+    }
+
     #[doc(hidden)]
     pub fn tile_counts(&self) -> TileCounts {
-        let tiles = lock(&self.shared.tiles);
+        let streams = lock(&self.shared.tiles);
+        let (a, b) = (&streams.after, &streams.before);
         TileCounts {
-            wanted: tiles.wanted.len(),
-            rendering: tiles.rendering.len(),
-            finished: tiles.finished.len(),
+            wanted: a.wanted.len() + b.wanted.len(),
+            rendering: a.rendering.len() + b.rendering.len(),
+            finished: a.finished.len() + b.finished.len(),
         }
     }
 
-    /// While paused no tile is started. For tests.
-    #[doc(hidden)]
     /// The thumbnails the strip wants, most wanted first: those in view,
     /// then a screenful either side. Replaces the last list.
     pub fn want_thumbs(&self, paths: &[PathBuf]) {
@@ -737,6 +1371,16 @@ impl Worker {
             thumbs.wanted = wanted;
         }
         dispatch_thumbs(&self.shared);
+    }
+
+    /// The export-preset answers made since last asked.
+    pub fn take_export_preset_answers(&self) -> Vec<ExportPresetAnswer> {
+        std::mem::take(&mut lock(&self.shared.export_presets))
+    }
+
+    /// The folder listings made since last asked.
+    pub fn take_listings(&self) -> Vec<Listing> {
+        std::mem::take(&mut lock(&self.shared.listings))
     }
 
     /// The thumbnails made since last asked.
@@ -759,6 +1403,8 @@ impl Worker {
         }
     }
 
+    /// While paused no tile is started. For tests.
+    #[doc(hidden)]
     pub fn pause_tiles(&self, paused: bool) {
         lock(&self.shared.tiles).paused = paused;
         if !paused {
@@ -778,9 +1424,12 @@ impl Drop for Worker {
         self.shared.load_wanted.notify_all();
         drop(slot);
         // Nothing more will be wanted.
-        let mut tiles = lock(&self.shared.tiles);
-        tiles.wanted.clear();
-        tiles.request = None;
+        let mut streams = lock(&self.shared.tiles);
+        for stream in [Stream::After, Stream::Before] {
+            let tiles = streams.of(stream);
+            tiles.wanted.clear();
+            tiles.request = None;
+        }
     }
 }
 
@@ -915,6 +1564,22 @@ impl Shared {
     }
 }
 
+/// A pool of `threads` threads named `name-0`, `name-1`, …
+fn make_pool(threads: usize, name: &'static str) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .build()
+        // Only fails if threads cannot be started at all; then one
+        // thread per task, made by rayon on demand, is the best left.
+        .unwrap_or_else(|_| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap_or_else(|err| panic!("no background threads can be started: {err}"))
+        })
+}
+
 /// Makes a new stop flag the running one, and stops the one it replaces.
 fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -922,6 +1587,89 @@ fn replace_running(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
         old.store(true, Ordering::SeqCst);
     }
     cancel
+}
+
+/// Makes the waiting histogram, then the one that replaced it meanwhile,
+/// if any, until none waits. Runs on the pool of other jobs, one at a time.
+fn make_histograms(shared: &Arc<Shared>) {
+    loop {
+        let job = {
+            let mut histograms = lock(&shared.histograms);
+            match histograms.waiting.take() {
+                Some(job) => job,
+                None => {
+                    histograms.running = false;
+                    return;
+                }
+            }
+        };
+        if let Some(done) = make_histogram(shared, job) {
+            shared.send(done);
+        }
+    }
+}
+
+/// One histogram, or nothing if it can't be made: its photo has been let
+/// go, or a working tile failed (those are reported in the top bar as the
+/// tiles fail; the last histogram made stays).
+fn make_histogram(shared: &Shared, job: HistogramJob) -> Option<Done> {
+    shared.before_job(JobKind::Histogram, job.photo).ok()?;
+    let made = {
+        // Only while counting is the photo held.
+        let renderer = job.renderer.upgrade()?;
+        renderer.histograms(&job.doc, job.level).ok()?
+    };
+    Some(Done::Histogram {
+        photo: job.photo,
+        opening: job.opening,
+        version: job.version,
+        doc: job.doc,
+        level: job.level,
+        histogram: Box::new(made.picture),
+        levels_input: Box::new(made.levels_input),
+        curves_input: Box::new(made.curves_input),
+    })
+}
+
+/// Makes the waiting marker sample, then the one that replaced it
+/// meanwhile, if any, until none waits (the histogram's way, decision 61).
+fn make_marker_samples(shared: &Arc<Shared>) {
+    loop {
+        let job = {
+            let mut markers = lock(&shared.markers);
+            match markers.waiting.take() {
+                Some(job) => job,
+                None => {
+                    markers.running = false;
+                    return;
+                }
+            }
+        };
+        if let Some(done) = make_sample(shared, job) {
+            shared.send(done);
+        }
+    }
+}
+
+/// One sample, or nothing if it can't be taken: its photo has been let go,
+/// the level isn't there, or a working tile failed. Only while sampling is
+/// the photo held.
+fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
+    shared.before_job(JobKind::Sample, job.photo).ok()?;
+    let renderer = job.renderer.upgrade()?;
+    let trace = renderer
+        .sample(&job.doc, job.level, job.at[0], job.at[1], SAMPLE_RADIUS)
+        .ok()?;
+    Some(Done::Sampled {
+        photo: job.photo,
+        opening: job.opening,
+        version: job.version,
+        doc: job.doc,
+        tool_use: job.tool_use,
+        seq: job.seq,
+        purpose: job.purpose,
+        trace,
+    })
 }
 
 /// The scan's whole-file hash. `None` if the check was stopped.
@@ -977,6 +1725,13 @@ fn rebuild(
     let scan = scan.with_reduced(reduced);
     let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&shared.cache)));
     Ok(Rebuilt { scan, renderer })
+}
+
+/// Makes `folder`, then says what is at `dest`: the file work the export
+/// window used to do itself (R-C6).
+fn check_destination(folder: &Path, dest: &Path, scan: &Scan) -> Result<DestinationNow, String> {
+    std::fs::create_dir_all(folder).map_err(|err| format!("Couldn't make the folder: {err}."))?;
+    Ok(destination_now(dest, scan))
 }
 
 /// A colour profile from a file, as a choice the document can hold.
@@ -1076,7 +1831,7 @@ fn dispatch_thumbs(shared: &Arc<Shared>) {
         };
         let shared_for_job = Arc::clone(shared);
         shared
-            .pool
+            .jobs
             .spawn(move || make_one_thumb(&shared_for_job, path));
     }
 }
@@ -1104,30 +1859,48 @@ fn make_one_thumb(shared: &Arc<Shared>, path: PathBuf) {
 
 fn dispatch(shared: &Arc<Shared>) {
     loop {
-        let (generation, id) = {
-            let mut tiles = lock(&shared.tiles);
-            if tiles.paused || tiles.in_flight() >= MAX_TILES_IN_FLIGHT {
+        let (stream, generation, id) = {
+            let mut streams = lock(&shared.tiles);
+            // Only when a thread is free for it: see the module's notes.
+            if streams.paused || streams.rendering() >= shared.pool.current_num_threads() {
                 return;
             }
+            // The stream with fewer tiles being drawn goes first, the
+            // after stream when they are level, so neither starves the
+            // other; a stream is skipped when it has nothing wanted or has
+            // reached its share of the cap.
+            let mut order = [Stream::After, Stream::Before];
+            order.sort_by_key(|s| streams.get(*s).rendering.len());
+            let Some(stream) = order.into_iter().find(|s| {
+                let tiles = streams.get(*s);
+                !tiles.wanted.is_empty() && tiles.in_flight() < streams.cap(*s)
+            }) else {
+                return;
+            };
+            let tiles = streams.of(stream);
             let Some(id) = tiles.wanted.pop_front() else {
                 return;
             };
             let generation = tiles.generation;
             tiles.rendering.insert((generation, id));
-            (generation, id)
+            (stream, generation, id)
         };
         let for_tile = Arc::clone(shared);
         shared
             .pool
-            .spawn(move || render_tile(&for_tile, generation, id));
+            .spawn(move || render_tile(&for_tile, stream, generation, id));
     }
 }
 
 /// Draws one tile, unless it has gone stale since it was handed to the
 /// pool: then it returns at once, and is never drawn and thrown away.
-fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
+fn render_tile(shared: &Arc<Shared>, stream: Stream, generation: u64, id: TileId) {
+    if let Some(starts) = &shared.hooks.tile_job_starts {
+        starts(id);
+    }
     let request = {
-        let tiles = lock(&shared.tiles);
+        let streams = lock(&shared.tiles);
+        let tiles = streams.get(stream);
         (tiles.generation == generation)
             .then(|| tiles.request.clone())
             .flatten()
@@ -1136,15 +1909,30 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
     let renderer = request
         .as_ref()
         .and_then(|request| request.renderer.upgrade());
-    let tile = match (&request, renderer) {
+    let drawn = match (&request, renderer) {
         (Some(request), Some(renderer)) => {
             if let Some(before_tile) = &shared.hooks.before_tile {
                 before_tile(id);
             }
-            shared.tiles_rendered.fetch_add(1, Ordering::SeqCst);
-            renderer
-                .display_tile(&request.doc, id, &request.display)
-                .ok()
+            let failed = shared.hooks.fail_tile.as_ref().map(|fail| fail(id));
+            let drawn = match failed {
+                Some(Err(error)) => Err(error),
+                _ => renderer
+                    .display_tile_and_path_with(&request.doc, id, &request.display, request.overlay)
+                    .map(|(tile, path)| {
+                        *lock(&shared.screen_path) = Some(path);
+                        tile
+                    }),
+            };
+            if drawn.is_ok() && stream == Stream::Before {
+                shared.before_tiles_rendered.fetch_add(1, Ordering::SeqCst);
+            }
+            let count = match drawn {
+                Ok(_) => &shared.tiles_rendered,
+                Err(_) => &shared.tiles_failed,
+            };
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(drawn)
         }
         _ => {
             shared.tiles_skipped.fetch_add(1, Ordering::SeqCst);
@@ -1152,12 +1940,17 @@ fn render_tile(shared: &Arc<Shared>, generation: u64, id: TileId) {
         }
     };
     {
-        let mut tiles = lock(&shared.tiles);
+        let mut streams = lock(&shared.tiles);
+        let tiles = streams.of(stream);
         tiles.rendering.remove(&(generation, id));
-        if let Some(tile) = tile
-            && tiles.generation == generation
-        {
-            tiles.finished.push((generation, tile));
+        // A result for an older generation is nobody's: neither kept nor
+        // reported. Nor is one for a stream that has been put down.
+        if tiles.generation == generation && tiles.in_use() {
+            match drawn {
+                Some(Ok(tile)) => tiles.finished.push((generation, tile)),
+                Some(Err(error)) => tiles.failed.insert(id, &error),
+                None => {}
+            }
         }
     }
     dispatch(shared);
@@ -1318,6 +2111,17 @@ mod tests {
             renderer: Arc::downgrade(&photo.renderer),
             doc: Arc::clone(photo.state.doc()),
             display: IccProfile::srgb(),
+            overlay: Overlay::default(),
+            stream: Stream::After,
+        }
+    }
+
+    /// A request for the before picture of `photo`.
+    fn before_request(photo: &LoadedPhoto, generation: u64) -> TileRequest {
+        TileRequest {
+            doc: Arc::new(crate::before_after::before_doc(photo.state.doc())),
+            stream: Stream::Before,
+            ..request(photo, generation)
         }
     }
 
@@ -1396,8 +2200,14 @@ mod tests {
         assert!(taken.iter().all(|(generation, _)| *generation == 2));
     }
 
+    /// A tile is handed to the pool only when one of its threads is free
+    /// for it (Task 9 step 4): none waits in the pool behind busy threads,
+    /// where a thread waiting for the rest of its own tile's rows would
+    /// take it up and finish its own tile late. So when a new generation
+    /// comes, an old one's tiles not yet started are simply never handed
+    /// over, and never drawn.
     #[test]
-    fn a_tile_started_for_an_old_generation_is_not_drawn() {
+    fn tiles_wait_for_a_free_thread_and_an_old_generation_is_not_drawn() {
         let dir = tempfile::tempdir().unwrap();
         let path = strip_of_tiles(dir.path(), 40);
         let gate = Arc::new(Gate::default());
@@ -1406,16 +2216,18 @@ mod tests {
                 let gate = Arc::clone(&gate);
                 Arc::new(move |_| gate.pass())
             }),
+            tile_threads: Some(3),
             ..WorkerHooks::default()
         };
         let mut h = Harness::with_hooks(256 * MIB, hooks);
         let photo = h.open(1, &path);
         let ids = all_tiles(&photo);
 
-        // Generation 1 fills the pool and the cap; some of its tiles are
-        // dispatched but have not started when generation 2 arrives.
+        // Generation 1 fills the three threads, and no more is handed over.
         h.worker.want_tiles(&request(&photo, 1), &ids);
-        h.wait("a tile to start", |_| gate.arrived() > 0);
+        h.wait("three tiles to start", |_| gate.arrived() == 3);
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(h.worker.tile_counts().rendering, 3);
         h.worker.want_tiles(&request(&photo, 2), &ids[..2]);
         gate.open();
         h.wait_for_tiles_to_settle(2);
@@ -1423,13 +2235,44 @@ mod tests {
         let taken = h.worker.take_tiles(usize::MAX);
         assert!(taken.iter().all(|(generation, _)| *generation == 2));
         let stats = h.worker.stats();
-        // Whatever had been handed to the pool for generation 1 and had not
-        // begun was skipped, not drawn.
-        assert_eq!(
-            stats.tiles_rendered + stats.tiles_skipped,
-            MAX_TILES_IN_FLIGHT as u64 + 2
-        );
-        assert!(stats.tiles_skipped > 0, "{stats:?}");
+        // The three started were drawn (and thrown away); the rest of
+        // generation 1 never was.
+        assert_eq!(stats.tiles_rendered, 3 + 2, "{stats:?}");
+    }
+
+    /// A tile handed to the pool whose generation moves on before its job
+    /// begins is skipped: counted, never drawn, never delivered.
+    #[test]
+    fn a_tile_whose_generation_moved_on_before_it_began_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            tile_job_starts: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        // Three tiles of generation 1 are handed over, and held before
+        // they look at their generation.
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait("three tile jobs to begin", |_| gate.arrived() == 3);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..2]);
+        gate.open();
+        h.wait_for_tiles_to_settle(2);
+
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert_eq!(taken.len(), 2);
+        assert!(taken.iter().all(|(generation, _)| *generation == 2));
+        let stats = h.worker.stats();
+        assert_eq!(stats.tiles_skipped, 3, "{stats:?}");
+        assert_eq!(stats.tiles_rendered, 2, "{stats:?}");
     }
 
     #[test]
@@ -1487,6 +2330,168 @@ mod tests {
         );
     }
 
+    /// The two streams are kept apart (Task 17): a request for one never
+    /// cancels, clears or renumbers the other's, however they are
+    /// interleaved, and each hands over its own tiles under its own
+    /// generation.
+    #[test]
+    fn two_streams_never_cancel_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 40);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.pause_tiles(true);
+        // Both streams ask, turn and turn about, each in its own
+        // generation numbers (both start at 1: they do not meet).
+        h.worker.want_tiles(&request(&photo, 1), &ids[..6]);
+        h.worker
+            .want_tiles(&before_request(&photo, 1), &ids[10..16]);
+        h.worker.want_tiles(&request(&photo, 1), &ids[..6]);
+        h.worker.want_tiles(&request(&photo, 2), &ids[..6]);
+        h.worker
+            .want_tiles(&before_request(&photo, 1), &ids[10..16]);
+        h.worker.want_tiles(&request(&photo, 3), &ids[..6]);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(12);
+
+        let after = h.worker.take_tiles_of(Stream::After, usize::MAX);
+        let before = h.worker.take_tiles_of(Stream::Before, usize::MAX);
+        assert_eq!(after.len(), 6, "after: {after:?}");
+        assert!(after.iter().all(|(generation, _)| *generation == 3));
+        assert_eq!(before.len(), 6, "before: {before:?}");
+        assert!(before.iter().all(|(generation, _)| *generation == 1));
+        let mut got: Vec<_> = before.iter().map(|(_, tile)| tile.id).collect();
+        got.sort_by_key(|id| id.tx);
+        assert_eq!(got, ids[10..16]);
+        // A newer generation of one does not touch the other.
+        h.worker
+            .want_tiles(&before_request(&photo, 2), &ids[10..12]);
+        h.worker.want_tiles(&request(&photo, 4), &ids[..2]);
+        h.wait_for_tiles_to_settle(4);
+        assert_eq!(h.worker.take_tiles_of(Stream::Before, usize::MAX).len(), 2);
+        assert_eq!(h.worker.take_tiles_of(Stream::After, usize::MAX).len(), 2);
+    }
+
+    /// Three tile threads, so a test's counts never depend on the cores.
+    fn three_threads() -> WorkerHooks {
+        WorkerHooks {
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        }
+    }
+
+    /// While both streams are wanted each may have half of the in-flight
+    /// cap; with only the after stream wanted it has all of it, as before.
+    #[test]
+    fn the_in_flight_cap_is_split_while_both_streams_are_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::with_hooks(256 * MIB, three_threads());
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        // Both asked for before either starts, whatever the core count.
+        h.worker.pause_tiles(true);
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.worker.want_tiles(&before_request(&photo, 1), &ids);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(h.worker.stats().tiles_rendered, MAX_TILES_IN_FLIGHT as u64);
+        let half = MAX_TILES_IN_FLIGHT / 2;
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            half
+        );
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::Before, usize::MAX).len(),
+            half
+        );
+
+        // The before stream is put down: the after stream has the whole
+        // cap again.
+        h.worker.stop_stream(Stream::Before);
+        h.worker.want_tiles(&request(&photo, 2), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
+    /// The cap is halved only while the other stream has work: once the
+    /// before side is drawn and taken, the after side has all of it.
+    #[test]
+    fn an_idle_stream_does_not_halve_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let mut h = Harness::with_hooks(256 * MIB, three_threads());
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.pause_tiles(true);
+        h.worker.want_tiles(&before_request(&photo, 1), &ids[..4]);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(4);
+        assert_eq!(h.worker.take_tiles_of(Stream::Before, usize::MAX).len(), 4);
+        // The before stream is still wanted (its request stands) but idle.
+        h.worker.pause_tiles(true);
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.worker.pause_tiles(false);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
+    /// A stream put down while one of its tiles is being drawn: that tile
+    /// is thrown away when done, neither finished nor failed, and the
+    /// other stream has the whole cap afterwards. Held at the hook, so
+    /// nothing depends on timing.
+    #[test]
+    fn a_stream_put_down_mid_tile_delivers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 64);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_tile: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |_| gate.pass())
+            }),
+            tile_threads: Some(3),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(256 * MIB, hooks);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+
+        h.worker.want_tiles(&before_request(&photo, 1), &ids[..3]);
+        h.wait("three before tiles to be mid-draw", |_| gate.arrived() == 3);
+        h.worker.stop_stream(Stream::Before);
+        gate.open();
+        h.wait("the pool to go idle", |h| {
+            h.worker.tile_counts().rendering == 0
+        });
+        assert_eq!(h.worker.tile_counts().finished, 0);
+        assert!(
+            h.worker
+                .take_tiles_of(Stream::Before, usize::MAX)
+                .is_empty()
+        );
+        assert!(h.worker.tile_failures_of(Stream::Before).is_empty());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(MAX_TILES_IN_FLIGHT);
+        assert_eq!(
+            h.worker.take_tiles_of(Stream::After, usize::MAX).len(),
+            MAX_TILES_IN_FLIGHT
+        );
+    }
+
     #[test]
     fn dropping_a_photo_frees_its_scan() {
         let dir = tempfile::tempdir().unwrap();
@@ -1505,6 +2510,255 @@ mod tests {
 
         // The wanted list was never cleared, and still frees nothing.
         assert_eq!(h.mem.used(), 0);
+    }
+
+    /// A tile that fails with `error`, as many times as it is tried, while
+    /// `failing` is set; `attempts` counts the tries.
+    struct FailingTile {
+        id: TileId,
+        error: fn() -> EngineError,
+        failing: Arc<AtomicBool>,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl FailingTile {
+        fn new(id: TileId, error: fn() -> EngineError) -> Self {
+            FailingTile {
+                id,
+                error,
+                failing: Arc::new(AtomicBool::new(true)),
+                attempts: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn hooks(&self) -> WorkerHooks {
+            let (target, error, failing, attempts) = (
+                self.id,
+                self.error,
+                Arc::clone(&self.failing),
+                Arc::clone(&self.attempts),
+            );
+            WorkerHooks {
+                fail_tile: Some(Arc::new(move |id| {
+                    if id != target {
+                        return Ok(());
+                    }
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    if failing.load(Ordering::SeqCst) {
+                        Err(error())
+                    } else {
+                        Ok(())
+                    }
+                })),
+                ..WorkerHooks::default()
+            }
+        }
+
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A strip of four tiles, the second of which fails as one that is
+    /// asked for but doesn't exist would.
+    fn four_tiles_one_failing(dir: &Path) -> (Harness, LoadedPhoto, Vec<TileId>, FailingTile) {
+        four_tiles_one_failing_with(dir, || EngineError::OutOfRange)
+    }
+
+    fn four_tiles_one_failing_with(
+        dir: &Path,
+        error: fn() -> EngineError,
+    ) -> (Harness, LoadedPhoto, Vec<TileId>, FailingTile) {
+        let path = strip_of_tiles(dir, 4);
+        let probe = {
+            let mut h = Harness::new(256 * MIB);
+            let photo = h.open(1, &path);
+            all_tiles(&photo)
+        };
+        let failing = FailingTile::new(probe[1], error);
+        let mut h = Harness::with_hooks(256 * MIB, failing.hooks());
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(ids, probe);
+        (h, photo, ids, failing)
+    }
+
+    #[test]
+    fn a_failing_tile_is_not_retried_in_its_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, failing) = four_tiles_one_failing(dir.path());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        assert_eq!(failing.attempts(), 1);
+        // The viewer goes on asking for the tile it hasn't got, every
+        // frame. It is not drawn again in this generation.
+        for _ in 0..10 {
+            h.worker.want_tiles(&request(&photo, 1), &[ids[1]]);
+            h.wait_for_tiles_to_settle(3);
+        }
+        assert_eq!(failing.attempts(), 1);
+        assert_eq!(h.worker.tile_counts().wanted, 0);
+        let stats = h.worker.stats();
+        assert_eq!((stats.tiles_rendered, stats.tiles_failed), (3, 1));
+    }
+
+    #[test]
+    fn a_new_generation_tries_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, failing) = four_tiles_one_failing(dir.path());
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        for _ in 0..5 {
+            h.worker.want_tiles(&request(&photo, 1), &[ids[1]]);
+            h.wait_for_tiles_to_settle(3);
+        }
+        assert_eq!(failing.attempts(), 1, "bounded in its generation");
+        assert_eq!(h.worker.take_tiles(usize::MAX).len(), 3);
+
+        // Something changes (an edit, the screen, the zoom): a new
+        // generation, and this time the tile can be drawn.
+        failing.failing.store(false, Ordering::SeqCst);
+        h.worker.want_tiles(&request(&photo, 2), &[ids[1]]);
+        h.wait_for_tiles_to_settle(1);
+        assert_eq!(failing.attempts(), 2);
+        let taken = h.worker.take_tiles(usize::MAX);
+        assert_eq!(taken.len(), 1);
+        assert_eq!((taken[0].0, taken[0].1.id), (2, ids[1]));
+        assert!(h.worker.tile_failures().is_empty());
+    }
+
+    #[test]
+    fn the_failure_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, _failing) = four_tiles_one_failing(dir.path());
+        assert!(h.worker.tile_failures().is_empty());
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        assert_eq!(
+            h.worker.tile_failures(),
+            vec![TileFailure {
+                stream: Stream::After,
+                generation: 1,
+                id: ids[1],
+                kind: TileFailureKind::Deterministic,
+                message: "That part of the picture doesn't exist.".into(),
+            }]
+        );
+        // Only the current generation's are reported: generation 1's
+        // failure is not generation 2's.
+        h.worker.want_tiles(&request(&photo, 2), &ids[..1]);
+        h.wait_for_tiles_to_settle(1);
+        assert!(h.worker.tile_failures().is_empty());
+    }
+
+    /// The worker says which way the last tile drawn went to the screen,
+    /// for the `--debug` readout (Task 9): the fast display path, or why
+    /// not.
+    #[test]
+    fn the_screen_path_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 300, 200);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let ids = all_tiles(&photo);
+        assert_eq!(h.worker.screen_path(), None, "nothing drawn yet");
+
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(ids.len());
+        assert_eq!(h.worker.screen_path(), Some(ScreenPath::Fast));
+
+        let lifted = TileRequest {
+            display: pe_color::test_profiles::lifted_black(),
+            ..request(&photo, 2)
+        };
+        h.worker.want_tiles(&lifted, &ids);
+        h.wait_for_tiles_to_settle(ids.len());
+        assert_eq!(
+            h.worker.screen_path(),
+            Some(ScreenPath::Refused(pe_color::Refusal::BlackNotZero))
+        );
+    }
+
+    #[test]
+    fn two_reasons_keep_their_order() {
+        let id = |tx| TileId {
+            level: 0,
+            tx,
+            ty: 0,
+        };
+        let mut failed = Failed::default();
+        failed.insert(id(0), &EngineError::OutOfRange);
+        let reasons = |failed: &Failed| {
+            let mut seen: Vec<Arc<str>> = Vec::new();
+            for failure in failed.list(Stream::After, 1) {
+                if !seen.contains(&failure.message) {
+                    seen.push(failure.message);
+                }
+            }
+            seen
+        };
+        let first: Arc<str> = EngineError::OutOfRange.to_string().into();
+        let second: Arc<str> = EngineError::TooLarge { needed_mb: 1 }.to_string().into();
+        // More tiles fail, frame after frame: the reason seen first stays
+        // first, so the top bar's lines never swap places.
+        for tx in 1..60 {
+            failed.insert(id(tx), &EngineError::TooLarge { needed_mb: 1 });
+            for _ in 0..3 {
+                assert_eq!(
+                    reasons(&failed),
+                    [first.clone(), second.clone()],
+                    "after {tx}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_memory_failure_is_kept_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, photo, ids, _failing) =
+            four_tiles_one_failing_with(dir.path(), || EngineError::TooLarge { needed_mb: 7 });
+        h.worker.want_tiles(&request(&photo, 1), &ids);
+        h.wait_for_tiles_to_settle(3);
+        let failures = h.worker.tile_failures();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].kind, TileFailureKind::Memory);
+        assert_eq!(
+            &*failures[0].message,
+            "There isn't enough memory free for this (7 MB needed)."
+        );
+    }
+
+    #[test]
+    fn a_real_engine_error_is_reported() {
+        // No hook: the engine itself refuses a tile past the edge.
+        let dir = tempfile::tempdir().unwrap();
+        let path = strip_of_tiles(dir.path(), 4);
+        let mut h = Harness::new(256 * MIB);
+        let photo = h.open(1, &path);
+        let past = TileId {
+            level: 0,
+            tx: 99,
+            ty: 0,
+        };
+        h.worker.want_tiles(&request(&photo, 1), &[past]);
+        h.wait_for_tiles_to_settle(0);
+        assert_eq!(
+            h.worker.tile_failures(),
+            vec![TileFailure {
+                stream: Stream::After,
+                generation: 1,
+                id: past,
+                kind: TileFailureKind::Deterministic,
+                message: EngineError::OutOfRange.to_string().into(),
+            }]
+        );
+        assert_eq!(
+            &*h.worker.tile_failures()[0].message,
+            "That part of the picture doesn't exist."
+        );
     }
 
     #[test]
@@ -1713,6 +2967,135 @@ mod tests {
                 _ => unreachable!(),
             }
         }
+    }
+
+    /// The histogram of `photo`'s document at `level`, labelled `version`.
+    fn histogram_job(photo: &LoadedPhoto, version: usize, level: u8) -> Job {
+        Job::Histogram {
+            photo: photo.photo,
+            opening: 1,
+            version,
+            doc: Arc::clone(photo.state.doc()),
+            renderer: Arc::downgrade(&photo.renderer),
+            level,
+        }
+    }
+
+    /// The versions of the histograms reported so far, in order.
+    fn histograms_seen(h: &Harness) -> Vec<usize> {
+        h.seen
+            .iter()
+            .filter_map(|done| match done {
+                Done::Histogram { version, .. } => Some(*version),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// At most one histogram is made at a time, and a newer request
+    /// replaces one that is waiting: of three asked for while the first is
+    /// being made, the second is never made.
+    #[test]
+    fn only_the_latest_histogram_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 1100, 700);
+        let gate = Arc::new(Gate::default());
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let gate = Arc::clone(&gate);
+                Arc::new(move |kind, _| {
+                    if kind == JobKind::Histogram {
+                        gate.pass();
+                    }
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+
+        h.worker.submit(histogram_job(&photo, 1, 1));
+        h.wait("the first histogram to start", |_| gate.arrived() == 1);
+        h.worker.submit(histogram_job(&photo, 2, 1));
+        h.worker.submit(histogram_job(&photo, 3, 1));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(gate.arrived(), 1, "two were made at once");
+        gate.open();
+        h.wait("the last histogram", |h| histograms_seen(h).contains(&3));
+        thread::sleep(Duration::from_millis(50));
+        h.pump();
+        assert_eq!(histograms_seen(&h), [1, 3]);
+        assert_eq!(gate.arrived(), 2);
+        // Every pixel of level 1 (550 × 350), with the request's document.
+        match h.take("a histogram", |d| matches!(d, Done::Histogram { .. })) {
+            Done::Histogram {
+                photo: from,
+                doc,
+                histogram,
+                ..
+            } => {
+                assert_eq!(from, 1);
+                assert!(Arc::ptr_eq(&doc, photo.state.doc()));
+                assert_eq!(histogram.pixels, 550 * 350);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// A histogram that can't be made reports nothing (the last one made
+    /// stays), and doesn't stop the next.
+    #[test]
+    fn a_histogram_that_cant_be_made_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let started = Arc::new(AtomicUsize::new(0));
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let started = Arc::clone(&started);
+                Arc::new(move |kind, _| {
+                    if kind != JobKind::Histogram {
+                        return Ok(());
+                    }
+                    // The first fails (a working tile, say), whenever it runs.
+                    match started.fetch_add(1, Ordering::SeqCst) {
+                        0 => Err("no histogram".into()),
+                        _ => Ok(()),
+                    }
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+        // Each is let finish before the next is asked for, so none is
+        // replaced while waiting.
+        let ask = |h: &mut Harness, job: Job, n: usize| {
+            h.worker.submit(job);
+            h.wait("the histogram to start", |_| {
+                started.load(Ordering::SeqCst) == n
+            });
+            thread::sleep(Duration::from_millis(20));
+        };
+        // The first fails.
+        ask(&mut h, histogram_job(&photo, 1, 0), 1);
+        // A level the scan doesn't have.
+        ask(&mut h, histogram_job(&photo, 2, 9), 2);
+        // A photo that has been let go.
+        let gone = Job::Histogram {
+            photo: 1,
+            opening: 1,
+            version: 3,
+            doc: Arc::clone(photo.state.doc()),
+            renderer: Weak::new(),
+            level: 0,
+        };
+        ask(&mut h, gone, 3);
+        ask(&mut h, histogram_job(&photo, 4, 0), 4);
+        h.wait("the histogram that can be made", |h| {
+            histograms_seen(h).contains(&4)
+        });
+        assert_eq!(histograms_seen(&h), [4]);
     }
 
     fn rebuild_job(photo: &LoadedPhoto, id: u64, profile: &IccProfile) -> Job {
@@ -1929,6 +3312,90 @@ mod tests {
         assert_eq!(h.mem.used(), needed(&path));
     }
 
+    /// Jobs other than tiles run on their own threads, never on the tile
+    /// pool's: a tile thread waiting for its own tile's last band takes up
+    /// whatever else waits in its pool, and a whole-file check or a rebuild
+    /// there would hold the tile (and the drag) until it ended.
+    #[test]
+    fn other_jobs_never_run_on_the_tile_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rgb(dir.path(), "a.tif", 600, 400);
+        let profile = dir.path().join("adobe.icc");
+        fs::write(&profile, IccProfile::adobe_rgb().bytes()).unwrap();
+        let ran_on = Arc::new(Mutex::new(Vec::new()));
+        let hooks = WorkerHooks {
+            before_job: Some({
+                let ran_on = Arc::clone(&ran_on);
+                Arc::new(move |kind, _| {
+                    let name = thread::current().name().unwrap_or("").to_string();
+                    lock(&ran_on).push((kind, name));
+                    Ok(())
+                })
+            }),
+            ..WorkerHooks::default()
+        };
+        let mut h = Harness::with_hooks(64 * MIB, hooks);
+        let photo = h.open(1, &path);
+        h.worker.submit(Job::VerifyScan {
+            photo: 1,
+            path: path.clone(),
+            expected: photo.scan.source,
+        });
+        assert!(h.verified().is_ok());
+        h.worker.submit(Job::ReadProfile {
+            photo: 1,
+            request: 1,
+            path: profile,
+        });
+        assert!(h.profile_read().is_ok());
+        h.worker.submit(histogram_job(&photo, 0, 0));
+        h.take("the histogram", |d| matches!(d, Done::Histogram { .. }));
+        // Samples are the pool of other jobs' too (Task 12), and report
+        // what they were asked with.
+        h.worker.submit(Job::Sample {
+            photo: photo.photo,
+            opening: 1,
+            version: 0,
+            doc: Arc::clone(photo.state.doc()),
+            tool_use: ToolUse(7),
+            seq: 3,
+            renderer: Arc::downgrade(&photo.renderer),
+            level: 0,
+            at: [10, 20],
+            purpose: SamplePurpose::CurveMarker(crate::tools::CurveChannel::Master),
+        });
+        match h.take("the sample", |d| matches!(d, Done::Sampled { .. })) {
+            Done::Sampled {
+                tool_use,
+                seq,
+                version,
+                purpose,
+                trace,
+                ..
+            } => {
+                assert_eq!((tool_use, seq, version), (ToolUse(7), 3, 0));
+                assert_eq!(
+                    purpose,
+                    SamplePurpose::CurveMarker(crate::tools::CurveChannel::Master)
+                );
+                assert!(trace.levels_in.iter().all(|v| v.is_finite()));
+            }
+            other => panic!("{other:?}"),
+        }
+        let ran_on = lock(&ran_on).clone();
+        for kind in [
+            JobKind::VerifyScan,
+            JobKind::ReadProfile,
+            JobKind::Histogram,
+            JobKind::Sample,
+        ] {
+            assert!(ran_on.iter().any(|(k, _)| *k == kind), "{kind:?} never ran");
+        }
+        for (kind, name) in &ran_on {
+            assert!(!name.starts_with("tiles-"), "{kind:?} ran on {name}");
+        }
+    }
+
     #[test]
     fn read_profile_gives_a_choice_the_document_can_hold() {
         let dir = tempfile::tempdir().unwrap();
@@ -2011,9 +3478,10 @@ mod tests {
         match h.take("the display profile", |d| {
             matches!(d, Done::DisplayProfile { .. })
         }) {
-            Done::DisplayProfile { monitor, profile } => {
+            Done::DisplayProfile { monitor, read } => {
                 assert_eq!(monitor, MonitorId(7));
-                assert_eq!(profile, p3);
+                assert_eq!(read.profile, p3);
+                assert_eq!(read.fell_back, None);
             }
             _ => unreachable!(),
         }

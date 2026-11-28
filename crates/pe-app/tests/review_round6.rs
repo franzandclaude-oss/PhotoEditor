@@ -25,7 +25,7 @@ fn display_profile_falls_back_when_parsed_profile_cannot_draw_rgb_tiles() {
             tx: 0,
             ty: 0,
         },
-        &display,
+        &display.profile,
     );
     assert!(
         result.is_ok(),

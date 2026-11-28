@@ -53,3 +53,13 @@ pub fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// Stands in for the GPU in tests and benches: uploads nothing.
+#[derive(Debug, Default)]
+pub struct NoTextures;
+
+impl crate::view::gpu_tiles::TextureAlloc for NoTextures {
+    type Handle = ();
+
+    fn upload(&mut self, _tile: &pe_engine::DisplayTile, _linear: bool) {}
+}

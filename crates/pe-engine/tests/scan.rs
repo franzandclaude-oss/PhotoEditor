@@ -13,16 +13,16 @@ use pe_color::IccProfile;
 use pe_engine::{
     EngineError, Linearizer, LoadHooks, Progress, Raster, Reservation, ScanHeader, ScanMemory,
     SourceFile, build_reduced, hash_source, hash_source_hooked, level_dims, load_scan,
-    load_scan_hooked, peek_meta, quick_preview, reduced_bytes_needed, scan_budget,
-    scan_bytes_needed,
+    load_scan_hooked, peek_meta, quick_preview, quick_preview_from, reduced_bytes_needed,
+    scan_budget, scan_bytes_needed,
 };
 use pe_io::{Channels, Compression, PageInfo, PageRole, SampleDepth, Samples, ScanMeta};
 use pe_testkit::{Chan, Comp, Depth, Endian, PageSpec, Strips, hdri_raw, pattern, write_tiff};
 use std::fs::{self, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 fn page(width: u32, height: u32, depth: Depth, chan: Chan) -> Vec<u8> {
@@ -1039,6 +1039,44 @@ fn quick_preview_is_small_rgba() {
     assert!(reds.clone().max().unwrap() > 200 && reds.min().unwrap() < 20);
     // A profile of the wrong kind is not an error for a preview.
     assert!(quick_preview(&path, &IccProfile::srgb(), 300).is_ok());
+}
+
+/// A reader that counts the bytes it hands out.
+struct Counting<R> {
+    inner: R,
+    bytes: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Counting<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+#[test]
+fn quick_preview_reads_little() {
+    // 3000 × 2000, RGB, 16 bits, one uncompressed strip per row: 36 MB of
+    // pixels, of which a 256-pixel preview needs every 12th row.
+    let bytes = page(3000, 2000, Depth::U16, Chan::Rgb);
+    assert!(bytes.len() > 36_000_000);
+    let counted = Arc::new(AtomicU64::new(0));
+    let reader = Counting {
+        inner: Cursor::new(bytes),
+        bytes: Arc::clone(&counted),
+    };
+    let (w, h, rgba) = quick_preview_from(reader, &IccProfile::srgb(), 256).unwrap();
+    assert_eq!((w, h), (250, 167));
+    assert_eq!(rgba.len(), 250 * 167 * 4);
+    let read = counted.load(Ordering::Relaxed);
+    assert!(read < 8 * MIB, "read {read} bytes of a 36 MB file");
 }
 
 #[test]

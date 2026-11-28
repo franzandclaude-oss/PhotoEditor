@@ -3,8 +3,8 @@ mod common;
 use common::{MIB, load, progress, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportFormat, ExportHooks, ExportSize, ExportSpec, Linearizer, OutputProfile,
-    Renderer, ScanMemory, TileCache, export_hooked,
+    Destination, EditDoc, ExportFormat, ExportHooks, ExportSize, ExportSpec, Linearizer,
+    OutputProfile, Renderer, ScanMemory, TileCache, export_hooked,
 };
 use pe_testkit::{Chan, Depth, Endian, PageSpec, write_tiff};
 use std::fs;
@@ -53,6 +53,7 @@ fn an_original_arriving_after_the_last_check_is_not_destroyed_at_commit() {
         &spec,
         None,
         &dest,
+        Destination::Absent,
         &mem,
         &progress(&cancel),
         &hooks,

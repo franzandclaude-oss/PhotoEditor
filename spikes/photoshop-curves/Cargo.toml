@@ -1,0 +1,18 @@
+# Stage 2, Task 20 step 4: the editor's Curves against Photoshop's (call C6).
+# Kept so the numbers can be repeated (the milestone review asked for this).
+# Not a workspace member.
+[package]
+name = "photoshop-curves"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pe-engine = { path = "../../crates/pe-engine" }
+pe-color = { path = "../../crates/pe-color" }
+lcms2 = "=6.2.0"
+lcms2-sys = { version = "=4.0.7", features = ["static"] }
+tiff = "=0.11.3"
+base64 = "=0.23.1"

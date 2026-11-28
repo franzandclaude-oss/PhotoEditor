@@ -57,7 +57,7 @@ fn worker(home: &Path) -> Worker {
 }
 
 fn cached_thumbs(cache: &Path) -> usize {
-    fs::read_dir(cache.join("thumbs")).map_or(0, |entries| entries.count())
+    fs::read_dir(cache.join("thumbs2")).map_or(0, |entries| entries.count())
 }
 
 fn until(what: &str, mut ready: impl FnMut() -> bool) {

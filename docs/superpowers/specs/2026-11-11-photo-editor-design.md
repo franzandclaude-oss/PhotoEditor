@@ -17,7 +17,7 @@ A standalone desktop photo editor for **Mac and Windows** that fully replaces th
 What makes it special, in priority order:
 
 1. **Invisible healing.** Dust, hairs, scratches and Newton rings removed so that the repair cannot be found at 100% zoom, with film grain intact.
-2. **It knows film.** Raw negative conversion, the infrared dust layer, souped and redscaled film treated as intended rather than as faults.
+2. **It knows film.** Raw negative conversion, the infrared dust layer, souped, redscaled and cross-processed film treated as intended rather than as faults.
 3. **The original is never touched**, and every edit, down to a single heal spot, can be reopened and changed.
 
 ## 2. Goals, non-goals, anti-goals
@@ -39,7 +39,7 @@ What makes it special, in priority order:
 **Anti-goals** (the app is a failure if it does any of these, even if everything else works)
 - Modifies or overwrites an original scan.
 - Invents image detail (no generative or AI fill).
-- "Repairs" or neutralises soup effects, redscale colour, or other intended film character.
+- "Repairs" or neutralises soup effects, redscale or cross-processing colour, or other intended film character.
 - Leaves a heal that is smoother than the surrounding grain.
 - Silently reduces bit depth, clips colour, or guesses a colour space without telling the user.
 - Works well on the Mac but is unusable on the 8 GB laptop.
@@ -203,6 +203,10 @@ On first open, the app classifies the scan and fills in the per-photo **Film set
 | Scan type | developed positive / raw negative / raw positive | XMP `Negative` + `Gamma`; else "developed positive" |
 | Film | colour negative / B&W negative / slide | channel count, scan type, the last choice used in this folder |
 | Souped | yes / no | last choice used in this folder; default no |
+| Redscale | yes / no | last choice used in this folder; default no |
+| Cross-processed | yes / no | last choice used in this folder; default no |
+
+**Souped, Redscale and Cross-processed** are tick boxes, and more than one can be ticked (a roll can be redscaled and then souped). Any of them means the film's colour is intended: no automatic colour correction on open (section 7), and a notice says why. Souped alone also changes dust detection (section 9.3). Cross-processing either way fits the existing scan types: slide film developed as a negative is a colour negative without the orange mask, and negative film developed as a slide is a positive that needs no conversion. *(Amended 2026-11-27, Ste: cross-processed added, redscale given its own tick box; until now only Souped stopped Auto, so a redscaled roll that was not souped would have been auto-corrected.)*
 
 "Film" matters even for developed positives: it tells dust detection whether dust is **bright** (negative film) or **dark** (slide film).
 
@@ -242,10 +246,10 @@ On first open, the app classifies the scan and fills in the per-photo **Film set
 
 **Controls:** film base colour; Auto button; exposure; contrast; per-channel shadow and highlight balance; temperature/tint.
 
-**Nothing corrects itself continuously.** "Auto" is an action that sets numbers once; after that the numbers stay until the user changes them. This is what protects soup and redscale colour (decision #22d):
+**Nothing corrects itself continuously.** "Auto" is an action that sets numbers once; after that the numbers stay until the user changes them. This is what protects soup, redscale and cross-processing colour (decision #22d):
 
 - Normal film: the first open of a raw negative runs Auto once.
-- **Souped = yes:** Auto is **not** run. The photo opens with film-base removal and the roll's saved conversion if one has been applied, otherwise neutral defaults. The Auto button remains available but is the user's choice.
+- **Souped, Redscale or Cross-processed ticked (any of them):** Auto is **not** run. The photo opens with film-base removal and the roll's saved conversion if one has been applied, otherwise neutral defaults. The Auto button remains available but is the user's choice.
 
 **Film stocks:** the app ships with **no** built-in film-stock database. A "film stock" is a saved conversion preset the user makes once from a good frame and reuses for the roll or the stock. **(call: this is how "film-stock adjustment" in decision #1 is interpreted. Manufacturer-accurate stock profiles would need calibration targets the user does not have.)**
 
@@ -253,7 +257,7 @@ On first open, the app classifies the scan and fills in the per-photo **Film set
 
 **Film-border trimming:** an auto-detected, user-adjustable trim rectangle that excludes the rebate. It is used both as the default crop and to keep the border out of Auto's statistics.
 
-**Benchmark:** one frame scanned both ways (8-bit SilverFast positive and 64 Bit HDRi RAW; sample still to be supplied). The conversion must get visibly close to the SilverFast positive from Auto alone and match or beat it after hand adjustment, in the user's judgement. Once this passes, the user switches all new scanning to RAW.
+**Benchmark:** one frame scanned both ways (8-bit SilverFast positive and 64 Bit HDRi RAW; sample still to be supplied). A cross-processed scan is also to be supplied, to check that Auto stays off and the conversion keeps its colour. The conversion must get visibly close to the SilverFast positive from Auto alone and match or beat it after hand adjustment, in the user's judgement. Once this passes, the user switches all new scanning to RAW.
 
 **Raw slides** need no conversion and are usable from stage 1.
 
@@ -474,7 +478,7 @@ These are the choices not explicitly decided in the requirements sessions. Each 
 5. **Undo history is per session** (4.5); the edits themselves are always re-editable.
 6. **Presets never include heals, crop or Newton areas** (5.4), and live in a Documents folder.
 7. **No built-in film-stock database**; a stock is a conversion preset the user saves (7).
-8. **Souped photos never run automatic colour balance on open** (7).
+8. **Souped, redscaled and cross-processed photos never run automatic colour balance on open** (6.2, 7).
 9. **Raw slides are assumed to be linear Adobe RGB** unless told otherwise (6.3); raw scans export as Adobe RGB / Gray Gamma 2.2 by default.
 10. **What "full-featured curves" contains** (8), plus the B&W mix and toning controls.
 11. **No layers, masks, selections or local tone adjustments** (2).

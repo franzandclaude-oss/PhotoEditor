@@ -24,7 +24,8 @@
 
 use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
-use crate::display_profile::MonitorId;
+use crate::display_profile::{DisplayProfileRead, MonitorId};
+use crate::drag::DragToken;
 use crate::export::folder_memory::FolderMemory;
 use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
@@ -32,11 +33,14 @@ use crate::photo_state::{
     Unsaved, may_leave,
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
-use crate::worker::{Done, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
+use crate::settings_presets::{Group, GroupValues};
+use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
+use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, ExportSpec, FilmSetup, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
-    ScanType, TileCache, resolve_effective_input_profile, resolve_export, resolve_input_profile,
+    Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, Histogram,
+    InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, ToneTrace,
+    check_export, resolve_effective_input_profile, resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -46,6 +50,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod presets;
+pub use presets::{PresetsView, PreviousPhoto};
+
 /// How long after the last change a save is submitted.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -54,6 +61,33 @@ pub enum Action {
     Open(PathBuf),
     CancelLoad,
     Edit(Box<dyn FnOnce(&mut EditDoc)>),
+    /// The mouse went down on a slider or handle: a drag starts (B4).
+    StartDrag(DragToken),
+    /// One step of a drag: these collapse into one undo step until
+    /// `EndDrag`.
+    EditDrag {
+        token: DragToken,
+        tag: &'static str,
+        edit: Box<dyn FnOnce(&mut EditDoc)>,
+    },
+    EndDrag(DragToken),
+    /// An image tool is chosen: an eyedropper, the curve marker or a curve
+    /// point (Task 12). A use of the same purpose that was live ends.
+    BeginToolUse(SamplePurpose),
+    /// One use of a tool ends: a curve point's release, a channel change,
+    /// the pointer leaving the image.
+    EndToolUse(ToolUse),
+    /// Esc, or any other tool: every use of an image tool ends.
+    EndImageTools,
+    /// A press on the photo for a live use of a tool: sample there. The
+    /// reply is an [`Effect::Sampled`], if it is still wanted when it
+    /// comes.
+    Sample {
+        tool_use: ToolUse,
+        purpose: SamplePurpose,
+        level: u8,
+        at: [u32; 2],
+    },
     Undo,
     Redo,
     AddVersion(String),
@@ -77,12 +111,42 @@ pub enum Action {
     CloseAnyway,
     /// The user thought better of closing.
     CancelClose,
+    /// Say what is at `dest` before exporting there, making `folder` first
+    /// (S2-F1): the export window's file work, done by the worker. The
+    /// answer comes back as [`Effect::DestinationChecked`].
+    CheckDestination {
+        folder: PathBuf,
+        dest: PathBuf,
+    },
     /// Export the open photo (Task 16).
     Export(ExportRequest),
+    /// *Replace* in the top bar, for an export whose destination changed
+    /// after it was chosen (S2-F1): check it again, then export.
+    ReplaceAgain,
+    /// *Cancel* there: that export is dropped.
+    CancelReplaceAgain,
     /// Stop the running export and drop those waiting.
     CancelExports,
     /// The last export's result has been seen.
     DismissExportResult,
+    /// Ask for the list of saved settings (Task 18); the answer lands in
+    /// [`SessionView::presets`].
+    ListPresets,
+    /// Save the `groups` of the open photo's tone as a preset called `name`
+    /// (never replacing one that is there).
+    SavePreset {
+        name: String,
+        groups: Vec<Group>,
+    },
+    /// Put a preset's groups into the open photo, as one undo step named
+    /// `apply settings`.
+    ApplySettings(GroupValues),
+    /// The Curves menu: put only the curves of a preset into the open
+    /// photo, as one undo step named `curve preset` (call C11).
+    ApplyCurvePreset(GroupValues),
+    /// Put these groups of the previous photo's tone into the open photo,
+    /// as one undo step named `copy from previous`.
+    CopyFromPrevious(Vec<Group>),
 }
 
 /// An export the user asked for.
@@ -94,6 +158,8 @@ pub struct ExportRequest {
     /// Whether to write the details into the file.
     pub include_details: bool,
     pub dest: PathBuf,
+    /// What the user agreed to at `dest` when choosing it (S2-F1).
+    pub expected: Destination,
 }
 
 /// Where exporting stands, for the window.
@@ -105,6 +171,53 @@ pub struct ExportStatus {
     pub queued: usize,
     /// The last one's result, until dismissed: where it went, or why not.
     pub last: Option<Result<PathBuf, String>>,
+    /// An export whose destination changed after it was chosen, waiting
+    /// for *Replace* or *Cancel* (S2-F1).
+    pub confirm_again: Option<AskingAgain>,
+    /// Exports asked about again that were dropped without being made
+    /// (their photo closed, or exports cancelled), until dismissed. Kept
+    /// apart from `last`, so that it never hides an export that was saved.
+    pub not_exported: Option<String>,
+}
+
+/// The question in the top bar about an export whose destination changed
+/// after it was chosen (S2-F1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskingAgain {
+    pub dest: PathBuf,
+    /// The question, as shown.
+    pub text: String,
+}
+
+/// The top-bar question for `dest`. `agreed_to_replace`: the user had
+/// agreed to replace a file there; otherwise the name was free when chosen.
+pub fn ask_again_text(dest: &Path, agreed_to_replace: bool) -> String {
+    let name = file_name(dest);
+    match agreed_to_replace {
+        true => format!("{name} changed since you chose to replace it. Replace it now?"),
+        false => format!("A file called {name} appeared before the export started. Replace it?"),
+    }
+}
+
+/// Says that the exports to `dests` weren't made, and `why`: one by name,
+/// several counted and named.
+fn not_exported_text(dests: &[PathBuf], why: &str) -> String {
+    let names: Vec<String> = dests.iter().map(|d| file_name(d)).collect();
+    match names.as_slice() {
+        [one] => format!("{one} wasn't exported: {why}."),
+        _ => format!(
+            "{} exports ({}) weren't exported: {why}.",
+            names.len(),
+            names.join(", ")
+        ),
+    }
+}
+
+/// The file name of `path`, for messages.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 impl fmt::Debug for Action {
@@ -113,6 +226,13 @@ impl fmt::Debug for Action {
             Action::Open(path) => return write!(f, "Open({path:?})"),
             Action::CancelLoad => "CancelLoad",
             Action::Edit(_) => "Edit",
+            Action::StartDrag(_) => "StartDrag",
+            Action::EditDrag { .. } => "EditDrag",
+            Action::EndDrag(_) => "EndDrag",
+            Action::BeginToolUse(_) => "BeginToolUse",
+            Action::EndToolUse(_) => "EndToolUse",
+            Action::EndImageTools => "EndImageTools",
+            Action::Sample { .. } => "Sample",
             Action::Undo => "Undo",
             Action::Redo => "Redo",
             Action::AddVersion(_) => "AddVersion",
@@ -129,9 +249,17 @@ impl fmt::Debug for Action {
             Action::RequestClose => "RequestClose",
             Action::CloseAnyway => "CloseAnyway",
             Action::CancelClose => "CancelClose",
+            Action::CheckDestination { .. } => "CheckDestination",
             Action::Export(_) => "Export",
+            Action::ReplaceAgain => "ReplaceAgain",
+            Action::CancelReplaceAgain => "CancelReplaceAgain",
             Action::CancelExports => "CancelExports",
             Action::DismissExportResult => "DismissExportResult",
+            Action::ListPresets => "ListPresets",
+            Action::SavePreset { .. } => "SavePreset",
+            Action::ApplySettings(_) => "ApplySettings",
+            Action::ApplyCurvePreset(_) => "ApplyCurvePreset",
+            Action::CopyFromPrevious(_) => "CopyFromPrevious",
         };
         f.write_str(name)
     }
@@ -146,7 +274,20 @@ pub enum Effect {
     /// The window decides whether it is still wanted.
     DisplayProfileRead {
         monitor: MonitorId,
-        profile: IccProfile,
+        read: DisplayProfileRead,
+    },
+    /// What is at `dest`, as asked by [`Action::CheckDestination`] for the
+    /// open photo (S2-F1); whether a `.replaced` name is left (S2-F3).
+    DestinationChecked {
+        dest: PathBuf,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
+    },
+    /// A sample from the picture that is still wanted (Task 12): for the
+    /// window to turn into an edit, against the document as it is then.
+    Sampled {
+        purpose: SamplePurpose,
+        trace: ToneTrace,
     },
 }
 
@@ -307,6 +448,125 @@ pub struct PhotoView<'a> {
     pub autosave_armed: bool,
     /// What the app remembers about the scan's folder.
     pub remembered: &'a FolderMemory,
+    pub histogram: Option<&'a ShownHistogram>,
+    /// The drag in progress, if any (Task 11).
+    pub drag: Option<DragToken>,
+    /// The uses of image tools that are live (Task 12).
+    pub tool_uses: Vec<LiveToolUse>,
+}
+
+/// The histogram to draw, and whether it is of the document on screen.
+#[derive(Clone, Copy, Debug)]
+pub struct ShownNow<'a> {
+    pub histogram: &'a Histogram,
+    /// Of this very document. When not, it is the last one made for this
+    /// photo and version, and the panel draws it dimmed until the new one
+    /// comes.
+    pub current: bool,
+}
+
+impl PhotoView<'_> {
+    /// The histogram to draw (Task 11): the kept one. Full strength while
+    /// it is of this photo, opening, version and document as they are now
+    /// (`current`); after an edit, dimmed until the edited document's own
+    /// has been made. Never one of another photo or version.
+    pub fn shown_histogram(&self) -> Option<ShownNow<'_>> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        // Another photo's or version's is never drawn. The same photo and
+        // version, but not the document or opening now on screen, is
+        // stale: drawn dimmed.
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let current = of.opening == self.generation && Arc::ptr_eq(&of.doc, self.state.doc());
+        Some(ShownNow {
+            histogram: &shown.histogram,
+            current,
+        })
+    }
+
+    /// The Levels panel's graph: the kept histogram of the picture going
+    /// into Levels (Ste, 17 November). As `shown_histogram`, but current
+    /// whenever the document on screen sends the same picture into Levels
+    /// (`EditDoc::same_levels_input`), so a Levels, Curves or saturation
+    /// edit, and a whole Levels drag, leave it at full strength: those
+    /// change nothing it counts. Never one of another photo or version.
+    pub fn shown_levels_histogram(&self) -> Option<ShownNow<'_>> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let now = self.state.doc();
+        let current = of.opening == self.generation
+            && (Arc::ptr_eq(&of.doc, now) || of.doc.same_levels_input(now));
+        Some(ShownNow {
+            histogram: &shown.levels_input,
+            current,
+        })
+    }
+
+    /// The Curves panel's graph: the kept histogram of the picture going
+    /// into Curves (Task 13). As `shown_levels_histogram`, but current
+    /// whenever the document on screen sends the same picture into Curves
+    /// (`EditDoc::same_curves_input`): a Curves or saturation edit, and a
+    /// whole curve drag, leave it at full strength, while a Levels edit
+    /// makes it stale. Never one of another photo or version.
+    pub fn shown_curves_histogram(&self) -> Option<ShownNow<'_>> {
+        let shown = self.histogram?;
+        let of = &shown.of;
+        if of.photo != self.state.photo || of.version != self.state.current_version() {
+            return None;
+        }
+        let now = self.state.doc();
+        let current = of.opening == self.generation
+            && (Arc::ptr_eq(&of.doc, now) || of.doc.same_curves_input(now));
+        Some(ShownNow {
+            histogram: &shown.curves_input,
+            current,
+        })
+    }
+}
+
+/// What a histogram is of (Task 10): the photo, its opening (the photo's
+/// own generation, which a rebuild of the reduced levels moves on), the
+/// version, the document and the level counted (the fit view's, B7).
+#[derive(Clone, Debug)]
+pub struct HistogramFor {
+    pub photo: PhotoId,
+    pub opening: u64,
+    pub version: usize,
+    pub doc: Arc<EditDoc>,
+    pub level: u8,
+}
+
+impl HistogramFor {
+    /// The same histogram: the same photo, opening, version and level,
+    /// and the very same document.
+    pub fn same(&self, other: &HistogramFor) -> bool {
+        self.photo == other.photo
+            && self.opening == other.opening
+            && self.version == other.version
+            && Arc::ptr_eq(&self.doc, &other.doc)
+            && self.level == other.level
+    }
+}
+
+/// The newest histogram of the open photo (Task 10), kept for the Levels
+/// panel (Task 11), with what it is of, so the panel can tell whether it is
+/// the current one.
+#[derive(Debug)]
+pub struct ShownHistogram {
+    pub of: HistogramFor,
+    /// The final picture's: the histogram at the top of the panel.
+    pub histogram: Box<Histogram>,
+    /// The picture going into Levels: the Levels panel's graph (Ste, 17
+    /// November), which stays put under the handles as they move.
+    pub levels_input: Box<Histogram>,
+    /// The picture going into Curves: the Curves panel's graph (Task 13),
+    /// which stays put behind the curve as its points move.
+    pub curves_input: Box<Histogram>,
 }
 
 /// Everything the window draws from.
@@ -323,16 +583,31 @@ pub struct SessionView<'a> {
     /// "Checking this scan…": a request is waiting for the check.
     pub waiting_for_check: bool,
     pub exports: ExportStatus,
+    /// Saved settings and the previous photo (Task 18).
+    pub presets: PresetsView<'a>,
 }
 
 /// Exports: the one running and those waiting behind it, all from the
-/// same opening (Task 16).
+/// same opening (Task 16); those whose destination changed while they
+/// waited, until answered (S2-F1); and the destination checks asked for.
 #[derive(Default)]
 struct Exports {
     running: Option<RunningExport>,
-    waiting: VecDeque<(PhotoId, Job)>,
+    waiting: VecDeque<(PhotoId, ExportJob, Destination)>,
     last: Option<Result<PathBuf, String>>,
     next_id: u64,
+    /// Asked again in the top bar, the first one shown. Each keeps the
+    /// document as it was when the export was asked for (B6), but not the
+    /// scan: only while its photo is the one open.
+    asking: VecDeque<AskAgain>,
+    /// The export window's newest destination check: its token and the
+    /// destination. An older one's answer is dropped.
+    window_check: Option<(u64, PathBuf)>,
+    next_check: u64,
+    /// Answers for the window, handed over at the next pump.
+    checked: Vec<Effect>,
+    /// Questions dropped without an export, until dismissed.
+    not_exported: Option<String>,
 }
 
 impl Exports {
@@ -341,10 +616,66 @@ impl Exports {
     }
 }
 
+/// What an export is of, without the scan: kept so that it can be asked
+/// for again with the document as it was (S2-F1, B6).
+#[derive(Clone)]
+struct Held {
+    doc: Arc<EditDoc>,
+    spec: ExportSpec,
+    meta: Option<ExportMeta>,
+    dest: PathBuf,
+}
+
+/// An export waiting its turn. Level 0 only, shared, never copied (R2-B4).
+struct ExportJob {
+    renderer: Arc<Renderer>,
+    scan: Scan,
+    held: Held,
+}
+
+impl ExportJob {
+    /// The export of `held` from `scan`, the open photo's.
+    fn new(scan: &Scan, cache: &Arc<TileCache>, held: Held) -> Self {
+        let scan = scan.level0_only();
+        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(cache)));
+        ExportJob {
+            renderer,
+            scan,
+            held,
+        }
+    }
+
+    fn into_job(self, id: u64, expected: Destination) -> Job {
+        Job::Export {
+            id,
+            renderer: self.renderer,
+            scan: self.scan,
+            doc: self.held.doc,
+            spec: self.held.spec,
+            meta: self.held.meta,
+            dest: self.held.dest,
+            expected,
+        }
+    }
+}
+
+/// The export running: only the worker holds its scan.
 struct RunningExport {
     id: u64,
     photo: PhotoId,
     progress: f32,
+    held: Held,
+    /// The user had agreed to replace a file at its destination.
+    agreed_to_replace: bool,
+}
+
+/// An export refused because its destination changed after it was chosen
+/// (S2-F1). `check`: the token of the check *Replace* started, if any.
+struct AskAgain {
+    photo: PhotoId,
+    held: Held,
+    agreed_to_replace: bool,
+    check: Option<u64>,
 }
 
 struct OpenPhoto {
@@ -375,6 +706,42 @@ struct OpenPhoto {
     /// *Close without saving*: its unsaved changes have been given up.
     abandoned: bool,
     generation: u64,
+    /// The newest histogram that was current when it came (Task 10). It
+    /// stays until a newer current one replaces it: one that can't be
+    /// made leaves it as it is.
+    histogram: Option<ShownHistogram>,
+    /// The histogram asked for last, until its reply comes (used or
+    /// dropped). One that can't be made sends none, so it stays asked: it
+    /// isn't asked for again until another has been.
+    histogram_asked: Option<HistogramFor>,
+    /// The drag in progress, if any (Task 11, B4): the one `EditDrag` and
+    /// `EndDrag` are taken from. It goes with the photo.
+    drag: Option<DragToken>,
+    /// The uses of image tools that are live (Task 12): they go with the
+    /// photo, and each ends as its purpose says.
+    tool_uses: Vec<LiveUse>,
+}
+
+/// A live use of an image tool, and the order of its samples (S2-M3).
+struct LiveUse {
+    live: LiveToolUse,
+    /// The number the next sample asked for gets. Only the reply to the
+    /// newest sample asked for counts (decision 101).
+    next_seq: u64,
+}
+
+/// A reply to a sample, taken in by the worker's results and judged only
+/// when the pump is over (decision 101): nothing a later result of the same
+/// pump does to the document, the photo or the tool use can then be missed.
+struct PendingSample {
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    doc: Arc<EditDoc>,
+    tool_use: ToolUse,
+    seq: u64,
+    purpose: SamplePurpose,
+    trace: ToneTrace,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -435,6 +802,19 @@ fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
 }
 
 impl OpenPhoto {
+    /// Ends every use of an image tool: its replies are no longer wanted.
+    fn end_tool_uses(&mut self) {
+        self.tool_uses.clear();
+    }
+
+    /// Ends the open drag, if there is one: what it did stays as one undo
+    /// step, and its token is no longer taken.
+    fn end_drag(&mut self) {
+        if self.drag.take().is_some() {
+            self.state.end_drag();
+        }
+    }
+
     /// Works the notice out again when the choices that decide it have
     /// changed (an edit, an undo, a version switch): a profile the user
     /// chose is not "assumed", and a scan marked as a raw negative says so.
@@ -495,18 +875,29 @@ pub struct Session {
     load_error: Option<String>,
     refusal: Option<Refusal>,
     next_token: u64,
+    next_drag: u64,
     next_generation: u64,
     next_profile_request: u64,
     /// How many profile reads have come back, used or not.
     profile_results: u64,
+    /// How many histograms have come back, used or not.
+    histogram_results: u64,
+    /// How many samples have come back, used or not.
+    sample_results: u64,
+    /// The numbers tool uses are given.
+    next_tool_use: u64,
+    /// Samples that are still wanted, for the window at the next pump.
+    sampled: Vec<PendingSample>,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
     exports: Exports,
     /// Display profiles read by the worker, for the window.
-    display_reads: Vec<(MonitorId, IccProfile)>,
+    display_reads: Vec<(MonitorId, DisplayProfileRead)>,
     /// Tests: `Some(None)` saves without a preview, `Some(Some(p))` makes
     /// the preview with profile `p`.
     preview_override: Option<Option<IccProfile>>,
+    /// Saved settings, and the previous photo (Task 18).
+    presets: presets::Presets,
 }
 
 impl fmt::Debug for Session {
@@ -542,13 +933,19 @@ impl Session {
             load_error: None,
             refusal: None,
             next_token: 1,
+            next_drag: 1,
             next_generation: 1,
             next_profile_request: 1,
             profile_results: 0,
+            histogram_results: 0,
+            sample_results: 0,
+            next_tool_use: 1,
+            sampled: Vec::new(),
             next_folder_write: 0,
             exports: Exports::default(),
             display_reads: Vec::new(),
             preview_override: None,
+            presets: presets::Presets::default(),
         }
     }
 
@@ -560,9 +957,79 @@ impl Session {
         self.profile_results
     }
 
+    /// The window would like the histogram `of` (Task 10): the visible
+    /// tiles of its document have just arrived. It is asked of the worker
+    /// unless it is not the open photo's now, is the one kept, or is the
+    /// one already asked for and not yet answered: so zooming and panning,
+    /// which draw the same document again, don't ask again (B7), while a
+    /// document come back to (an undo) does if its histogram was never
+    /// kept.
+    pub fn want_histogram(&mut self, of: HistogramFor) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let current = open.state.photo == of.photo
+            && open.generation == of.opening
+            && open.state.current_version() == of.version
+            && Arc::ptr_eq(open.state.doc(), &of.doc);
+        let kept = open
+            .histogram
+            .as_ref()
+            .is_some_and(|shown| shown.of.same(&of));
+        let asked = open
+            .histogram_asked
+            .as_ref()
+            .is_some_and(|asked| asked.same(&of));
+        if !current || kept || asked {
+            return;
+        }
+        self.worker.submit(Job::Histogram {
+            photo: of.photo,
+            opening: of.opening,
+            version: of.version,
+            doc: Arc::clone(&of.doc),
+            renderer: Arc::downgrade(&open.renderer),
+            level: of.level,
+        });
+        open.histogram_asked = Some(of);
+    }
+
+    /// Tests: how many histograms have come back.
+    #[doc(hidden)]
+    pub fn histogram_results(&self) -> u64 {
+        self.histogram_results
+    }
+
+    /// Tests: how many samples have come back, whether or not they were
+    /// used. A checkpoint for showing that a late one was ignored.
+    #[doc(hidden)]
+    pub fn sample_results(&self) -> u64 {
+        self.sample_results
+    }
+
+    /// A token for a new drag of the open photo and version, or none when
+    /// no photo is open (or it is view-only).
+    pub fn drag_token(&mut self) -> Option<DragToken> {
+        let photo = self.open.as_ref().filter(|photo| !photo.frozen)?;
+        let id = self.next_drag;
+        self.next_drag += 1;
+        Some(DragToken {
+            photo: photo.state.photo,
+            version: photo.state.current_version(),
+            id,
+        })
+    }
+
     /// Something the user did.
     pub fn act(&mut self, action: Action, now: Instant) -> Vec<Effect> {
-        self.refusal = None;
+        // News stays until the user does something: the curve marker's
+        // samples follow the pointer and are not that (Task 14).
+        if !matches!(
+            action,
+            Action::BeginToolUse(_) | Action::EndToolUse(_) | Action::Sample { .. }
+        ) {
+            self.refusal = None;
+        }
         // Going back or forward through the history, or throwing changes
         // away, overtakes a profile choice still being read.
         if matches!(action, Action::Undo | Action::Redo | Action::DiscardUnsaved)
@@ -582,6 +1049,7 @@ impl Session {
             .as_ref()
             .map(|photo| Arc::clone(photo.state.doc()));
         let effects = self.act_inner(action, now);
+        self.drop_questions_for_closed_photos();
         if let Some(photo) = &mut self.open {
             let profile_changed = doc_before
                 .is_some_and(|before| before.input_profile != photo.state.doc().input_profile);
@@ -607,6 +1075,54 @@ impl Session {
     }
 
     fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
+        // Anything that changes what a drag is of, or ends the pointer's
+        // hold on it, ends the drag first and cancels its token (B4,
+        // R-C11): going back or forward, any other edit, another photo or
+        // version, closing. A step the held button reports afterwards is
+        // refused.
+        if matches!(
+            action,
+            Action::Open(_)
+                | Action::Edit(_)
+                | Action::Undo
+                | Action::Redo
+                | Action::AddVersion(_)
+                | Action::DeleteVersion(_)
+                | Action::SwitchVersion(_)
+                | Action::Resolve(_)
+                | Action::DiscardUnsaved
+                | Action::Reload
+                | Action::RequestClose
+                | Action::CloseAnyway
+                | Action::ApplySettings(_)
+                | Action::ApplyCurvePreset(_)
+                | Action::CopyFromPrevious(_)
+        ) && let Some(photo) = &mut self.open
+        {
+            photo.end_drag();
+        }
+        // Anything that changes the photo, the version or the history, or
+        // closes, ends every use of an image tool (S2-M3): a late sample
+        // is never turned into an edit of something else. A plain edit
+        // doesn't: an eyedropper's own click is one, and the next click is
+        // still wanted.
+        if matches!(
+            action,
+            Action::Open(_)
+                | Action::Undo
+                | Action::Redo
+                | Action::AddVersion(_)
+                | Action::DeleteVersion(_)
+                | Action::SwitchVersion(_)
+                | Action::Resolve(_)
+                | Action::DiscardUnsaved
+                | Action::Reload
+                | Action::RequestClose
+                | Action::CloseAnyway
+        ) && let Some(photo) = &mut self.open
+        {
+            photo.end_tool_uses();
+        }
         match action {
             Action::Open(path) => self.open_photo(path),
             Action::CancelLoad => self.cancel_load(now),
@@ -614,6 +1130,98 @@ impl Session {
                 let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
                 self.change(now, |state| state.edit(edit));
                 self.remember_film(before);
+            }
+            Action::StartDrag(token) => {
+                // Only for the open photo and version as they are now, and
+                // not while another photo is being opened. A drag already
+                // open (its end was lost) ends first: two drags never
+                // merge.
+                if let Some(photo) = &mut self.open
+                    && !photo.frozen
+                    && token.is_for(photo.state.photo, photo.state.current_version())
+                {
+                    photo.end_drag();
+                    photo.drag = Some(token);
+                }
+            }
+            Action::EditDrag { token, tag, edit } => {
+                // A step that is not the open drag's (it ended, or another
+                // began), or whose photo or version is no longer the open
+                // one's, is dropped without a word: nothing in it is the
+                // user's doing now. (Both are checked: ending a drag on any
+                // switch means the second can't fail today, and must not
+                // be left to that.)
+                if self.open.as_ref().is_some_and(|photo| {
+                    photo.drag == Some(token)
+                        && token.is_for(photo.state.photo, photo.state.current_version())
+                }) {
+                    let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
+                    self.change(now, |state| state.edit_dragging(tag, edit));
+                    self.remember_film(before);
+                }
+            }
+            Action::EndDrag(token) => {
+                if let Some(photo) = &mut self.open
+                    && photo.drag == Some(token)
+                    && token.is_for(photo.state.photo, photo.state.current_version())
+                {
+                    photo.end_drag();
+                }
+            }
+            Action::BeginToolUse(purpose) => {
+                // Not while another photo is being opened: it is view-only.
+                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen) {
+                    let id = ToolUse(self.next_tool_use);
+                    self.next_tool_use += 1;
+                    // At most one live use of each purpose.
+                    photo
+                        .tool_uses
+                        .retain(|used| used.live.purpose.kind() != purpose.kind());
+                    photo.tool_uses.push(LiveUse {
+                        live: LiveToolUse { id, purpose },
+                        next_seq: 1,
+                    });
+                }
+            }
+            Action::EndToolUse(id) => {
+                if let Some(photo) = &mut self.open {
+                    photo.tool_uses.retain(|used| used.live.id != id);
+                }
+            }
+            Action::EndImageTools => {
+                if let Some(photo) = &mut self.open {
+                    photo.end_tool_uses();
+                }
+            }
+            Action::Sample {
+                tool_use,
+                purpose,
+                level,
+                at,
+            } => {
+                // Only for a use that is live and was begun for this
+                // purpose, on a photo that can still be edited.
+                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen)
+                    && let Some(used) = photo
+                        .tool_uses
+                        .iter_mut()
+                        .find(|used| used.live.id == tool_use && used.live.purpose == purpose)
+                {
+                    let seq = used.next_seq;
+                    used.next_seq += 1;
+                    self.worker.submit(Job::Sample {
+                        photo: photo.state.photo,
+                        opening: photo.generation,
+                        version: photo.state.current_version(),
+                        doc: Arc::clone(photo.state.doc()),
+                        tool_use,
+                        seq,
+                        renderer: Arc::downgrade(&photo.renderer),
+                        level,
+                        at,
+                        purpose,
+                    });
+                }
             }
             Action::Undo | Action::Redo => {
                 let undo = matches!(action, Action::Undo);
@@ -643,7 +1251,22 @@ impl Session {
             Action::RenameVersion(i, name) => {
                 self.change(now, |state| state.rename_version(i, &name));
             }
-            Action::DeleteVersion(i) => self.change(now, |state| state.delete_version(i)),
+            Action::DeleteVersion(i) => {
+                let count = self.open.as_ref().map(|p| p.state.histories.len());
+                self.change(now, |state| state.delete_version(i));
+                // The later versions moved down one place: the version
+                // remembered as edited moves with them (B-2).
+                if let Some(photo) = &self.open
+                    && Some(photo.state.histories.len()) != count
+                    && let Some(kept) = self.presets.edited.get_mut(&photo.state.scan_path)
+                {
+                    match (*kept).cmp(&i) {
+                        std::cmp::Ordering::Greater => *kept -= 1,
+                        std::cmp::Ordering::Equal => *kept = photo.state.current_version(),
+                        std::cmp::Ordering::Less => {}
+                    }
+                }
+            }
             Action::SwitchVersion(i) => {
                 self.change(now, |state| state.switch_version(i));
                 // Leaving a version is a moment to save.
@@ -709,12 +1332,38 @@ impl Session {
                     }
                 }
             }
+            Action::CheckDestination { folder, dest } => self.check_destination(folder, dest),
             Action::Export(request) => self.export(request, now),
+            Action::ReplaceAgain => self.replace_again(),
+            Action::CancelReplaceAgain => {
+                // A check already under way is answered to nobody.
+                self.exports.asking.pop_front();
+            }
             Action::CancelExports => {
                 self.exports.waiting.clear();
                 self.worker.cancel_export();
+                let dropped: Vec<PathBuf> = self
+                    .exports
+                    .asking
+                    .drain(..)
+                    .map(|asking| asking.held.dest)
+                    .collect();
+                if !dropped.is_empty() {
+                    let text = not_exported_text(&dropped, "exports were cancelled");
+                    self.exports.not_exported = Some(text);
+                }
             }
-            Action::DismissExportResult => self.exports.last = None,
+            Action::DismissExportResult => {
+                self.exports.last = None;
+                self.exports.not_exported = None;
+            }
+            Action::ListPresets => self.list_presets(),
+            Action::SavePreset { name, groups } => self.save_preset(name, &groups),
+            Action::ApplySettings(groups) => {
+                self.apply_settings(now, crate::settings_presets::APPLY_NAME, groups)
+            }
+            Action::ApplyCurvePreset(groups) => self.apply_curve_preset(now, groups),
+            Action::CopyFromPrevious(groups) => self.copy_from_previous(now, &groups),
             Action::CancelClose => {
                 self.closing = None;
                 self.close_step = None;
@@ -754,8 +1403,12 @@ impl Session {
         let mut effects: Vec<Effect> = self
             .display_reads
             .drain(..)
-            .map(|(monitor, profile)| Effect::DisplayProfileRead { monitor, profile })
+            .map(|(monitor, read)| Effect::DisplayProfileRead { monitor, read })
             .collect();
+        self.drop_questions_for_closed_photos();
+        effects.append(&mut self.exports.checked);
+        let wanted = self.wanted_samples();
+        effects.extend(wanted);
         if self.advance_close() {
             effects.push(Effect::CloseWindow);
         }
@@ -763,6 +1416,44 @@ impl Session {
             effects.push(Effect::Repaint);
         }
         effects
+    }
+
+    /// The replies to samples that are still wanted, as effects, once the
+    /// pump has taken in everything (B5, S2-M3, decisions 95 and 101). A
+    /// reply is wanted only if everything it was asked for is still so as
+    /// the window will find it: the photo, its opening, the version and the
+    /// document (by pointer) are the open photo's and it is not frozen; its
+    /// tool use is live, by its purpose's lifetime; it is the reply to the
+    /// newest sample asked for that use; and, for a curve point, its drag is
+    /// still open. A reply never opens a drag.
+    fn wanted_samples(&mut self) -> Vec<Effect> {
+        let pending = std::mem::take(&mut self.sampled);
+        let Some(open) = self.open.as_ref().filter(|open| !open.frozen) else {
+            return Vec::new();
+        };
+        pending
+            .into_iter()
+            .filter(|reply| {
+                let current = open.state.photo == reply.photo
+                    && open.generation == reply.opening
+                    && open.state.current_version() == reply.version
+                    && Arc::ptr_eq(open.state.doc(), &reply.doc);
+                let drag_open = match reply.purpose {
+                    SamplePurpose::CurvePoint { drag, .. } => open.drag == Some(drag),
+                    _ => true,
+                };
+                let newest = open.tool_uses.iter().any(|used| {
+                    used.live.id == reply.tool_use
+                        && used.live.purpose.kind() == reply.purpose.kind()
+                        && used.next_seq == reply.seq + 1
+                });
+                current && drag_open && newest
+            })
+            .map(|reply| Effect::Sampled {
+                purpose: reply.purpose,
+                trace: reply.trace,
+            })
+            .collect()
     }
 
     /// Everything the window draws from.
@@ -826,6 +1517,9 @@ impl Session {
                 notice: photo.notice,
                 autosave_armed: photo.debounce.pending(),
                 remembered: &photo.remembered,
+                histogram: photo.histogram.as_ref(),
+                drag: photo.drag,
+                tool_uses: photo.tool_uses.iter().map(|used| used.live).collect(),
             }),
             loading: self
                 .loading
@@ -841,8 +1535,20 @@ impl Session {
                 running: self.exports.running.as_ref().map(|r| r.progress),
                 queued: self.exports.waiting.len(),
                 last: self.exports.last.clone(),
+                confirm_again: self.exports.asking.front().map(|a| AskingAgain {
+                    dest: a.held.dest.clone(),
+                    text: ask_again_text(&a.held.dest, a.agreed_to_replace),
+                }),
+                not_exported: self.exports.not_exported.clone(),
             },
+            presets: self.presets_view(),
         }
+    }
+
+    /// Tests: the top bar's news about the last export.
+    #[cfg(test)]
+    pub(crate) fn set_last_export_for_test(&mut self, last: Option<Result<PathBuf, String>>) {
+        self.exports.last = last;
     }
 
     /// Queues an export of the open photo, or says why not (Task 16).
@@ -867,11 +1573,10 @@ impl Session {
             }
             QueueAnswer::Start | QueueAnswer::Queue => {}
         }
-        // Checked now as well as when it runs (R2-M3).
+        // Checked now as well as when it runs (R2-M3), with the channels
+        // after tone (A2).
         let doc = Arc::clone(photo.state.doc());
-        let level = &photo.scan.level0;
-        let (w, h) = doc.geometry.output_size(level.width, level.height);
-        if let Err(err) = resolve_export(&request.spec, w, h, level.channels) {
+        if let Err(err) = check_export(&request.spec, &photo.scan, &doc) {
             self.exports.last = Some(Err(err.to_string()));
             return;
         }
@@ -888,20 +1593,16 @@ impl Session {
                 seq: self.next_folder_write,
             });
         }
-        // Level 0 only, shared, never copied (R2-B4).
-        let scan = photo.scan.level0_only();
-        let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&self.cache)));
-        self.exports.next_id += 1;
-        let job = Job::Export {
-            id: self.exports.next_id,
-            renderer,
-            scan,
+        let held = Held {
             doc,
             spec: request.spec,
             meta: request.include_details.then_some(request.details),
             dest: request.dest,
         };
-        self.exports.waiting.push_back((id, job));
+        let export = ExportJob::new(&photo.scan, &self.cache, held);
+        self.exports
+            .waiting
+            .push_back((id, export, request.expected));
         if self.exports.running.is_none() {
             self.start_next_export();
         }
@@ -909,18 +1610,143 @@ impl Session {
     }
 
     fn start_next_export(&mut self) {
-        let Some((photo, job)) = self.exports.waiting.pop_front() else {
+        let Some((photo, export, expected)) = self.exports.waiting.pop_front() else {
             return;
         };
-        let Job::Export { id, .. } = &job else {
-            return;
-        };
+        self.exports.next_id += 1;
+        let id = self.exports.next_id;
+        let held = export.held.clone();
+        self.worker.submit(export.into_job(id, expected));
         self.exports.running = Some(RunningExport {
-            id: *id,
+            id,
             photo,
             progress: 0.0,
+            held,
+            agreed_to_replace: matches!(expected, Destination::Confirmed(_)),
         });
-        self.worker.submit(job);
+    }
+
+    /// Questions in the top bar are only for the photo open: one whose
+    /// photo has gone (another opened, or let go for memory) is dropped,
+    /// and said so.
+    fn drop_questions_for_closed_photos(&mut self) {
+        let open = self.open.as_ref().map(|o| o.state.photo);
+        let mut dropped = Vec::new();
+        // Replace had been pressed for one: the user did answer.
+        let mut answered = false;
+        self.exports.asking.retain(|asking| {
+            let keep = Some(asking.photo) == open;
+            if !keep {
+                dropped.push(asking.held.dest.clone());
+                answered |= asking.check.is_some();
+            }
+            keep
+        });
+        if !dropped.is_empty() {
+            let why = match (answered, dropped.len()) {
+                (true, 1) => "the photo was closed before it could be exported",
+                _ => "the photo was closed before you answered",
+            };
+            self.exports.not_exported = Some(not_exported_text(&dropped, why));
+        }
+    }
+
+    /// Asks the worker what is at `dest`, for the export window, making
+    /// `folder` first (S2-F1, R-C6). The answer is for the open photo only.
+    fn check_destination(&mut self, folder: PathBuf, dest: PathBuf) {
+        let Some(photo) = &self.open else {
+            return;
+        };
+        self.exports.next_check += 1;
+        let token = self.exports.next_check;
+        self.exports.window_check = Some((token, dest.clone()));
+        self.worker.submit(Job::CheckDestination {
+            photo: photo.state.photo,
+            folder,
+            dest,
+            token,
+            scan: photo.scan.level0_only(),
+        });
+    }
+
+    /// *Replace*, for the export asked about in the top bar: its
+    /// destination is checked again before it runs again (S2-F1, B6).
+    fn replace_again(&mut self) {
+        self.exports.next_check += 1;
+        let token = self.exports.next_check;
+        let (Some(asking), Some(open)) = (self.exports.asking.front_mut(), &self.open) else {
+            return;
+        };
+        // Only ever the open photo's (`drop_questions_for_closed_photos`).
+        if asking.check.is_some() || asking.photo != open.state.photo {
+            return;
+        }
+        asking.check = Some(token);
+        let dest = asking.held.dest.clone();
+        self.worker.submit(Job::CheckDestination {
+            photo: asking.photo,
+            folder: dest.parent().map(Path::to_path_buf).unwrap_or_default(),
+            dest,
+            token,
+            scan: open.scan.level0_only(),
+        });
+    }
+
+    /// The worker's answer about a destination: for the window, if it is
+    /// the window's newest check and the photo is still the one open; for
+    /// the export asked about in the top bar, if it is that one's check.
+    fn destination_checked(
+        &mut self,
+        photo: PhotoId,
+        token: u64,
+        result: Result<DestinationNow, String>,
+        room_to_keep: bool,
+    ) {
+        if let Some((_, dest)) = self.exports.window_check.take_if(|(t, _)| *t == token) {
+            if self.open.as_ref().is_some_and(|o| o.state.photo == photo) {
+                self.exports.checked.push(Effect::DestinationChecked {
+                    dest,
+                    result,
+                    room_to_keep,
+                });
+            }
+            return;
+        }
+        // The question's own check, while its photo is the one open.
+        let open = self.open.as_ref().map(|o| o.state.photo);
+        let asked = |a: &AskAgain| a.check == Some(token) && a.photo == photo;
+        if open != Some(photo) || !self.exports.asking.front().is_some_and(asked) {
+            return;
+        }
+        let (Some(asking), Some(open)) = (self.exports.asking.pop_front(), &self.open) else {
+            return;
+        };
+        let expected = match result {
+            // The name is free now: no question to ask.
+            Ok(DestinationNow::Absent) => Destination::Absent,
+            Ok(DestinationNow::Present(stamp)) if room_to_keep => Destination::Confirmed(stamp),
+            Ok(DestinationNow::Present(_)) => {
+                let full = EngineError::TooManyKept(asking.held.dest);
+                self.exports.last = Some(Err(full.to_string()));
+                return;
+            }
+            Ok(DestinationNow::Unusable(why)) | Err(why) => {
+                self.exports.last = Some(Err(why));
+                return;
+            }
+        };
+        // The same export, of the document as it was, from the photo open,
+        // by the queue's usual rules.
+        let running = self.exports.running.as_ref().map(|r| r.photo);
+        if let QueueAnswer::Refuse(why) = queue_answer(running, self.exports.waiting.len(), photo) {
+            self.exports.last = Some(Err(why.text().into()));
+            return;
+        }
+        let export = ExportJob::new(&open.scan, &self.cache, asking.held);
+        self.exports.waiting.push_back((photo, export, expected));
+        if self.exports.running.is_none() {
+            self.start_next_export();
+        }
     }
 
     /// Whether the open photo may be exported, and if not, why.
@@ -995,6 +1821,14 @@ impl Session {
             Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
             Some(photo) => {
                 change(&mut photo.state);
+                // The one place a committed edit passes through: a scan
+                // whose tone an edit changed is "edited in this session",
+                // even if it is undone later (B-2).
+                if let Some(version) = photo.state.take_tone_edited() {
+                    self.presets
+                        .edited
+                        .insert(photo.state.scan_path.clone(), version);
+                }
                 self.after_change(now);
             }
             None => self.refusal = Some(Refusal::NotNow),
@@ -1159,6 +1993,8 @@ impl Session {
         let token = self.next_token;
         self.next_token += 1;
         if let Some(photo) = &mut self.open {
+            photo.end_drag();
+            photo.end_tool_uses();
             photo.frozen = true;
             photo.debounce.clear();
         }
@@ -1289,14 +2125,107 @@ impl Session {
                 }
             }
             Done::Exported { id, result } => {
-                if self.exports.running.as_ref().is_some_and(|r| r.id == id) {
-                    self.exports.running = None;
-                    self.exports.last = Some(result);
+                if let Some(running) = self.exports.running.take_if(|r| r.id == id) {
+                    match result {
+                        Ok(()) => self.exports.last = Some(Ok(running.held.dest)),
+                        // Kept, to be asked about in the top bar (B6).
+                        // Its photo has gone: nothing to ask about.
+                        Err(ExportFailure::ConfirmAgain(_))
+                            if self.open.as_ref().map(|o| o.state.photo) != Some(running.photo) =>
+                        {
+                            let name = file_name(&running.held.dest);
+                            self.exports.last = Some(Err(format!(
+                                "{name} wasn't exported: a file with that name changed after you \
+                                 chose it, and the photo is no longer open."
+                            )));
+                        }
+                        Err(ExportFailure::ConfirmAgain(_)) => {
+                            self.exports.asking.push_back(AskAgain {
+                                photo: running.photo,
+                                held: running.held,
+                                agreed_to_replace: running.agreed_to_replace,
+                                check: None,
+                            });
+                        }
+                        Err(ExportFailure::Other(why)) => self.exports.last = Some(Err(why)),
+                    }
                     self.start_next_export();
                 }
             }
-            Done::DisplayProfile { monitor, profile } => {
-                self.display_reads.push((monitor, profile));
+            Done::DestinationChecked {
+                photo,
+                token,
+                result,
+                room_to_keep,
+            } => self.destination_checked(photo, token, result, room_to_keep),
+            Done::DisplayProfile { monitor, read } => {
+                self.display_reads.push((monitor, read));
+            }
+            Done::PresetsListed { token, presets } => self.presets_listed(token, presets),
+            Done::PresetSaved { token, result } => self.preset_saved(token, result),
+            Done::Sampled {
+                photo,
+                opening,
+                version,
+                doc,
+                tool_use,
+                seq,
+                purpose,
+                trace,
+            } => {
+                self.sample_results += 1;
+                self.sampled.push(PendingSample {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    tool_use,
+                    seq,
+                    purpose,
+                    trace,
+                });
+            }
+            Done::Histogram {
+                photo,
+                opening,
+                version,
+                doc,
+                level,
+                histogram,
+                levels_input,
+                curves_input,
+            } => {
+                self.histogram_results += 1;
+                let of = HistogramFor {
+                    photo,
+                    opening,
+                    version,
+                    doc,
+                    level,
+                };
+                let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+                    return;
+                };
+                if open
+                    .histogram_asked
+                    .as_ref()
+                    .is_some_and(|asked| asked.same(&of))
+                {
+                    open.histogram_asked = None;
+                }
+                // A late reply never lands on the wrong photo, opening,
+                // version or document: it must be the very one on screen.
+                let current = open.generation == opening
+                    && open.state.current_version() == version
+                    && Arc::ptr_eq(open.state.doc(), &of.doc);
+                if current {
+                    open.histogram = Some(ShownHistogram {
+                        of,
+                        histogram,
+                        levels_input,
+                        curves_input,
+                    });
+                }
             }
             Done::LoadProgress { token, fraction } => {
                 if let Some(loading) = &mut self.loading
@@ -1314,6 +2243,9 @@ impl Session {
                     && let Some(photo) = self.open.take()
                 {
                     loading.released = Some(photo.state.scan_path.clone());
+                    // It is gone before its replacement lands, so what
+                    // there is to remember of it is kept now.
+                    self.presets.released = PreviousPhoto::of(&photo, &self.presets.edited);
                     if let Some(carried) = &mut self.carried {
                         carried.in_open_photo = false;
                     }
@@ -1424,6 +2356,7 @@ impl Session {
                 });
                 match usable {
                     Ok(choice) => {
+                        open.end_drag();
                         open.state.edit(|doc| doc.input_profile = choice);
                         self.after_change(now);
                     }
@@ -1435,11 +2368,21 @@ impl Session {
 
     /// A finished load becomes the open photo.
     fn install(&mut self, loaded: LoadedPhoto, loading: &Loading, now: Instant) {
-        // The old photo goes, and with it any work that was for it.
-        if self.open.take().is_some() {
+        // The old photo goes, and with it any work that was for it. If it
+        // is a different scan from the new one and its tone was edited, it
+        // becomes the previous photo (B10); a reload of the same scan does
+        // not.
+        let outgoing = self.open.take();
+        if outgoing.is_some() {
             self.worker.cancel_verify();
             self.worker.cancel_rebuild();
         }
+        let outgoing = outgoing
+            .as_ref()
+            .and_then(|photo| PreviousPhoto::of(photo, &self.presets.edited))
+            .or_else(|| self.presets.released.take());
+        self.presets.released = None;
+        self.remember_outgoing(outgoing, &loaded.state.scan_path);
         // From here on, late work for the old photo cannot refill the
         // cache.
         self.cache.set_scan(loaded.scan.id);
@@ -1488,6 +2431,10 @@ impl Session {
             profile_request: None,
             abandoned: false,
             generation,
+            histogram: None,
+            histogram_asked: None,
+            tool_uses: Vec::new(),
+            drag: None,
             scan,
             renderer,
             state,

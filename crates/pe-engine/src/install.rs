@@ -19,7 +19,7 @@ use std::path::Path;
 /// replacing (on the Mac, exFAT and FAT, as on many USB drives).
 ///
 /// The file moved, as it is at `to`; `None` where the system won't say.
-pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<Option<SourceStamp>> {
+pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<Option<SourceStamp>> {
     match rename_excl(from, to) {
         // A move keeps the file's identity and modified time.
         Ok(()) => Ok(stamp_at(to)),
@@ -37,16 +37,60 @@ pub(crate) enum Placed {
     Copied,
 }
 
+/// What a failed [`put_in_place`] left at `to` (S2-F2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// No file was made there: the name was taken first, or making it
+    /// failed.
+    Nothing,
+    /// A file was made and then emptied through its own handle.
+    Emptied,
+    /// A file was made and could not be emptied: part of `from` may be in
+    /// it.
+    Incomplete,
+}
+
+/// Why [`put_in_place`] failed, and what it left at `to`.
+#[derive(Debug)]
+pub struct NotPlaced {
+    pub err: io::Error,
+    pub left: Left,
+}
+
+impl NotPlaced {
+    fn nothing(err: io::Error) -> Self {
+        NotPlaced {
+            err,
+            left: Left::Nothing,
+        }
+    }
+}
+
 /// Puts `from`, a file the caller made, at `to` unless something is at `to`
 /// ([`io::ErrorKind::AlreadyExists`]). Where the disk can't move without
 /// replacing, `from` is copied into a new file made at `to` instead.
-pub(crate) fn put_in_place(from: &Path, to: &Path) -> io::Result<Placed> {
+///
+/// `failing_copy` (tests only): copy, as such a disk would, from a source
+/// whose reads fail after the new file is made.
+pub(crate) fn put_in_place(
+    from: &Path,
+    to: &Path,
+    failing_copy: bool,
+) -> Result<Placed, NotPlaced> {
+    if failing_copy {
+        // A folder opens for reading on Unix and fails at the first read.
+        let folder = match from.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        return copy_into_new(folder, to).map(|()| Placed::Copied);
+    }
     match move_no_replace(from, to) {
         Ok(_) => Ok(Placed::Moved),
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
             copy_into_new(from, to).map(|()| Placed::Copied)
         }
-        Err(err) => Err(err),
+        Err(err) => Err(NotPlaced::nothing(err)),
     }
 }
 
@@ -99,14 +143,32 @@ fn unsupported(_err: &io::Error) -> bool {
 /// Copies `from` into a file made at `to` only if there is none. If the
 /// copy fails part-way, the file made is emptied through its own handle
 /// and left: removing it by name could remove a file that took its place.
-fn copy_into_new(from: &Path, to: &Path) -> io::Result<()> {
-    let mut src = File::open(from)?;
-    let mut dst = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let copied = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
-    if copied.is_err() {
-        let _ = dst.set_len(0);
+/// The failure says whether a file was made, and whether it was emptied.
+pub fn copy_into_new(from: &Path, to: &Path) -> Result<(), NotPlaced> {
+    let mut src = File::open(from).map_err(NotPlaced::nothing)?;
+    copy_reader_into_new(&mut src, to)
+}
+
+/// As [`copy_into_new`], from an open file or other reader the caller
+/// owns (S2-A1): nothing is opened again by name, so a file put at the
+/// source's name in between is never read.
+pub fn copy_reader_into_new(src: &mut impl io::Read, to: &Path) -> Result<(), NotPlaced> {
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(NotPlaced::nothing)?;
+    let copied = io::copy(src, &mut dst).and_then(|_| dst.sync_all());
+    match copied {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let left = match dst.set_len(0) {
+                Ok(()) => Left::Emptied,
+                Err(_) => Left::Incomplete,
+            };
+            Err(NotPlaced { err, left })
+        }
     }
-    copied
 }
 
 #[cfg(test)]
@@ -133,8 +195,9 @@ mod tests {
         let (from, to) = (dir.path().join("new"), dir.path().join("there"));
         fs::write(&from, b"new").unwrap();
         fs::write(&to, b"there").unwrap();
-        let got = copy_into_new(&from, &to);
-        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let got = copy_into_new(&from, &to).unwrap_err();
+        assert_eq!(got.err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(got.left, Left::Nothing);
         assert_eq!(fs::read(&from).unwrap(), b"new");
         assert_eq!(fs::read(&to).unwrap(), b"there");
     }
@@ -162,11 +225,11 @@ mod tests {
         let (from, to) = (dir.path().join("new"), dir.path().join("there"));
         fs::write(&from, b"new").unwrap();
         fs::write(&to, b"there").unwrap();
-        let got = put_in_place(&from, &to);
-        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let got = put_in_place(&from, &to, false);
+        assert_eq!(got.unwrap_err().err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&to).unwrap(), b"there");
         let free = dir.path().join("free");
-        put_in_place(&from, &free).unwrap();
+        put_in_place(&from, &free, false).unwrap();
         assert_eq!(fs::read(&free).unwrap(), b"new");
         // A move, or on a disk that can't, a copy with `from` left.
         let other = dir.path().join("other");
@@ -192,9 +255,48 @@ mod tests {
         fs::write(&from, vec![7u8; 8 << 20]).unwrap();
         let to = Path::new(&small).join("copy");
         let got = copy_into_new(&from, &to);
-        assert!(got.is_err(), "the copy fitted");
+        let Err(failed) = got else {
+            panic!("the copy fitted")
+        };
+        eprintln!(
+            "copy_into_new failed: {} ({:?} left); the export reports: {}",
+            failed.err,
+            failed.left,
+            crate::EngineError::LeftIncomplete {
+                dest: to.clone(),
+                emptied: failed.left == Left::Emptied,
+            }
+        );
+        assert_eq!(failed.left, Left::Emptied);
         assert_eq!(fs::read(&from).unwrap().len(), 8 << 20);
         assert_eq!(fs::metadata(&to).unwrap().len(), 0);
+    }
+
+    /// S2-F2 (R-C7): a failed copy says whether it made its file, so the
+    /// export can name what it left. On Unix a folder opens for reading and
+    /// fails at the first read, after the new file has been made.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_says_whether_it_made_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a folder");
+        fs::create_dir(&folder).unwrap();
+        // Made, then the read failed: emptied and left.
+        let to = dir.path().join("made");
+        let failed = copy_into_new(&folder, &to).unwrap_err();
+        assert_eq!(failed.left, Left::Emptied);
+        assert_eq!(fs::metadata(&to).unwrap().len(), 0);
+        // The name taken first: nothing made, the file there untouched.
+        let taken = dir.path().join("taken");
+        fs::write(&taken, b"theirs").unwrap();
+        let failed = copy_into_new(&folder, &taken).unwrap_err();
+        assert_eq!(failed.left, Left::Nothing);
+        assert_eq!(fs::read(&taken).unwrap(), b"theirs");
+        // No source: nothing made.
+        let none = dir.path().join("none");
+        let failed = copy_into_new(&dir.path().join("missing"), &none).unwrap_err();
+        assert_eq!(failed.left, Left::Nothing);
+        assert!(!none.exists());
     }
 
     #[test]

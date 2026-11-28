@@ -1,7 +1,11 @@
 //! The `--debug` readout (plan, Task 17 step 4): how smoothly the window is
 //! drawing, how long the last photo took from being asked for to being
-//! sharp on screen, and how much tile work the worker did or skipped.
+//! sharp on screen, how much tile work the worker did or skipped, and how
+//! many edits reached the screen in the last second, and whether the fast
+//! display path is on (Task 9).
 
+use crate::view::pacing::EditsDrawn;
+use pe_engine::ScreenPath;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -135,6 +139,34 @@ impl FrameRate {
     }
 }
 
+/// The readout's two lines on edits: those drawn whole (every visible
+/// tile), with how many of them at the coarser level; and, apart, those
+/// drawn with a part that couldn't be drawn, which never count as drawn
+/// (S2-M2-R1).
+pub fn edits_lines(edits: EditsDrawn) -> [String; 2] {
+    [
+        format!(
+            "edits drawn: {} in the last second ({} coarser)",
+            edits.drawn, edits.coarse
+        ),
+        format!(
+            "edits drawn with a part missing: {} in the last second",
+            edits.failed
+        ),
+    ]
+}
+
+/// The readout's line on the fast display path (Task 9): on, or off and
+/// why, for the last tile drawn.
+pub fn screen_line(path: Option<&ScreenPath>) -> String {
+    match path {
+        None => "fast display: not known yet (nothing drawn)".to_string(),
+        Some(ScreenPath::Fast) => "fast display: on".to_string(),
+        Some(ScreenPath::SwitchedOff) => "fast display: off: switched off".to_string(),
+        Some(ScreenPath::Refused(why)) => format!("fast display: off: {why}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +243,38 @@ mod tests {
         assert!(timer.last().is_none());
         timer.frame(t0 + 250 * MS, Some((Path::new("b.tif"), 2)), true);
         assert_eq!(timer.last(), Some((Path::new("b.tif"), 200 * MS)));
+    }
+
+    #[test]
+    fn failed_redraws_have_their_own_line() {
+        let lines = edits_lines(EditsDrawn {
+            drawn: 31,
+            coarse: 12,
+            failed: 4,
+        });
+        assert_eq!(lines[0], "edits drawn: 31 in the last second (12 coarser)");
+        assert_eq!(
+            lines[1],
+            "edits drawn with a part missing: 4 in the last second"
+        );
+    }
+
+    #[test]
+    fn the_screen_line_says_whether_the_fast_path_is_on_and_why_not() {
+        use pe_color::Refusal;
+        assert_eq!(
+            screen_line(None),
+            "fast display: not known yet (nothing drawn)"
+        );
+        assert_eq!(screen_line(Some(&ScreenPath::Fast)), "fast display: on");
+        assert_eq!(
+            screen_line(Some(&ScreenPath::Refused(Refusal::LookupTables))),
+            "fast display: off: the screen's profile uses lookup tables"
+        );
+        assert_eq!(
+            screen_line(Some(&ScreenPath::SwitchedOff)),
+            "fast display: off: switched off"
+        );
     }
 
     #[test]
