@@ -754,3 +754,7 @@ First, three runs each of the new version: `Lots.tif` 28.8, 28.2, 28.6 a second 
 | Histogram `BAD.tif` | 879 to 917 ms | **671 to 683** |
 
 So on the Mac the drag is unchanged (within run-to-run noise), the stage alone 2 to 4% slower, the histogram 22 to 27% quicker. The 45 to 47 `BAD.tif` drags of the first runs did not come back in the side-by-side runs, for either version; they are put down to the machine's state at the time (the same build gave 33.8 to 36.2 a few minutes later), not to the change. No hand check (step 31 asks for none).
+
+## The Google Drive round trip, the Mac's half (28 November)
+
+At `d8cbd19` (release build rebuilt on the Mac). The folder came back by the Drive website (download, unzipped to the Mac Desktop at 11:01; the files' times are the zip's, 28 November 02:59 to 03:00). The three scans are byte-identical to `Lots.tif`, `…HP5_11.tif` and `OK_WITH_NEWTON.tif` (SHA-256). Before opening, the edits files held the PC's state: `120 black and white.tif` Levels gamma **1.50**, `save_count` 132, the master curve point and highlight toning at 100 kept; the 35mm and 120 colour edits as before. **Ste opened all three: Levels showed 1.50, no "this scan has changed", no read-only notice, on any of them.** After: in each edits file only `scan_modified_ms` (now the Mac copy's time) and `save_count` (+1) changed; each new `.bak` is the file as it came from the PC, field for field; no temporary file left; the scans not written. The same as the PC's half. **The Drive round trip passes both ways.**
