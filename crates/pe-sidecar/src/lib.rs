@@ -12,6 +12,7 @@
 
 mod container;
 mod format;
+mod hidden;
 mod migrate;
 mod store;
 
@@ -21,6 +22,7 @@ pub use format::{
     FORMAT_VERSION, MAX_CENTRAL_DIRECTORY_BYTES, MAX_EDIT_JSON_BYTES, MAX_ENTRY_NAME_BYTES,
     MAX_PREVIEW_BYTES, MAX_SAVE_COUNT, MAX_SUPERSEDES, MAX_ZIP_ENTRIES, Sidecar, Version, matches,
 };
+pub use hidden::{create_new_hidden, hide_edits_files_in, is_edits_file_name, is_hidden};
 pub use store::{
     Loaded, SaveStep, fallback_path, find_orphan, load, load_main_only, load_preview, retrying,
     save, save_failing_after_backup_kept_aside, save_failing_at, set_aside, sidecar_path,

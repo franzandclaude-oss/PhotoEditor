@@ -2574,6 +2574,7 @@ dependencies = [
  "base64",
  "blake3",
  "getrandom 0.4.3",
+ "libc",
  "pe-color",
  "pe-engine",
  "pe-io",
@@ -2581,6 +2582,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

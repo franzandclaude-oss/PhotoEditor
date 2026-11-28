@@ -279,3 +279,23 @@ fn a_listing_that_fails_late_is_timed_from_the_failure() {
     strip.follow(Some(&folder), false, true, answered, w.session.worker());
     assert!(!strip.listing());
 }
+
+/// Edits files copied in visible (by the Google Drive website's zip, or
+/// saved before they were hidden) are hidden when the strip lists the
+/// folder; the scans themselves are not (Ste, 28 November).
+#[test]
+fn listing_a_folder_hides_the_edits_files_in_it() {
+    let w = World::new();
+    w.scan("a.tif", 40, 30);
+    let folder = w.scans();
+    let edits = folder.join("a.tif.pedit");
+    std::fs::write(&edits, b"copied in").unwrap();
+    assert!(!pe_sidecar::is_hidden(&edits).unwrap());
+    let mut strip = Strip::default();
+    settle_strip(&mut strip, &w, &folder, Instant::now());
+    assert_eq!(names(&strip), ["a.tif"]);
+    let hides = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(pe_sidecar::is_hidden(&edits).unwrap(), hides);
+    assert!(!pe_sidecar::is_hidden(&folder.join("a.tif")).unwrap());
+    assert_eq!(std::fs::read(&edits).unwrap(), b"copied in");
+}

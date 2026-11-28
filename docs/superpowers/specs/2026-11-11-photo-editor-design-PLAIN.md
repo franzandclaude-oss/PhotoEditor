@@ -46,7 +46,7 @@ Tell me if any are wrong.
    your dust work stays put. A colour version and a black & white version can share the same dust work.
 2. **Each repair is saved two ways:** as instructions (so you can redo or adjust it) and as finished pixels
    (so a repair you approved looks identical forever, on both computers, even after app updates).
-3. **One small edits file sits next to each scan**, for example `Roll 14_19.tif.pedit`. It saves itself as you work.
+3. **One small edits file sits next to each scan**, for example `Roll 14_19.tif.pedit`. It saves itself as you work. *(28 November: the edits files are now hidden, so your folders show only your scans. They are still there, and still travel with the folder.)*
    There's no Save button; **Export** makes finished files. Copy the folder to the other computer and your edits come too.
 4. **A new version starts as a copy of the current one**, repairs included, then goes its own way.
 5. **Undo works while the photo is open.** After you close and reopen, the undo list is gone, but every edit is still there to change.
