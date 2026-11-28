@@ -138,6 +138,10 @@ BAD varies a lot from run to run (43.8 to 53.6) at every size, because its edits
 
 The profile says the time is arithmetic, mostly `pow`: Levels 31.7%, saturation/vibrance 34.0%, balance + encode 15.6%, Curves 7.0%, and only 4.8% for the colour transform and 8-bit quantising. Caching the encoded Levels input would remove at most the balance + encode share, about 15.6% of the drag's CPU (13.7% on the tile threads), and only on steps where just Levels changes; it does nothing for saturation or the other tone steps, and Levels' own `pow` still runs. It is unlikely to lift the five-tool drag from 28.6 to 30 by itself: the Lots drag is paced at two 60 Hz frames per edit (p50 33.3 ms), so 30/s is a ceiling that the rate approaches only when every edit finishes inside its two frames, the shortfall comes from edits slipping by a millisecond or two and from a few five-frame outliers (p99 83 ms), not from the CPU running out, and giving the drag a whole extra core (`--no-histogram`) left the rate unchanged at 28.4 to 28.8. A 15% cut also falls far short of the 40% or so needed to bring the five-tool render under one frame (the Levels-only drag, whose stage costs 40% of the five-tool stage, does reach about 58/s). A cache would also cost memory (the encoded values are 64-bit floats, about 83 MB for this fit view's pixels at full level, and one per tile level), and it would have to give the same output bit for bit. If Billy wants a speed gain on this drag, the larger shares are saturation/vibrance (34%) and Levels' `pow` (31.7%), not block size and not the colour transform; the cheapest next test would still be the outside reviewer's cache, but it should be judged by the p50/p90/p99 edit times and not by the edits-a-second number alone, which moves in steps of two frames. No block size should be kept.
 
+### Outcome (decision 199)
+
+Ste chose to stop at measurement (28 November): no code change, Steps 4 and 5 not done, 28.6 stays accepted (decision 164). See the handover, decision 199.
+
 ### Odd things noticed
 
 - The Mac changed from battery to AC power between the first baseline/profile and the block-size runs; recorded above, no effect seen.

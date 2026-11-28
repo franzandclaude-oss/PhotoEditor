@@ -8,21 +8,22 @@ Read this first on either machine. Started 28 November 2026 with Task 1, on bran
 
 - **Stage 2 is merged into `main`** (`c7e8b63`, 28 November; outside final review 9/10, approved, no conditions). The hidden edits files (decision 198) were merged after it at `71d216e`. Both are in this branch's base.
 - **Stage 3 plan:** at `707dcd3` on this branch. Outside plan review 8/10, targeted revisions S3-P1 to S3-P8; outside recheck **9/10, building can start** (R1 to R3, M1 and M2 folded in with the in-house IH2 findings). Answers: `docs/Reviews/2026-11-28-response-to-stage-3-plan-review.md` and `...-response-to-stage-3-plan-recheck.md` (each with a `-PLAIN`).
-- **Task 1 (the Mac speed follow-up) is under way** (28 November). Step 1 is this handover. Tasks 2 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
+- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. Task 2 is next. Tasks 2 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
 - **Last known test counts:** Mac **1092 passed, 0 failed, 10 ignored** on `main` at `71d216e`. PC **1075 passed, 0 failed, 4 ignored** on the `hidden-edits-files` branch before it merged (the PC's last full run; stage 2's merge point was 1067/0/4 at `b810dda`). The PC has not rerun on `main` since; the merge added no code beyond that branch, so 1075/0/4 is expected there (worked out, not run). A line for each task's counts is added here as tasks finish.
 
 | Task | State |
 |---|---|
-| 1 Mac speed follow-up | Under way: Step 1 (this handover) written; Step 2 (profile) next, with `sample` instead of Instruments (decision below) |
+| 1 Mac speed follow-up | **Closed, decision 199.** Handover `d770642`; profile and block sizes `41c50a6` (results file); no code change |
 | 2 to 17 | Not started |
 
 ## Decisions
 
 Numbering continues from the stage 2 handover's 198.
 
+- **199** (28 November, Task 1, Ste's choice): **the Mac speed follow-up stops at measurement; no code changes.** The profile (`sample`, see the departure below; full figures in `2026-11-28-stage-3-results.md`) puts the Lots five-tool drag's CPU in arithmetic, mostly `pow`: saturation/vibrance 34.0%, Levels 31.7%, balance + encode 15.6%, Curves 7.0%, colour transform and 8-bit quantising 4.8%. The drag is paced at two 60 Hz frames per edit (p50 33.3 ms, p90 about 35, p99 about 83), so 28.6 against 30 is a millisecond or two of slip on some edits, not a shortage of CPU (`--no-histogram` frees a core and changes nothing). Row block sizes 32, 128 and 256 gave identical tiles (blake3 over every fit-view tile) and no gain; **64 stays**. The letter's cache of the encoded Levels input (Step 4) would remove at most the balance + encode share, and only on Levels-only steps, so it was judged unlikely to reach 30 and **was not built**, as the time box allows; Steps 4 and 5 are not done. 28.6 stays accepted (decision 164). Consequence for later tasks: the cache tests the plan has Tasks 5 and 6 extend (`a_change_before_levels_drops_the_reused_input`) do not exist and are not added; `EditDoc::before_levels_key()` is not introduced by Task 1. If a later stage wants this speed, the larger shares are saturation/vibrance and Levels' `pow`, judged by p50/p90/p99 edit times, not edits a second.
+
 **Reserved by the plan, not yet made:**
 
-- **199** Task 1: the Mac speed follow-up's outcome (made in Step 5, whether or not 30 a second is reached).
 - **200** Task 2: format 4 gives formats 2 and 3 no frozen shapes of their own in `migrate` (the plan's reasoning is in Task 2, Step 4).
 - **201** Task 5: the notice when a scan is marked "Raw negative" by hand but lacks SilverFast's raw markers (allowed, with a top-bar notice; see Task 5).
 
@@ -38,7 +39,7 @@ Numbering continues from the stage 2 handover's 198.
 
 Carried over from the stage 2 handover's Open items (only those still open) and the plan's "Open items from stage 2" table:
 
-- **The Mac speed follow-up** (the outside reviewer's letter of 28 November): measure, try block sizes, and reuse the unchanged balance and encode results while Levels is dragged. This is **Task 1**. The Mac's `Lots.tif` five-tool drag is 28.6 a second against 30; decision 164 accepted that, and stage 2's sign-off stands whatever Task 1 finds. Time-boxed: if nothing bit-identical reaches 30, stop and give Ste the numbers.
+- ~~The Mac speed follow-up~~ **Closed** (decision 199): measured; no code change; 28.6 stays accepted. The numbers answer the outside reviewer's letter at the Task 9 milestone review.
 - **Redscale and Cross-processed ticks** in Film Setup (design amended 27 November, not built): Tasks 2 and 3.
 - **A bare file name at start-up** (`pe-app "x.tif"`): the strip never appears. Made absolute with `std::path::absolute` in Task 8 (test `a_relative_start_path_still_lists_the_folder`).
 - **Decision 103's Levels comparison files are not in the repository** (Curves' are, in `spikes/photoshop-curves`). Stays open; not in this plan.

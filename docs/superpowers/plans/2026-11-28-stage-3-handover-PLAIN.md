@@ -10,7 +10,7 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
 
 - **Stage 2 is joined into the main version** (28 November), along with hiding the edits files.
 - **The stage 3 plan is ready.** The outside reviewer rechecked it and gave 9 out of 10: building can start.
-- **Job 1 is under way** (28 November): the Mac speed follow-up. Today's job is just this handover. Jobs 2 to 17 haven't started.
+- **Job 1 is finished** (28 November): the Mac speed follow-up. Billy measured it and you chose to stop there; nothing in the app changed. Job 2 is next.
 - **Last test counts:** the Mac passes 1,092 tests (none fail; 10 are skipped on purpose). The laptop last passed 1,075 (4 skipped), just before the hidden-files change joined the main version. It hasn't rerun since, and should give the same.
 
 ## Your decisions of 28 November, in one place
@@ -25,7 +25,7 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 ## What's still open
 
-- **The Mac speed job** (job 1): the Mac is just under its target (28.6 changes a second against 30). Billy measures where the time goes first, then tries two ideas. If nothing safe reaches 30, he stops and shows you the numbers. Stage 2 stays approved either way.
+- ~~The Mac speed job~~ **Done** (decision 199). The Mac does 28.6 changes a second against 30. Each change already shows within two screen refreshes; it misses 30 only because a few changes run very slightly late. The planned shortcut would have saved too little to reach 30, and the other idea (a different row size) made no difference. You chose to stop and move on; 28.6 stays accepted, as in stage 2.
 - **Redscale and Cross-processed tick boxes** (jobs 2 and 3).
 - **A small fault:** starting the app with a bare file name never shows the thumbnail strip. Fixed in job 8.
 - **Two things kept for later:** the old Levels comparison files from Photoshop were never saved into the project; and the faster-sums idea that was taken out of stage 2 stays out.
