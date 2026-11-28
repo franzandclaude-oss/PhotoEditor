@@ -1,0 +1,11 @@
+# Task 1b: colour pass-through spike. Throwaway; not a workspace member.
+[package]
+name = "colour-passthrough"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+eframe = "=0.37.0"
