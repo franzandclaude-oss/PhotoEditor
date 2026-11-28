@@ -10,7 +10,7 @@ Read this first on either machine. Started 28 November 2026 with Task 1, on bran
 - **Stage 3 plan:** at `707dcd3` on this branch. Outside plan review 8/10, targeted revisions S3-P1 to S3-P8; outside recheck **9/10, building can start** (R1 to R3, M1 and M2 folded in with the in-house IH2 findings). Answers: `docs/Reviews/2026-11-28-response-to-stage-3-plan-review.md` and `...-response-to-stage-3-plan-recheck.md` (each with a `-PLAIN`).
 - **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). Task 3 is next. Tasks 3 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
 - **Last known test counts:** Mac **1092 passed, 0 failed, 10 ignored** on `main` at `71d216e`. PC **1075 passed, 0 failed, 4 ignored** on the `hidden-edits-files` branch before it merged (the PC's last full run; stage 2's merge point was 1067/0/4 at `b810dda`). The PC has not rerun on `main` since; the merge added no code beyond that branch, so 1075/0/4 is expected there (worked out, not run). A line for each task's counts is added here as tasks finish.
-  - After Task 2: Mac **1121 passed, 0 failed, 10 ignored** at `9e9a842`.
+  - After Task 2: Mac **1121 passed, 0 failed, 10 ignored** at `9e9a842`. PC **1103 passed, 0 failed, 4 ignored** at `2309cdb` (code as at `9e9a842`; PC step 33).
 
 | Task | State |
 |---|---|
@@ -76,6 +76,8 @@ When told, the PC runs `git fetch` and checks out `stage-3-negative-conversion`.
 2. fmt, clippy (`-D warnings`), licences, `cargo test --workspace --no-fail-fast`. Expected: no failures; the Mac had 1121/0/10 after Task 2, and the PC usually runs a little fewer and ignores 4. Record the PC's counts (passed/failed/ignored) here and in the results file as "PC step 33", with the commit.
 3. `git diff --exit-code crates/pe-engine/tests/golden/` gives no output.
 4. From now on the PC saves edits files as format 4, which `main` opens read-only. Keep using copies of scans for hand checks until the stage is merged.
+
+**Done on the PC (28 November), at `2309cdb`** (code as at `9e9a842`). fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace --no-fail-fast`: **1103 passed, 0 failed, 4 ignored**, first run. That is the PC's 1075 plus 28, which is the number of `#[test]` functions Tasks 1 and 2 added (none of them Unix-only or ignored); the Mac's gain was 29. `git diff --exit-code crates/pe-engine/tests/golden/` gives no output. The PC is now on this branch and saves format 4.
 
 Any failure: stop and write it down here; do not fix on the PC. Steps are added here as tasks need them (the four gates, the golden checks, and the laptop's speed numbers at the milestones: the end of Task 9, then the build's end). **Until the PC is on this branch, format 4 files from the Mac open read-only there** (see the warning).
 

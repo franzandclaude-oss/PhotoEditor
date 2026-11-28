@@ -17,7 +17,7 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
   - a file made by a future version of the app is always opened read-only, never mistaken for a damaged file (decision 202);
   - the Mac and the laptop do their sums very slightly differently in the last decimal place, so one limit is now read with a tiny allowance, too small to matter, so a file never looks damaged after the Drive round trip (decision 203).
 - **From now on, anything this version saves opens read-only on the laptop** until the laptop switches to this version. Use copies of scans for any hand checks.
-- **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose).
+- **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose). The laptop passes 1,103 (none fail; 4 skipped), which is its old 1,075 plus the 28 new tests.
 
 ## Your decisions of 28 November, in one place
 
@@ -42,4 +42,6 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 **Nothing for jobs 1 and 2.** Both are Mac-only so far. The laptop stays on the main version and keeps working as before.
 
-**Now (PC step 33): switch the laptop to the stage 3 version.** Close the app, then ask Billy on the laptop to "do PC step 33 in the stage 3 handover". It fetches the new version, switches to it, and runs the four checks. It should report no failures. From then on the laptop saves edits in the new layout too, so keep practising on copies of scans. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.
+**Now (PC step 33): switch the laptop to the stage 3 version.** Close the app, then ask Billy on the laptop to "do PC step 33 in the stage 3 handover". It fetches the new version, switches to it, and runs the four checks. It should report no failures. From then on the laptop saves edits in the new layout too, so keep practising on copies of scans.
+
+**Done on the laptop (28 November).** It's on the stage 3 version and all four checks pass: 1,103 tests passed, none failed, 4 skipped. The reference pictures are unchanged. From now on the laptop saves edits in the new layout, so use copies of scans for hand checks. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.

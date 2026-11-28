@@ -148,3 +148,11 @@ Ste chose to stop at measurement (28 November): no code change, Steps 4 and 5 no
 - The histogram thread is busy 100% of the drag (1.3 s per histogram, one waiting at a time), so it holds one of the 10 cores for the whole drag; removing it changes nothing in the rate.
 - One run of the 256 block size showed 714.6 ms for the one-core stage (others 584 to 591 ms); an outside disturbance, not a size effect.
 - The bench prints the rate only to a 0.2 step (5 s drag); the p50 and p90 edit times are the better comparison. For a finer rate, run with `--seconds 20`.
+
+## PC step 33: the PC switches to this branch
+
+28 November, at `2309cdb` (code as at `9e9a842`, after Task 2).
+
+- fmt, clippy (`-D warnings`) and licences pass.
+- `cargo test --workspace --no-fail-fast`: **1103 passed, 0 failed, 4 ignored**, first run (PC 1075/0/4 before stage 3, plus the 28 tests Tasks 1 and 2 added). Mac at the same code: 1121/0/10.
+- Golden images: `git diff --exit-code crates/pe-engine/tests/golden/` gives no output.
