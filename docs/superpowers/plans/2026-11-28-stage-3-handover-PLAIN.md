@@ -1,0 +1,39 @@
+# Stage 3 handover in plain English
+
+The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 November 2026.
+
+## Read this first: edits saved by this version
+
+**From the second job on, anything this version saves can only be opened as read-only by the main version, and by the laptop, until the laptop is switched to this version too.** So until then, practise on copies of your scans, never the real ones. The same goes for the Google Drive round trip. Billy will remind you before it matters.
+
+## Where things stand
+
+- **Stage 2 is joined into the main version** (28 November), along with hiding the edits files.
+- **The stage 3 plan is ready.** The outside reviewer rechecked it and gave 9 out of 10: building can start.
+- **Job 1 is under way** (28 November): the Mac speed follow-up. Today's job is just this handover. Jobs 2 to 17 haven't started.
+- **Last test counts:** the Mac passes 1,092 tests (none fail; 10 are skipped on purpose). The laptop last passed 1,075 (4 skipped), just before the hidden-files change joined the main version. It hasn't rerun since, and should give the same.
+
+## Your decisions of 28 November, in one place
+
+- **All the choices in the plan: yes, as recommended** (18 of them; the plan lists each, and the answer documents say what each reviewer thought).
+- **Auto does the colour only. You trim the border by hand**, as you do in SilverFast today.
+- **Long scans count:** a strip of three 6 x 6 frames, and a six-frame 35 mm strip. They are included in the speed and memory checks.
+
+## One change from the plan
+
+The plan said to measure the Mac's speed with Apple's Instruments tool. That needs the full Xcode, which isn't on the Mac. Billy uses the Mac's built-in `sample` tool instead. It does the same job (it looks, many times a second, at what the computer is busy doing). Nothing else about the job changes.
+
+## What's still open
+
+- **The Mac speed job** (job 1): the Mac is just under its target (28.6 changes a second against 30). Billy measures where the time goes first, then tries two ideas. If nothing safe reaches 30, he stops and shows you the numbers. Stage 2 stays approved either way.
+- **Redscale and Cross-processed tick boxes** (jobs 2 and 3).
+- **A small fault:** starting the app with a bare file name never shows the thumbnail strip. Fixed in job 8.
+- **Two things kept for later:** the old Levels comparison files from Photoshop were never saved into the project; and the faster-sums idea that was taken out of stage 2 stays out.
+- **Your scans for the later jobs** (15, 16, 17): the same frame as an 8-bit SilverFast scan and as an HDRi RAW, a black-and-white 16-bit RAW, a "souped" RAW, a cross-processed scan, **a three-frame 120 RAW strip**, and two or three other scenes. Copy them to both computers by hand. Everything before job 15 uses made-up negatives and your one 35 mm raw sample.
+- **The automatic tests on GitHub** still run only when you ask, and only on Windows.
+
+## What to do on the PC
+
+**Nothing for job 1.** It's Mac-only. The laptop stays on the main version and keeps working as before.
+
+When Billy says so, the laptop switches to the stage 3 version. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.
