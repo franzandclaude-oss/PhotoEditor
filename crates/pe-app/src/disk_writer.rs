@@ -18,7 +18,7 @@ use pe_engine::{EditDoc, EngineError, hash_source, render_preview};
 use pe_io::{JpegWriteOpts, write_jpeg};
 use pe_sidecar::{Sidecar, SidecarError, fallback_path, set_aside, sidecar_path};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -137,7 +137,8 @@ fn folder_refuses_new_files(folder: &Path) -> bool {
         PROBES.fetch_add(1, Ordering::Relaxed)
     );
     let probe = folder.join(name);
-    match OpenOptions::new().write(true).create_new(true).open(&probe) {
+    // Made hidden, like the edits files beside it, for the moment it is there.
+    match pe_sidecar::create_new_hidden(&probe) {
         Ok(file) => {
             drop(file);
             let _ = fs::remove_file(&probe);

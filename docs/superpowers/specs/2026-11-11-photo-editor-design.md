@@ -149,6 +149,7 @@ Rules:
 - The sidecar follows the scan by name. If a scan is renamed or moved without it, the app recognises an orphaned sidecar in the same folder by its fingerprint and offers to re-link it. **(call)**
 - If the scan's folder is read-only, the sidecar goes in the app's data folder, keyed by the scan's location and fingerprint (so it belongs to that one file in that one place), and the user is told. *(Detail amended after the round 2 review, R2-M1.)* **(call)**
 - The format carries a version number and every release must open every older sidecar.
+- **Hidden** *(amended 2026-11-28, Ste: "I just don't like the mess of seeing all the files"; decision 198 in the stage 2 handover)*. Every file of the sidecar family (`.pedit`, `.pedit.bak`, `.pedit.replaced[.n][.bak]`, a save's temporary files) is made with the system's hidden mark (Windows' hidden attribute, the Mac Finder's `UF_HIDDEN` flag); names and place are unchanged, so a copied folder still carries its edits. A mark lost on the way (a Drive zip) is set again when the strip lists the folder. Hiding never stops a save and changes nothing else about the file.
 
 ### 5.2 Heals are stored both as instructions and as pixels **(call)**
 

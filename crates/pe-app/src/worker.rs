@@ -1145,7 +1145,13 @@ impl Worker {
                 self.shared.jobs.spawn(move || {
                     let scans = shared
                         .before_job(JobKind::ListFolder, token)
-                        .and_then(|()| try_list_scans(&folder).map_err(|err| err.to_string()));
+                        .and_then(|()| {
+                            // Edits files that came in visible are hidden
+                            // again (copied by the Drive website's zip, or
+                            // saved before they were hidden).
+                            pe_sidecar::hide_edits_files_in(&folder);
+                            try_list_scans(&folder).map_err(|err| err.to_string())
+                        });
                     lock(&shared.listings).push(Listing {
                         folder,
                         token,

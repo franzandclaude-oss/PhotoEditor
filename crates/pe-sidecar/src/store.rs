@@ -8,11 +8,12 @@ use crate::format::{
     FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar, matches,
     random_hex,
 };
+use crate::hidden::create_new_hidden;
 use crate::{SidecarError, container, migrate};
 use pe_engine::Fingerprint;
 use serde::Deserialize;
 use std::cell::RefCell;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -373,8 +374,9 @@ fn copy_new_from<R: Read>(
     written
 }
 
+/// A new file of the edits family, made hidden (see [`crate::hidden`]).
 fn new_file(to: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(to)
+    create_new_hidden(to)
 }
 
 /// Makes `copy` hold exactly what `source` gives, on the disk.
@@ -682,7 +684,7 @@ fn save_with(
 
     // 1. WriteTemp.
     let temp = with_suffix(path, &format!(".{}.tmp", random_hex(TEMP_HEX_DIGITS / 2)));
-    let file = retrying(|| OpenOptions::new().write(true).create_new(true).open(&temp))?;
+    let file = retrying(|| new_file(&temp))?;
     temps.0.push(temp.clone());
     write_container(file, &json, preview)?;
     if fault == Fault::At(SaveStep::WriteTemp) {
