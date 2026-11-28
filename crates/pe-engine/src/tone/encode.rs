@@ -4,8 +4,6 @@
 
 use std::sync::OnceLock;
 
-use super::power::{power, power_lanes};
-
 /// Where the linear segment meets the power law: the root of
 /// `12.92 a = 1.055 a^(1/2.4) - 0.055`, found by bisection in 40-digit
 /// arithmetic and rounded to f64. The published sRGB text says 0.0031308
@@ -29,79 +27,20 @@ const DECODE_POINTS: usize = 4_097;
 
 /// The sRGB tone curve, applied to working-space (linear ProPhoto) values.
 /// Extended beyond 0..=1: odd-symmetric below 0, the same power law above 1.
-/// Always inlined (decision 196): without it the compiler stopped inlining
-/// this into the tables' fallback once two loops ran in blocks, and the
-/// stage lost ~25 ns a pixel.
-#[inline(always)]
 pub fn encode(linear: f32) -> f32 {
     encode_f64(f64::from(linear)) as f32
 }
 
 /// The inverse of [`encode`], to f32 rounding ([`decode_f64`] is exact to
 /// 1e-12).
-///
-/// Always inlined, as [`encode`] is.
-#[inline(always)]
 pub fn decode(perceptual: f32) -> f32 {
     decode_f64(f64::from(perceptual)) as f32
 }
 
 /// The exact [`encode`] in f64, for the tone stage's Levels and Curves path
 /// (S2-B1-R1): there, rounding the encoding even to f32 can move a pixel
-/// across a black point. Its power is the stage's own (`power`: within 2
-/// f64 step of the system's `powf`, and the same on every machine).
-///
-/// Always inlined, as [`encode`] is.
-#[inline(always)]
+/// across a black point.
 pub fn encode_f64(linear: f64) -> f64 {
-    let a = linear.abs();
-    let e = if a <= LINEAR_END {
-        SLOPE * a
-    } else {
-        SCALE * power(a, 1.0 / GAMMA) - OFFSET
-    };
-    e.copysign(linear)
-}
-
-/// The exact inverse of [`encode_f64`], to 1e-12, its power the stage's
-/// own (within 4 f64 steps of `powf`).
-///
-/// Always inlined, as [`encode`] is.
-#[inline(always)]
-pub fn decode_f64(perceptual: f64) -> f64 {
-    let a = perceptual.abs();
-    let l = if a <= ENCODED_END {
-        a / SLOPE
-    } else {
-        power((a + OFFSET) / SCALE, GAMMA)
-    };
-    l.copysign(perceptual)
-}
-
-/// [`encode_f64`] of each of `linear`, side by side: the same bit for bit.
-#[inline]
-pub(crate) fn encode_f64_lanes<const N: usize>(linear: [f64; N]) -> [f64; N] {
-    let a = linear.map(f64::abs);
-    // Where the linear part applies, the power is worked on 1 and not used.
-    let p = power_lanes(
-        a.map(|a| if a <= LINEAR_END { 1.0 } else { a }),
-        1.0 / GAMMA,
-    );
-    let mut out = [0.0; N];
-    for i in 0..N {
-        let e = if a[i] <= LINEAR_END {
-            SLOPE * a[i]
-        } else {
-            SCALE * p[i] - OFFSET
-        };
-        out[i] = e.copysign(linear[i]);
-    }
-    out
-}
-
-/// [`encode_f64`] with the system's `powf`: the curve as defined, for the
-/// references, so the tests never check the stage's power with itself.
-pub(super) fn encode_by_powf(linear: f64) -> f64 {
     let a = linear.abs();
     let e = if a <= LINEAR_END {
         SLOPE * a
@@ -111,8 +50,8 @@ pub(super) fn encode_by_powf(linear: f64) -> f64 {
     e.copysign(linear)
 }
 
-/// [`decode_f64`] with the system's `powf`, for the references.
-pub(super) fn decode_by_powf(perceptual: f64) -> f64 {
+/// The exact inverse of [`encode_f64`], to 1e-12.
+pub fn decode_f64(perceptual: f64) -> f64 {
     let a = perceptual.abs();
     let l = if a <= ENCODED_END {
         a / SLOPE
@@ -336,23 +275,5 @@ mod tests {
         let linear = SLOPE * LINEAR_END;
         let power = SCALE * LINEAR_END.powf(1.0 / GAMMA) - OFFSET;
         assert!((linear - power).abs() < 1e-15, "{linear} vs {power}");
-    }
-
-    /// The encode's and decode's powers are the stage's own (`power`), not
-    /// the system's: bit for bit what the curve gives with it.
-    #[test]
-    fn the_powers_are_the_stages_own() {
-        use crate::tone::power::power;
-        for x in sweep().chain((0..10_000).map(|i| 1e-3 * f64::from(i) / 9_999.0)) {
-            let a = x.abs();
-            if a > LINEAR_END {
-                let want = (SCALE * power(a, 1.0 / GAMMA) - OFFSET).copysign(x);
-                assert_eq!(encode_f64(x).to_bits(), want.to_bits(), "encode {x}");
-            }
-            if a > ENCODED_END {
-                let want = power((a + OFFSET) / SCALE, GAMMA).copysign(x);
-                assert_eq!(decode_f64(x).to_bits(), want.to_bits(), "decode {x}");
-            }
-        }
     }
 }

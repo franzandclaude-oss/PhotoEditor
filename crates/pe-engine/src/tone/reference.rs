@@ -3,7 +3,7 @@
 //! tests never compare the stage with its own code. For tests only.
 
 use super::colour::{bw_mix, saturate, tone_grey};
-use super::encode::{decode_by_powf, encode_by_powf};
+use super::encode::{decode_f64, encode_f64};
 use super::stage::{Counts, is_gray};
 use super::{Curve, LevelsChannel, Tone, balance_gains};
 
@@ -127,7 +127,7 @@ pub fn reference_tone(tone: &Tone, scan_channels: u8, px: &[f32]) -> Vec<f64> {
         .map(|c| f64::from(px[c]) * f64::from(gains[c]))
         .collect();
     if counts.levels_or_curves() || counts.saturation {
-        let mut enc: Vec<f64> = lin.iter().map(|&x| encode_by_powf(x)).collect();
+        let mut enc: Vec<f64> = lin.iter().map(|&x| encode_f64(x)).collect();
         if counts.levels_or_curves() {
             for (c, e) in enc.iter_mut().enumerate() {
                 *e = reference_channel(tone, &counts, (!gray).then_some(c), *e);
@@ -137,7 +137,7 @@ pub fn reference_tone(tone: &Tone, scan_channels: u8, px: &[f32]) -> Vec<f64> {
             let e = [enc[0] as f32, enc[1] as f32, enc[2] as f32];
             saturate(e, &tone.saturation).map(f64::from).to_vec()
         } else {
-            enc.iter().map(|&e| decode_by_powf(e)).collect()
+            enc.iter().map(|&e| decode_f64(e)).collect()
         };
     }
     if counts.bw {
