@@ -758,3 +758,26 @@ So on the Mac the drag is unchanged (within run-to-run noise), the stage alone 2
 ## The Google Drive round trip, the Mac's half (28 November)
 
 At `d8cbd19` (release build rebuilt on the Mac). The folder came back by the Drive website (download, unzipped to the Mac Desktop at 11:01; the files' times are the zip's, 28 November 02:59 to 03:00). The three scans are byte-identical to `Lots.tif`, `…HP5_11.tif` and `OK_WITH_NEWTON.tif` (SHA-256). Before opening, the edits files held the PC's state: `120 black and white.tif` Levels gamma **1.50**, `save_count` 132, the master curve point and highlight toning at 100 kept; the 35mm and 120 colour edits as before. **Ste opened all three: Levels showed 1.50, no "this scan has changed", no read-only notice, on any of them.** After: in each edits file only `scan_modified_ms` (now the Mac copy's time) and `save_count` (+1) changed; each new `.bak` is the file as it came from the PC, field for field; no temporary file left; the scans not written. The same as the PC's half. **The Drive round trip passes both ways.**
+
+## Decision 196 taken out: S2-FIN1 (Mac, 28 November; decision 197)
+
+At `6435003`. The code under `crates/` is `e71fe9e`'s, plus the reviewer's `review_stage2_final_precision.rs`.
+
+### In plain English
+
+The outside reviewer found that the faster sums could, in one rare setup, turn a pixel that should be black slightly red. Ste chose to take them out. The picture code is back to what the reviewer had passed, the reviewer's two tests pass, and every other check passes. Speed is as before the faster sums: the laptop 18.6 a second on `Lots.tif` (target 15), the Mac about 29.
+
+### Checks
+
+The reviewer's two tests on `a532c53` first: **2 failed** (release), as the review says. After the change: **2 passed**, normal and release. fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace`: **1084 passed, 0 failed, 10 ignored** (raw sum 1085, the child helper as before). Release golden 9 of 9 (`tone_colour.tif` largest difference 1, the rest 0), samples pass, golden files unchanged.
+
+### Speed (`redraw_bench`, full tone, one run each, battery)
+
+| | `Lots.tif` | `BAD.tif` |
+|---|---|---|
+| Drag | 28.6 a second (coarser 33.3 ms) | 38.6 (coarser 20.7 ms) |
+| Full redraw | 120.1 ms | 90.2 ms |
+| Stage alone | 203 ns a pixel | 195 |
+| Histogram | 1345 ms | 805 ms |
+
+The same code as the "before" column of step 31's side-by-side (`Lots.tif` 28.8, `BAD.tif` 35.0 to 35.4, the stage alone 176 to 177 and 167 to 170). The drag and the full redraw agree; the stage alone read higher in this run, which with unchanged code is put down to the machine's state. PC: step 32.
