@@ -256,7 +256,7 @@ On first open, the app classifies the scan and fills in the per-photo **Film set
 
 **B&W:** the same on one channel: base, density, invert, tone curve.
 
-**Film-border trimming:** an auto-detected, user-adjustable trim rectangle that excludes the rebate. It is used both as the default crop and to keep the border out of Auto's statistics.
+**Film-border trimming:** a trim rectangle **set by hand** that excludes the rebate; it is the default crop of a raw scan. Auto never sets it: Auto finds the border only to read the film base and to keep the border and holder out of its statistics, and with a hand trim set it measures inside it. *(Amended 2026-11-28, Ste: Auto does colour only and he trims by hand, as he does in SilverFast instead of its automatic frame. His double exposures overlap frames and he extends 120 frames on purpose, so a scan often has border on its long edges only and picture running off its ends, and where the picture ends is his choice. Long scans, up to a strip of three 6 × 6 frames or six 35 mm frames, are in scope.)*
 
 **Benchmark:** one frame scanned both ways (8-bit SilverFast positive and 64 Bit HDRi RAW; sample still to be supplied). A cross-processed scan is also to be supplied, to check that Auto stays off and the conversion keeps its colour. The conversion must get visibly close to the SilverFast positive from Auto alone and match or beat it after hand adjustment, in the user's judgement. Once this passes, the user switches all new scanning to RAW.
 
@@ -338,7 +338,7 @@ This is a **reduction, not a removal** (accepted in decision #13). It is the lea
 - **Sharpen:** unsharp mask (amount, radius, threshold) on brightness only, applied last, after resize. The panel shows a note when the view is not at 100%.
 - **Resize:** part of export and print (section 6.4), not a change to the document.
 
-Until stage 7 exists there is no free cropping: 90° rotation is available from stage 1 so that scans can be turned the right way up, and the film-border trim rectangle from stage 3 (section 7) already crops raw scans to the frame. **(call)**
+Until stage 7 exists there is no free cropping: 90° rotation is available from stage 1 so that scans can be turned the right way up, and the film-border trim rectangle from stage 3 (section 7, set by hand) already crops raw scans to the frame. **(call)**
 
 ## 11. The app
 
