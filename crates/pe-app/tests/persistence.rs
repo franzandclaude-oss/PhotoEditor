@@ -1593,7 +1593,9 @@ fn a_second_discard_after_a_late_save_changes_nothing() {
     w.act(Action::DiscardUnsaved);
     let after_first = w.turns();
     w.disk.release();
-    w.settle("the save", |w| w.idle());
+    // Wait for the session to take the save's acknowledgement too, not just
+    // for the queue to go idle (outside review, IH-4 follow-up).
+    w.settle("the save", |w| w.idle() && !w.state().dirty());
     w.act(Action::DiscardUnsaved);
 
     assert_eq!(w.turns(), after_first);
