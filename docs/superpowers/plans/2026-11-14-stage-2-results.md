@@ -728,11 +728,11 @@ fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace`: **1072 
 
 ## Step 31: the faster powers on the Mac (28 November)
 
-Branch `stage-2-faster-powers`, at `5b0886c` (code `8474097`). MacBook on battery (98%) throughout.
+Branch `stage-2-faster-powers`, at `5b0886c` (code `8474097`). MacBook on battery (98%) throughout; the version before, run on battery the same way, gave decision 194's figures (`Lots.tif` 28.8 against 29.0 to 29.4, `BAD.tif` 35.0 to 35.4 against 34.8 to 35.2), so the battery did not skew the comparison.
 
 ### In plain English
 
-Everything passes on the Mac, and the pictures are the same as before. **But the Mac draws no faster:** macOS's own power sums were already about as quick as the editor's eight at a time, so dragging on `Lots.tif` stays at about 29 changes a second and on `BAD.tif` about 35. The Mac's sums alone are 2 to 4% slower, too little to show in the drag. **The histogram is a quarter quicker** (`Lots.tif` about 1.1 s instead of 1.45 s, `BAD.tif` 0.68 s instead of 0.9 s). And the Mac and the PC now get exactly the same answers for these sums. The speed-up is the laptop's (18.6 to 26 to 27 a second).
+Everything passes on the Mac, and the pictures are the same as before. **But the Mac draws no faster:** macOS's own power sums were already about as quick as the editor's eight at a time, so dragging on `Lots.tif` stays at about 29 changes a second and on `BAD.tif` about 35. The Mac's sums alone are 2 to 4% slower, too little to show in the drag. **The histogram is a quarter quicker** (`Lots.tif` about 1.1 s instead of 1.45 s, `BAD.tif` 0.68 s instead of 0.9 s). (By design, decision 196, the Mac and the PC now get exactly the same answers for these sums; no test here compares the two machines' bits.) The speed-up is the laptop's (18.6 to 26 to 27 a second).
 
 ### Checks
 
