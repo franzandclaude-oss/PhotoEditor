@@ -385,7 +385,10 @@ fn export_respects_rotation() {
     let f = Fixture::new(64, 40, Depth::U8, Chan::Rgb, Some(&srgb));
     let dest = f.out("out.tif");
     let doc = EditDoc {
-        geometry: Geometry { quarter_turns: 1 },
+        geometry: Geometry {
+            quarter_turns: 1,
+            ..Default::default()
+        },
         ..EditDoc::default()
     };
     let format = ExportFormat::Tiff {
@@ -545,7 +548,10 @@ fn concurrent_exports_to_one_destination() {
     let dest = f.out("out.tif");
     let tiff = spec(TIFF16, ExportSize::Original, OutputProfile::Source);
     let docs = [0u8, 1].map(|quarter_turns| EditDoc {
-        geometry: Geometry { quarter_turns },
+        geometry: Geometry {
+            quarter_turns,
+            ..Default::default()
+        },
         ..EditDoc::default()
     });
     // Both start with the name free. Whichever finishes first is put in

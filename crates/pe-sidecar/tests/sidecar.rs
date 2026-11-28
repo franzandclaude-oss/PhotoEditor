@@ -1400,7 +1400,7 @@ fn each_distinct_profile_is_stored_once() {
     assert_eq!(json.matches(adobe.as_str()).count(), 1);
     assert_eq!(json.matches(srgb.as_str()).count(), 1);
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 3);
+    assert_eq!(value["format_version"], 4);
     assert_eq!(value["profiles"].as_array().unwrap().len(), 2);
 
     let (_dir, path) = place();
@@ -1453,7 +1453,7 @@ fn version_1_json(s: &Sidecar) -> Vec<u8> {
 }
 
 #[test]
-fn a_format_1_file_still_loads_and_is_saved_as_format_3() {
+fn a_format_1_file_still_loads_and_is_saved_as_format_4() {
     let s = five_versions();
     let old = version_1_json(&s);
     // Format 1 really did hold a copy per version.
@@ -1486,7 +1486,7 @@ fn plant_damaged(s: &Sidecar, damage: impl FnOnce(&mut serde_json::Value)) -> Ou
     plant_damaged_as(FORMAT_VERSION, s, damage)
 }
 
-/// `s` stored as format 2 or 3, then changed by `damage` before it is
+/// `s` stored as format 2, 3 or 4, then changed by `damage` before it is
 /// written. Format 2 is format 3 without the tone settings.
 fn plant_damaged_as(
     format: u32,
@@ -1494,7 +1494,10 @@ fn plant_damaged_as(
     damage: impl FnOnce(&mut serde_json::Value),
 ) -> Outcome {
     let mut value: serde_json::Value = serde_json::from_slice(&edit_json(s)).unwrap();
-    assert!(format == 2 || format == 3);
+    assert!((2..=4).contains(&format));
+    if format == 3 {
+        value["format_version"] = 3.into();
+    }
     if format == 2 {
         value["format_version"] = 2.into();
         for version in value["versions"].as_array_mut().unwrap() {
@@ -1520,9 +1523,9 @@ type Damage = Box<dyn FnOnce(&mut serde_json::Value)>;
 #[test]
 fn a_damaged_profile_table_is_refused() {
     let s = five_versions();
-    // Format 2 is read through `migrate`, format 3 directly: both keep
-    // every check.
-    for format in [2, 3] {
+    // Formats 2 and 3 are read through `migrate`, format 4 directly: all
+    // keep every check.
+    for format in [2, 3, 4] {
         // The undamaged file loads, so each refusal below is the damage's.
         assert_eq!(
             plant_damaged_as(format, &s, |_| {}),
@@ -1725,7 +1728,7 @@ fn a_container_with_trailing_bytes_or_none_is_refused() {
 // ---------------------------------------------------- a fixed format 1 file (IH-14)
 
 #[test]
-fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_3() {
+fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_4() {
     // `tests/data/format1_custom_profile.pedit` was written by the code at
     // `6342870`, the commit before format 2, not by today's serialiser:
     // three versions (Adobe RGB from a file turned once; the same, turned
@@ -1764,14 +1767,14 @@ fn a_format_1_file_written_by_the_format_1_code_loads_and_saves_as_format_3() {
     // Format 1 had no tone.
     assert!(s.versions.iter().all(|v| v.doc.tone == Tone::default()));
 
-    // Saved again, it is format 3, with the profile once in the table.
+    // Saved again, it is format 4, with the profile once in the table.
     save(&path, &s, None).unwrap();
     let saved = fs::read(&path).unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
     let mut json = String::new();
     std::io::Read::read_to_string(&mut archive.by_name("edit.json").unwrap(), &mut json).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["format_version"], 3);
+    assert_eq!(value["format_version"], 4);
     assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(load_main_only(&path).unwrap(), s);
 }
@@ -1787,7 +1790,7 @@ fn stored_json(path: &Path) -> serde_json::Value {
 }
 
 #[test]
-fn a_format_2_file_written_by_the_stage_1_code_opens_and_saves_as_format_3() {
+fn a_format_2_file_written_by_the_stage_1_code_opens_and_saves_as_format_4() {
     // `tests/data/format2_stage1.pedit` was written by the stage 1 code (the
     // stage 1 merge, `1266056`), not by today's serialiser: two versions
     // ("Version 1": Adobe RGB from a file, turned once; "Second": sRGB,
@@ -1800,7 +1803,7 @@ fn a_format_2_file_written_by_the_stage_1_code_opens_and_saves_as_format_3() {
         panic!("the stage 1 file did not open")
     };
     assert_eq!(s.format_version, FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 3);
+    assert_eq!(FORMAT_VERSION, 4);
     assert_eq!(s.save_count, 11);
     assert_eq!(s.lineage, "fedcba9876543210fedcba9876543210");
     assert_eq!(s.fingerprint.sample_hash, "f0rmat2f1xture");
@@ -1825,35 +1828,35 @@ fn a_format_2_file_written_by_the_stage_1_code_opens_and_saves_as_format_3() {
     assert_eq!(s.versions[1].doc.input_profile, InputProfileChoice::Srgb);
     assert!(s.versions.iter().all(|v| v.doc.tone == Tone::default()));
 
-    // Saved once: the file says 3 and loads as it was; the backup is the
+    // Saved once: the file says 4 and loads as it was; the backup is the
     // stage 1 file, which still opens.
     save(&path, &s, None).unwrap();
     let value = stored_json(&path);
-    assert_eq!(value["format_version"], 3);
+    assert_eq!(value["format_version"], 4);
     assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
     assert!(value["versions"][0]["doc"]["tone"].is_object());
     assert_eq!(load_main_only(&path).unwrap(), s);
     assert_eq!(stored_json(&bak(&path))["format_version"], 2);
     assert_eq!(load_main_only(&bak(&path)).unwrap(), s);
 
-    // Saved again: the backup is now format 3 too.
+    // Saved again: the backup is now format 4 too.
     let second = next(&s);
     save(&path, &second, None).unwrap();
-    assert_eq!(stored_json(&path)["format_version"], 3);
-    assert_eq!(stored_json(&bak(&path))["format_version"], 3);
+    assert_eq!(stored_json(&path)["format_version"], 4);
+    assert_eq!(stored_json(&bak(&path))["format_version"], 4);
     assert_eq!(load_main_only(&path).unwrap(), second);
     assert_eq!(load_main_only(&bak(&path)).unwrap(), s);
 }
 
 #[test]
-fn format_4_is_too_new() {
-    assert_eq!(FORMAT_VERSION, 3);
+fn format_5_is_too_new() {
+    assert_eq!(FORMAT_VERSION, 4);
     let s = fresh();
     let mut value: serde_json::Value = serde_json::from_slice(&edit_json(&s)).unwrap();
     for (format, want) in [
-        (3, Outcome::Ok(s.clone())),
-        (4, Outcome::TooNew),
+        (4, Outcome::Ok(s.clone())),
         (5, Outcome::TooNew),
+        (6, Outcome::TooNew),
     ] {
         value["format_version"] = format.into();
         let (_dir, path) = place();
@@ -1863,7 +1866,7 @@ fn format_4_is_too_new() {
         )
         .unwrap();
         assert_eq!(outcome(&path), want, "format {format}");
-        if format > 3 {
+        if format > 4 {
             assert!(matches!(load_main_only(&path), Err(SidecarError::TooNew)));
         }
     }

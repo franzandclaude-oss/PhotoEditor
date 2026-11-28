@@ -14,14 +14,14 @@ use crate::SidecarError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, Fingerprint, InputProfileChoice, bounded};
+use pe_engine::{ConversionError, EditDoc, Fingerprint, InputProfileChoice, bounded};
 use pe_io::ExportMeta;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// The most `edit.json` may hold, stored or when read.
 pub const MAX_EDIT_JSON_BYTES: u64 = 16 << 20;
@@ -55,8 +55,8 @@ pub struct Version {
     pub doc: EditDoc,
 }
 
-/// Stored in the file as format 3 (see the module notes); read through
-/// [`crate::load`], which also reads formats 1 and 2.
+/// Stored in the file as format 4 (see the module notes); read through
+/// [`crate::load`], which also reads formats 1 to 3.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sidecar {
     pub format_version: u32,
@@ -143,7 +143,7 @@ impl<V> Stored<V> {
     }
 }
 
-/// A version as formats 2 and 3 store it.
+/// A version as formats 2 to 4 store it.
 #[derive(Serialize, Deserialize)]
 struct StoredVersion {
     name: String,
@@ -199,8 +199,8 @@ impl Serialize for Sidecar {
     }
 }
 
-/// Reads the shape that formats 2 and 3 share, keeping the file's own
-/// `format_version`: [`crate::migrate`] reads format 2 through it. Every
+/// Reads the shape that formats 2 to 4 share, keeping the file's own
+/// `format_version`: [`crate::migrate`] reads formats 2 and 3 through it. Every
 /// reference must name a table entry, every table entry must be used, and
 /// a version holds its profile through the table or not at all. The
 /// profiles and the tone settings themselves are checked by
@@ -297,12 +297,25 @@ impl Sidecar {
     /// - Every version's name has between 1 and 200 characters.
     /// - Every rotation is 0 to 3 quarter turns.
     /// - Every tone keeps the rules of [`pe_engine::Tone::validate`].
+    /// - Every conversion keeps the rules of
+    ///   [`pe_engine::Conversion::validate`]. One whose recipe is newer
+    ///   than this version knows makes the whole file [`SidecarError::TooNew`],
+    ///   whatever else it holds: only a newer version knows its rules.
+    /// - Every trim lies inside the scan (the fingerprint's width and
+    ///   height) and is at least 64 pixels each way.
     /// - Every custom input profile is valid base64 of at most 16 MiB that
     ///   is a usable ICC profile.
     /// - `save_count` is at most [`MAX_SAVE_COUNT`].
     /// - At most [`MAX_SUPERSEDES`] replaced lineages are remembered.
     pub fn validate(&self) -> Result<(), SidecarError> {
-        if self.format_version > FORMAT_VERSION {
+        if self.format_version > FORMAT_VERSION
+            || self.versions.iter().any(|v| {
+                v.doc
+                    .conversion
+                    .as_ref()
+                    .is_some_and(|c| c.validate() == Err(ConversionError::Newer))
+            })
+        {
             return Err(SidecarError::TooNew);
         }
         let shape_ok = self.format_version == FORMAT_VERSION
@@ -321,6 +334,15 @@ impl Sidecar {
             if !(1..=MAX_NAME_CHARS).contains(&name_len)
                 || version.doc.geometry.quarter_turns > 3
                 || version.doc.tone.validate().is_err()
+                || version
+                    .doc
+                    .conversion
+                    .as_ref()
+                    .is_some_and(|conversion| conversion.validate().is_err())
+                || version.doc.geometry.trim.is_some_and(|trim| {
+                    trim.validate(self.fingerprint.width, self.fingerprint.height)
+                        .is_err()
+                })
             {
                 return Err(SidecarError::Corrupt);
             }

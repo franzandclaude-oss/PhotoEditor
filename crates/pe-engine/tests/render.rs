@@ -54,7 +54,10 @@ fn big_cache() -> Arc<TileCache> {
 
 fn turned(quarter_turns: u8) -> EditDoc {
     EditDoc {
-        geometry: Geometry { quarter_turns },
+        geometry: Geometry {
+            quarter_turns,
+            ..Default::default()
+        },
         ..EditDoc::default()
     }
 }

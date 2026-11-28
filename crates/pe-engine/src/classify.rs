@@ -41,5 +41,8 @@ pub fn classify(
         scan_type,
         film,
         souped: folder_default.is_some_and(|setup| setup.souped),
+        // The remembered film does not carry these yet (Task 3).
+        redscale: false,
+        cross_processed: false,
     }
 }

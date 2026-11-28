@@ -14,6 +14,7 @@
 mod bounded;
 mod cache;
 mod classify;
+mod convert;
 mod doc;
 mod error;
 mod export;
@@ -36,6 +37,10 @@ mod tone;
 pub use bounded::bounded;
 pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
+pub use convert::{
+    BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, DENSITY_MAX, MIN_SPAN,
+    RECIPE, V_FLOOR,
+};
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
 pub use export::{
@@ -44,7 +49,7 @@ pub use export::{
     output_pixels, resolve_export, resolve_output_profile, validate_spec,
 };
 pub use fingerprint::Fingerprint;
-pub use geometry::Geometry;
+pub use geometry::{Geometry, MIN_TRIM_SIDE, Trim, TrimError};
 pub use histogram::{CLIP_MARGIN, Clipped, Histogram, Histograms, bin_of, clipped, plain_bin};
 pub use history::History;
 pub use input_profile::{Notice, resolve_effective_input_profile, resolve_input_profile};

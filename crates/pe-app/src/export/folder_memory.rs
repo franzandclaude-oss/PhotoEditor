@@ -102,6 +102,7 @@ mod tests {
                 scan_type: ScanType::DevelopedPositive,
                 film: FilmKind::Slide,
                 souped: true,
+                ..Default::default()
             }),
             ..FolderMemory::default()
         };
@@ -134,6 +135,7 @@ mod tests {
                 scan_type: ScanType::DevelopedPositive,
                 film: FilmKind::Slide,
                 souped: true,
+                ..Default::default()
             }),
             meta: ExportMeta {
                 film_stock: Some("Fujichrome Provia".into()),

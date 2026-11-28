@@ -50,6 +50,7 @@ pub fn before_doc(doc: &EditDoc) -> EditDoc {
         input_profile: doc.input_profile.clone(),
         geometry: doc.geometry.clone(),
         tone: Tone::default(),
+        ..Default::default()
     }
 }
 
@@ -258,13 +259,22 @@ mod tests {
         doc.film.souped = true;
         doc.film.scan_type = ScanType::RawNegative;
         doc.input_profile = InputProfileChoice::AdobeRgb;
-        doc.geometry = Geometry { quarter_turns: 3 };
+        doc.geometry = Geometry {
+            quarter_turns: 3,
+            ..Default::default()
+        };
         doc.tone.levels.master.gamma = 1.7;
         doc.tone.saturation.saturation = 40.0;
         let before = before_doc(&doc);
         assert_eq!(before.film, doc.film);
         assert_eq!(before.input_profile, InputProfileChoice::AdobeRgb);
-        assert_eq!(before.geometry, Geometry { quarter_turns: 3 });
+        assert_eq!(
+            before.geometry,
+            Geometry {
+                quarter_turns: 3,
+                ..Default::default()
+            }
+        );
         assert_eq!(before.tone, pe_engine::Tone::default());
         assert!(before.tone.is_identity(false), "every tone group is off");
     }

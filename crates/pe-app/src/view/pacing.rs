@@ -2288,7 +2288,10 @@ mod tests {
 
         // A turn (which is a new layout).
         let mut doc = (*run.doc).clone();
-        doc.geometry = pe_engine::Geometry { quarter_turns: 1 };
+        doc.geometry = pe_engine::Geometry {
+            quarter_turns: 1,
+            ..Default::default()
+        };
         run.doc = Arc::new(doc);
         next(&mut run, true);
         let (doc3, gen3, _, drawn3) = state(&run);

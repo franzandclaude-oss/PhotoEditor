@@ -959,6 +959,7 @@ mod tests {
             for turns in 0..4u8 {
                 let geometry = Geometry {
                     quarter_turns: turns,
+                    ..Default::default()
                 };
                 let (ow, oh) = geometry.output_size(src_w, src_h);
                 let t = ViewTransform::actual_pixels([ow, oh], [100.0, 100.0]);

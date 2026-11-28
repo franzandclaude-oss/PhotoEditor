@@ -7,8 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::{ColorError, IccProfile};
 use pe_engine::{
-    EditDoc, EngineError, FilmKind, FilmSetup, Geometry, InputProfileChoice, Notice, ScanType,
-    Tone, classify, resolve_input_profile,
+    BaseFrom, Conversion, EditDoc, EngineError, FilmKind, FilmSetup, Geometry, InputProfileChoice,
+    Notice, ScanType, Tone, Trim, classify, resolve_input_profile,
 };
 use pe_io::{Channels, ScanMeta, SilverFastInfo};
 
@@ -36,6 +36,7 @@ fn setup(scan_type: ScanType, film: FilmKind, souped: bool) -> FilmSetup {
         scan_type,
         film,
         souped,
+        ..Default::default()
     }
 }
 
@@ -45,6 +46,7 @@ fn doc(scan_type: ScanType, film: FilmKind, input_profile: InputProfileChoice) -
         input_profile,
         geometry: Geometry::default(),
         tone: Tone::default(),
+        ..Default::default()
     }
 }
 
@@ -427,7 +429,10 @@ fn every_turn_is_a_bijection() {
     }
 
     // Half a turn, and a turn the other way.
-    let half = Geometry { quarter_turns: 2 };
+    let half = Geometry {
+        quarter_turns: 2,
+        ..Default::default()
+    };
     assert_eq!(half.output_size(w, h), (2, 3));
     assert_eq!(half.source_of(0, 0, w, h), (1, 2));
     let ccw = Geometry::default().rotate_ccw();
@@ -436,13 +441,31 @@ fn every_turn_is_a_bijection() {
     assert_eq!(ccw.source_of(2, 1, w, h), (0, 2));
 
     // A value from a damaged file counts as its remainder and never panics.
-    let odd = Geometry { quarter_turns: 5 };
+    let odd = Geometry {
+        quarter_turns: 5,
+        ..Default::default()
+    };
     assert_eq!(odd.output_size(w, h), (3, 2));
     assert_eq!(odd.source_of(0, 0, w, h), (0, 2));
     assert_eq!(odd.rotate_cw().quarter_turns, 2);
-    assert_eq!(Geometry { quarter_turns: 255 }.rotate_cw().quarter_turns, 0);
+    assert_eq!(
+        Geometry {
+            quarter_turns: 255,
+            ..Default::default()
+        }
+        .rotate_cw()
+        .quarter_turns,
+        0
+    );
     // An empty source has no pixels; asking anyway must not overflow.
-    assert_eq!(Geometry { quarter_turns: 1 }.source_of(0, 0, 0, 0), (0, 0));
+    assert_eq!(
+        Geometry {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .source_of(0, 0, 0, 0),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -469,8 +492,12 @@ fn doc_serde_roundtrip() {
                 name: "Scanner – Portra 400.icc".to_string(),
                 icc_base64: STANDARD.encode(IccProfile::adobe_rgb().bytes()).into(),
             },
-            geometry: Geometry { quarter_turns: 3 },
+            geometry: Geometry {
+                quarter_turns: 3,
+                ..Default::default()
+            },
             tone: Tone::default(),
+            conversion: None,
         },
         EditDoc {
             tone: {
@@ -527,13 +554,21 @@ fn doc_json_shape_is_pinned() {
             name: "a.icc".to_string(),
             icc_base64: "QUJD".into(),
         },
-        geometry: Geometry { quarter_turns: 1 },
+        geometry: Geometry {
+            quarter_turns: 1,
+            ..Default::default()
+        },
         tone: Tone::default(),
+        conversion: None,
     };
     let want = serde_json::json!({
-        "film": { "scan_type": "RawNegative", "film": "BwNegative", "souped": false },
+        "film": {
+            "scan_type": "RawNegative", "film": "BwNegative", "souped": false,
+            "redscale": false, "cross_processed": false
+        },
         "input_profile": { "Custom": { "name": "a.icc", "icc_base64": "QUJD" } },
-        "geometry": { "quarter_turns": 1 },
+        "geometry": { "quarter_turns": 1, "trim": null },
+        "conversion": null,
         "tone": {
             "balance": { "on": true, "temperature": 0.0, "tint": 0.0 },
             "levels": {
@@ -562,6 +597,74 @@ fn doc_json_shape_is_pinned() {
         }
     });
     assert_eq!(serde_json::to_value(&doc).unwrap(), want);
+
+    // Format 4's additions, set.
+    let conversion = Conversion::neutral([0.9, 0.7, 0.5], BaseFrom::Border);
+    let full = EditDoc {
+        film: FilmSetup {
+            redscale: true,
+            cross_processed: true,
+            ..doc.film.clone()
+        },
+        geometry: Geometry {
+            quarter_turns: 0,
+            trim: Some(Trim {
+                x0: 1,
+                y0: 2,
+                x1: 100,
+                y1: 200,
+            }),
+        },
+        conversion: Some(conversion),
+        ..EditDoc::default()
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    assert_eq!(value["film"]["redscale"], true);
+    assert_eq!(value["film"]["cross_processed"], true);
+    assert_eq!(
+        value["geometry"]["trim"],
+        serde_json::json!({ "x0": 1, "y0": 2, "x1": 100, "y1": 200 })
+    );
+    assert_eq!(
+        value["conversion"],
+        serde_json::json!({
+            "recipe": 1,
+            "on": true,
+            "base": [0.9f32, 0.7f32, 0.5f32],
+            "base_from": "Border",
+            "shadows": [0.1f32, 0.1f32, 0.1f32],
+            "highlights": [2.0, 2.0, 2.0],
+            "shadow_balance": [0.0, 0.0, 0.0],
+            "highlight_balance": [0.0, 0.0, 0.0],
+            "exposure": 0.0,
+            "contrast": 0.0
+        })
+    );
+    assert_eq!(serde_json::from_value::<EditDoc>(value).unwrap(), full);
+    for (from, name) in [
+        (BaseFrom::Default, "Default"),
+        (BaseFrom::Border, "Border"),
+        (BaseFrom::Roll, "Roll"),
+        (BaseFrom::Estimated, "Estimated"),
+        (BaseFrom::Picked, "Picked"),
+        (BaseFrom::Preset, "Preset"),
+    ] {
+        assert_eq!(serde_json::to_value(from).unwrap(), serde_json::json!(name));
+    }
+    assert!(!FilmSetup::default().colour_intended());
+    for (souped, redscale, cross_processed) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let setup = FilmSetup {
+            souped,
+            redscale,
+            cross_processed,
+            ..FilmSetup::default()
+        };
+        assert!(setup.colour_intended());
+    }
 
     let auto = serde_json::to_value(InputProfileChoice::Auto).unwrap();
     assert_eq!(auto, serde_json::json!("Auto"));
@@ -599,8 +702,12 @@ fn doc_reads_older_and_newer_files() {
         EditDoc {
             film: setup(ScanType::RawPositive, FilmKind::Slide, true),
             input_profile: InputProfileChoice::AdobeRgb,
-            geometry: Geometry { quarter_turns: 2 },
+            geometry: Geometry {
+                quarter_turns: 2,
+                ..Default::default()
+            },
             tone: Tone::default(),
+            conversion: None,
         }
     );
 
@@ -612,8 +719,12 @@ fn doc_reads_older_and_newer_files() {
         EditDoc {
             film: setup(ScanType::DevelopedPositive, FilmKind::ColourNegative, false),
             input_profile: InputProfileChoice::Auto,
-            geometry: Geometry { quarter_turns: 0 },
+            geometry: Geometry {
+                quarter_turns: 0,
+                ..Default::default()
+            },
             tone: Tone::default(),
+            conversion: None,
         }
     );
     let partial: EditDoc =
@@ -637,6 +748,7 @@ fn output_of_undoes_source_of() {
     for turns in 0..4u8 {
         let geometry = Geometry {
             quarter_turns: turns,
+            ..Default::default()
         };
         let (ow, oh) = geometry.output_size(w, h);
         for y in 0..oh {

@@ -10,7 +10,7 @@ use crate::save_queue::{Baseline, PreviewSource, SaveAck, SaveRequest};
 use crate::worker::PhotoId;
 use pe_engine::{
     EditDoc, FilmSetup, Fingerprint, History, InputProfileChoice, ScanHeader, ScanType,
-    SourceStamp, classify,
+    SourceStamp, Trim, classify,
 };
 use pe_io::ExportMeta;
 use pe_sidecar::{Loaded, Sidecar, SidecarError, fallback_path, sidecar_path};
@@ -659,9 +659,10 @@ impl PhotoState {
         self.history().current()
     }
 
-    /// Changes the current version's document. The tone is made valid
-    /// first (R-C5), so a value that isn't a number can neither be kept
-    /// nor make every edit look like a change. A change that changes
+    /// Changes the current version's document. The tone, the conversion and
+    /// the trim are made valid first (R-C5), so a value that isn't a number
+    /// can neither be kept nor make every edit look like a change, and no
+    /// edit can leave a document that a save refuses. A change that changes
     /// nothing is not an edit.
     pub fn edit(&mut self, f: impl FnOnce(&mut EditDoc)) {
         self.apply_edit(f, |history, doc| history.commit(doc));
@@ -678,6 +679,14 @@ impl PhotoState {
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
         doc.tone.make_valid();
+        if let Some(conversion) = &mut doc.conversion {
+            conversion.make_valid();
+        }
+        doc.geometry.trim = Trim::make_valid(
+            doc.geometry.trim,
+            self.fingerprint.width,
+            self.fingerprint.height,
+        );
         if doc != **self.doc() {
             self.tone_edited |= doc.tone != self.doc().tone;
             commit(self.history_mut(), doc);

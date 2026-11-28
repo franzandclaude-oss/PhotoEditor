@@ -199,7 +199,11 @@ fn parse<R: Read + Seek>(mut reader: R) -> Result<Sidecar, SidecarError> {
     } else {
         migrate::read_older(&json, from).ok_or(SidecarError::Corrupt)?
     };
-    sidecar.validate().map_err(|_| SidecarError::Corrupt)?;
+    // A conversion made by a newer version is `TooNew`, not damage.
+    sidecar.validate().map_err(|err| match err {
+        SidecarError::TooNew => SidecarError::TooNew,
+        _ => SidecarError::Corrupt,
+    })?;
     let mut sidecar = sidecar;
     sidecar.share_profiles();
     Ok(sidecar)

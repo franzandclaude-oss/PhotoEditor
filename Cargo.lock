@@ -2578,6 +2578,7 @@ dependencies = [
  "pe-color",
  "pe-engine",
  "pe-io",
+ "pe-testkit",
  "serde",
  "serde_json",
  "tempfile",

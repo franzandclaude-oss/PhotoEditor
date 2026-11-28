@@ -6,6 +6,7 @@
 //! default, and a field this version does not know is ignored. Names of
 //! fields and variants are part of the file format.
 
+use crate::convert::Conversion;
 use crate::geometry::Geometry;
 use crate::tone::Tone;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,18 @@ pub struct FilmSetup {
     pub film: FilmKind,
     /// The film was soaked ("souped") before development.
     pub souped: bool,
+    /// The film was redscaled. Added in format 4 of the edits file.
+    pub redscale: bool,
+    /// The film was cross-processed. Added in format 4 of the edits file.
+    pub cross_processed: bool,
+}
+
+impl FilmSetup {
+    /// Souped, redscaled or cross-processed: the film's colour is meant.
+    /// No alignment by Auto on open; a notice says why.
+    pub fn colour_intended(&self) -> bool {
+        self.souped || self.redscale || self.cross_processed
+    }
 }
 
 /// Which colour profile the scan's samples are read with.
@@ -75,6 +88,9 @@ pub struct EditDoc {
     pub geometry: Geometry,
     /// Added in format 3 of the edits file; earlier files have the default.
     pub tone: Tone,
+    /// The negative conversion; `None` until it has been worked out. Added
+    /// in format 4 of the edits file; earlier files have none.
+    pub conversion: Option<Conversion>,
 }
 
 impl EditDoc {

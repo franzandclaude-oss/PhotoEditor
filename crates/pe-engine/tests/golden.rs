@@ -109,8 +109,10 @@ fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
         input_profile: InputProfileChoice::Auto,
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
+            ..Default::default()
         },
         tone: case.tone.clone(),
+        conversion: None,
     };
     let (_, notice) = resolve_input_profile(&scan.meta, channels, &doc).unwrap();
     assert_eq!(notice, case.notice, "{}", case.golden);
@@ -689,8 +691,10 @@ fn identity_outputs(
         input_profile: InputProfileChoice::Auto,
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
+            ..Default::default()
         },
         tone: tone.clone(),
+        conversion: None,
     };
     let label = |what: &str| format!("{} {width}x{height} {what}", case.golden);
     let mut out = Vec::new();
@@ -902,8 +906,10 @@ fn case_scan(case: &Case, (width, height): (u32, u32), dir: &Path) -> (pe_engine
         input_profile: InputProfileChoice::Auto,
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
+            ..Default::default()
         },
         tone: case.tone.clone(),
+        conversion: None,
     };
     (scan, doc)
 }
