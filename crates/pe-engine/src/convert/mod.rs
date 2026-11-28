@@ -27,6 +27,13 @@ pub const BALANCE_DENSITY: f32 = 0.2;
 /// which is what the densest input reaches.
 pub const V_FLOOR: f64 = 0.5 / 65535.0;
 
+/// How far past [`Conversion::reachable_density`] a white may be read. Covers
+/// last-bit differences between the platforms' `log10` (a white capped at the
+/// reach on one computer must not read as past it on another); far below the
+/// 0.001 read grid, so a white a real step past the reach is still refused.
+/// `make_valid` still caps strictly at the reach.
+pub const REACH_SLACK: f64 = 1.0e-12;
+
 /// Read grid for the film base: values are compared in steps of this much.
 const BASE_GRID: f64 = 1.0e4;
 /// Read grid for densities.
@@ -205,8 +212,8 @@ impl Conversion {
     /// balances applied: black not below zero and white at least
     /// [`MIN_SPAN`] above it, both compared on the read grid (steps of
     /// 0.001, rounded: a value the grid cannot tell from the limit passes,
-    /// and nothing has to sit on the grid); and white **exactly** no denser
-    /// than [`Conversion::reachable_density`], with no tolerance, because a
+    /// and nothing has to sit on the grid); and white no denser than
+    /// [`Conversion::reachable_density`] (plus [`REACH_SLACK`], and no read grid), because a
     /// white past it is a white no input can reach.
     fn check_ends(&self, c: usize) -> Result<(), ConversionError> {
         let channel = CHANNELS[c];
@@ -217,7 +224,7 @@ impl Conversion {
         if grid_steps(lo, hi, DENSITY_GRID) < grid_steps(0.0, f64::from(MIN_SPAN), DENSITY_GRID) {
             return Err(ConversionError::Span { channel });
         }
-        if hi > self.reachable_density(c) {
+        if hi > self.reachable_density(c) + REACH_SLACK {
             return Err(ConversionError::Unreachable { channel });
         }
         Ok(())

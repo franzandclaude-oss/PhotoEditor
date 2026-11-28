@@ -5,8 +5,8 @@
 //! (reserved for stage 4) and `preview.jpg` when there is one.
 
 use crate::format::{
-    FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar, matches,
-    random_hex,
+    FORMAT_VERSION, MAX_EDIT_JSON_BYTES, MAX_PREVIEW_BYTES, MAX_ZIP_ENTRIES, Sidecar,
+    has_newer_recipe, matches, random_hex,
 };
 use crate::hidden::create_new_hidden;
 use crate::{SidecarError, container, migrate};
@@ -191,6 +191,11 @@ fn parse<R: Read + Seek>(mut reader: R) -> Result<Sidecar, SidecarError> {
     }
     // Not greater than FORMAT_VERSION, so it fits.
     let from = probe.format_version as u32;
+    // A conversion of a newer recipe is found before the full read, which
+    // may not be able to parse what a newer version wrote.
+    if from == FORMAT_VERSION && has_newer_recipe(&json) {
+        return Err(SidecarError::TooNew);
+    }
     let sidecar: Sidecar = if from == FORMAT_VERSION {
         // Read straight into its own shape: fields this version does not
         // know are skipped without being held in memory, so a small file

@@ -153,6 +153,47 @@ struct StoredVersion {
     profile: Option<usize>,
 }
 
+/// Whether any version's `doc.conversion.recipe` is above what this version
+/// knows, found **before** the full read: a file from a newer version may
+/// hold things this one cannot parse (a new variant, a changed type), and
+/// must still be "made by a newer version", not damaged, so that its backup
+/// is not taken for it. Everything but the recipes is ignored; the versions
+/// are bounded as in the full read; a missing or null conversion or recipe
+/// says nothing. A file this cannot make sense of says nothing either, and
+/// the full read decides.
+pub(crate) fn has_newer_recipe(json: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Recipe {
+        #[serde(default)]
+        recipe: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        conversion: Option<Recipe>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        #[serde(default)]
+        doc: Option<Doc>,
+    }
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default, deserialize_with = "up_to_versions")]
+        versions: Vec<Item>,
+    }
+    serde_json::from_slice::<Probe>(json).is_ok_and(|probe| {
+        probe.versions.iter().any(|version| {
+            version
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.conversion.as_ref())
+                .and_then(|conversion| conversion.recipe)
+                .is_some_and(|recipe| recipe > u64::from(pe_engine::RECIPE))
+        })
+    })
+}
+
 impl Serialize for Sidecar {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut profiles: Vec<Arc<str>> = Vec::new();

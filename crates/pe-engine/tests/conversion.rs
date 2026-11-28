@@ -5,7 +5,8 @@
 #![allow(clippy::unwrap_used)]
 
 use pe_engine::{
-    BASE_MIN, BaseFrom, Conversion, ConversionError, DENSITY_MAX, MIN_SPAN, RECIPE, Trim, V_FLOOR,
+    BASE_MIN, BaseFrom, Conversion, ConversionError, DENSITY_MAX, MIN_SPAN, REACH_SLACK, RECIPE,
+    Trim, V_FLOOR,
 };
 
 /// A small fixed-seed generator (splitmix64); the workspace has no `rand`.
@@ -310,6 +311,61 @@ fn reachability_is_exact_not_on_the_read_grid() {
             assert!(up.effective_ends(ch).1 > up.reachable_density(ch));
         }
     }
+}
+
+/// A conversion whose white (no balance on the black) lies `past` above the
+/// reach, found by searching bases and balances: the white's f32 steps are
+/// far coarser than the slack. `past` is in `(lo, hi]`.
+fn white_past_reach(lo: f64, hi: f64) -> Conversion {
+    let mut rng = Rng(0x5EAC_4001);
+    for _ in 0..40_000_000 {
+        let base = 10f64.powf(-4.0 * rng.unit()) as f32;
+        let balance = ((rng.unit() * 2.0 - 1.0) * 100.0) as f32;
+        let mut c = Conversion {
+            base: [base; 3],
+            highlight_balance: [balance; 3],
+            ..Conversion::default()
+        };
+        let reach = c.reachable_density(0);
+        c.highlights = [(reach - f64::from(balance) / 100.0 * 0.2) as f32; 3];
+        for _ in 0..3 {
+            let past = c.effective_ends(0).1 - reach;
+            if past > lo && past <= hi {
+                return c;
+            }
+            c.highlights = [c.highlights[0].next_up(); 3];
+        }
+    }
+    panic!("no white found between {lo} and {hi} past the reach");
+}
+
+#[test]
+fn reach_is_read_with_a_tiny_margin_only() {
+    // Platforms' log10 can differ in the last bit: a white that far past the
+    // reach is still read.
+    let c = white_past_reach(2.0e-13, 8.0e-13);
+    assert!(c.effective_ends(0).1 > c.reachable_density(0));
+    c.validate().unwrap();
+    // `make_valid` leaves what `validate` accepts alone.
+    let mut made = c.clone();
+    made.make_valid();
+    assert_eq!(made, c);
+    // 1e-9 past is refused, and pulled in strictly.
+    let c = white_past_reach(1.0e-9, 1.0e-8);
+    assert!(matches!(
+        c.validate(),
+        Err(ConversionError::Unreachable { .. })
+    ));
+    let mut made = c;
+    made.make_valid();
+    made.validate().unwrap();
+    for ch in 0..3 {
+        assert!(made.effective_ends(ch).1 <= made.reachable_density(ch));
+    }
+    let once = made.clone();
+    made.make_valid();
+    assert_eq!(made, once);
+    const { assert!(REACH_SLACK <= 1.0e-12) };
 }
 
 #[test]

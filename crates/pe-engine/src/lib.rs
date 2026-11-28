@@ -39,7 +39,7 @@ pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use convert::{
     BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, DENSITY_MAX, MIN_SPAN,
-    RECIPE, V_FLOOR,
+    REACH_SLACK, RECIPE, V_FLOOR,
 };
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;

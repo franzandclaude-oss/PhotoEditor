@@ -479,6 +479,48 @@ fn a_newer_recipe_opens_read_only() {
 }
 
 #[test]
+fn a_newer_recipe_is_found_before_the_full_read() {
+    use serde_json::json;
+    // A future file the full read cannot parse is still "made by a newer
+    // version", not damaged: it must not fall back to the backup either.
+    for (why, conversion) in [
+        (
+            "an unknown base_from",
+            json!({"recipe": 2, "base_from": "Scanner"}),
+        ),
+        ("recipe 300", json!({"recipe": 300})),
+        (
+            "a changed field type",
+            json!({"recipe": 2, "base": {"red": 1.0}}),
+        ),
+    ] {
+        let mut value = format_4_json();
+        value["versions"][1]["doc"]["conversion"] = conversion;
+        assert!(
+            matches!(read_json(&value), Err(SidecarError::TooNew)),
+            "{why}"
+        );
+    }
+    // Recipe 0 stays damaged.
+    let mut value = format_4_json();
+    value["versions"][0]["doc"]["conversion"] = json!({"recipe": 0});
+    assert!(matches!(read_json(&value), Err(SidecarError::Corrupt)));
+
+    // Next to a valid backup, `load` says TooNew and does not recover it.
+    let (_dir, path) = place();
+    let s = stage_2_file();
+    save(&path, &s, None).unwrap();
+    let mut next = s.clone();
+    next.save_count += 1;
+    save(&path, &next, None).unwrap();
+    assert!(bak(&path).exists());
+    let mut value = format_4_json();
+    value["versions"][0]["doc"]["conversion"] = json!({"recipe": 2, "base_from": "Scanner"});
+    fs::write(&path, zip_with(&serde_json::to_vec(&value).unwrap())).unwrap();
+    assert!(matches!(load(&path), Err(SidecarError::TooNew)));
+}
+
+#[test]
 fn a_saved_conversion_and_trim_load_back_equal() {
     let mut s = stage_2_file();
     let mut conversion = Conversion::neutral([0.8, 0.6, 0.4], BaseFrom::Border);
@@ -535,7 +577,10 @@ fn reachability_survives_saving_and_reopening() {
         for ch in 0..3 {
             let (lo, hi) = loaded.effective_ends(ch);
             assert!(hi <= loaded.reachable_density(ch));
-            assert!((loaded.reachable_density(ch) - lo) / (hi - lo) >= 1.0);
+            // The densest input (a value of V_FLOOR), worked out here from the
+            // base, reaches white.
+            let d = f64::from(loaded.base[ch]).log10() - pe_engine::V_FLOOR.log10();
+            assert!((d - lo) / (hi - lo) >= 1.0 - 1e-12, "channel {ch}");
         }
     }
 }
