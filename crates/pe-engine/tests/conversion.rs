@@ -404,7 +404,10 @@ fn every_conversion_the_editor_can_make_is_valid() {
             for exposure in exposures.clone().step_by(6) {
                 for contrast in integers.clone().step_by(25) {
                     for sb in integers.clone() {
-                        for hb in integers.clone().step_by(7) {
+                        for hb in integers
+                            .clone()
+                            .filter(|n| (n + 100.0) % 7.0 == 0.0 || *n == 100.0)
+                        {
                             let mut c = Conversion {
                                 base: [base; 3],
                                 shadows: [shadows; 3],
@@ -426,6 +429,33 @@ fn every_conversion_the_editor_can_make_is_valid() {
                             assert_eq!(c.highlight_balance, [-hb, hb, hb]);
                         }
                     }
+                }
+            }
+        }
+    }
+    // Every step of each balance, alone, in each channel and at both ends of
+    // the base range.
+    for base in [BASE_MIN, 1.0] {
+        for channel in 0..3 {
+            for step in integers.clone() {
+                for (shadow, white) in [(true, false), (false, true)] {
+                    let mut c = Conversion {
+                        base: [base; 3],
+                        ..Conversion::default()
+                    };
+                    if shadow {
+                        c.shadow_balance[channel] = step;
+                    }
+                    if white {
+                        c.highlight_balance[channel] = step;
+                    }
+                    let want = c.clone();
+                    c.make_valid();
+                    c.validate().unwrap_or_else(|e| {
+                        panic!("channel {channel} balance {step} (shadow {shadow}): {e}")
+                    });
+                    assert_eq!(c.shadow_balance, want.shadow_balance);
+                    assert_eq!(c.highlight_balance, want.highlight_balance);
                 }
             }
         }

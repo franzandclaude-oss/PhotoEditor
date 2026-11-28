@@ -265,10 +265,10 @@ fn conversion_values_out_of_range_make_the_file_corrupt() {
             }),
         ),
         (
-            "span under the least".into(),
+            "one channel's span under the least".into(),
             damaging(|v| {
                 conversion_of(v)["shadows"] = json!([0.1, 0.1, 0.1]);
-                conversion_of(v)["highlights"] = json!([0.1, 0.12, 2.0]);
+                conversion_of(v)["highlights"] = json!([2.0, 0.12, 2.0]);
             }),
         ),
         (
@@ -341,6 +341,59 @@ fn conversion_values_out_of_range_make_the_file_corrupt() {
             "{why}: {:?}",
             load_main_only(&path).map(|_| ())
         );
+    }
+}
+
+#[test]
+fn an_empty_conversion_in_a_format_4_file_reads_as_the_default() {
+    let mut value = format_4_json();
+    value["versions"][0]["doc"]["conversion"] = serde_json::json!({});
+    let s = read_json(&value).unwrap();
+    assert_eq!(s.versions[0].doc.conversion, Some(Conversion::default()));
+    s.validate().unwrap();
+    // And it saves and reads back.
+    let (_dir, path) = place();
+    save(&path, &s, None).unwrap();
+    assert_eq!(load_main_only(&path).unwrap(), s);
+}
+
+#[test]
+fn invalid_new_fields_in_a_format_3_file_are_reset_before_any_check() {
+    use serde_json::json;
+    // The scan is 160 x 128.
+    for (why, field, value) in [
+        ("base 0", "conversion", json!({"base": [0.0, 1.0, 1.0]})),
+        ("newer recipe", "conversion", json!({"recipe": 2})),
+        ("recipe 0", "conversion", json!({"recipe": 0})),
+        (
+            "white past reach",
+            "conversion",
+            json!({"base": [1.0e-4, 1.0e-4, 1.0e-4], "highlights": [1.1179, 1.1179, 1.1179]}),
+        ),
+        (
+            "trim past the scan",
+            "trim",
+            json!({"x0": 0, "y0": 0, "x1": 500, "y1": 500}),
+        ),
+        (
+            "trim of zero size",
+            "trim",
+            json!({"x0": 5, "y0": 5, "x1": 5, "y1": 5}),
+        ),
+    ] {
+        for version in [0, 1] {
+            let mut file = format_4_json();
+            file["format_version"] = 3.into();
+            let doc = file["versions"][version]["doc"].as_object_mut().unwrap();
+            if field == "conversion" {
+                doc.insert("conversion".into(), value.clone());
+            } else {
+                doc["geometry"]["trim"] = value.clone();
+            }
+            let s = read_json(&file).unwrap_or_else(|e| panic!("{why} (version {version}): {e}"));
+            assert_eq!(s.versions[version].doc.conversion, None, "{why}");
+            assert_eq!(s.versions[version].doc.geometry.trim, None, "{why}");
+        }
     }
 }
 
