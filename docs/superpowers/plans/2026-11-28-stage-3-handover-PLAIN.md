@@ -42,4 +42,4 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 **Nothing for jobs 1 and 2.** Both are Mac-only so far. The laptop stays on the main version and keeps working as before.
 
-When Billy says so, the laptop switches to the stage 3 version. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.
+**Now (PC step 33): switch the laptop to the stage 3 version.** Close the app, then ask Billy on the laptop to "do PC step 33 in the stage 3 handover". It fetches the new version, switches to it, and runs the four checks. It should report no failures. From then on the laptop saves edits in the new layout too, so keep practising on copies of scans. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.

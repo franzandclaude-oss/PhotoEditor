@@ -69,7 +69,15 @@ Carried over from the stage 2 handover's Open items (only those still open) and 
 
 **Nothing to do for Tasks 1 and 2.** Both are Mac-only so far. The PC stays on `main`, up to date (`git pull`), and keeps working as before: its stage 2 build opens every file this build has not yet touched.
 
-When told, the PC runs `git fetch` and checks out `stage-3-negative-conversion`. Steps are added here as tasks need them (the four gates, the golden checks, and the laptop's speed numbers at the milestones: the end of Task 9, then the build's end). **Until the PC is on this branch, format 4 files from the Mac open read-only there** (see the warning).
+When told, the PC runs `git fetch` and checks out `stage-3-negative-conversion`.
+
+**PC step 33 (Ste, 28 November: now): switch to this branch and run the gates.**
+1. Close the app. `git fetch`, `git checkout stage-3-negative-conversion`, `git pull`.
+2. fmt, clippy (`-D warnings`), licences, `cargo test --workspace --no-fail-fast`. Expected: no failures; the Mac had 1121/0/10 after Task 2, and the PC usually runs a little fewer and ignores 4. Record the PC's counts (passed/failed/ignored) here and in the results file as "PC step 33", with the commit.
+3. `git diff --exit-code crates/pe-engine/tests/golden/` gives no output.
+4. From now on the PC saves edits files as format 4, which `main` opens read-only. Keep using copies of scans for hand checks until the stage is merged.
+
+Any failure: stop and write it down here; do not fix on the PC. Steps are added here as tasks need them (the four gates, the golden checks, and the laptop's speed numbers at the milestones: the end of Task 9, then the build's end). **Until the PC is on this branch, format 4 files from the Mac open read-only there** (see the warning).
 
 ## Keyboard shortcuts
 
