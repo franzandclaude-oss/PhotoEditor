@@ -668,3 +668,89 @@ On the laptop, on the version with the export-preset fix: every check passes (10
 | Full redraw `BAD.tif` | | 92.1 to 93.6 (the stage 85%) |
 
 No hand check (the panel names were Ste's on the Mac; decision 194 changes no pixel).
+
+## The stage's own power, eight side by side (PC, 27 November; decision 196)
+
+Branch `stage-2-faster-powers`, at `8474097`; not merged into `stage-2-tone-colour`.
+
+### In plain English
+
+The editor used to ask Windows (or macOS) for each "power" sum, about seven times a pixel. It now does them itself, eight at a time, so the processor can work on several at once. Dragging a slider with five tools on `Lots.tif` now redraws **26 to 27 times a second on the laptop (was 18.6)**: each change shows in 2 screen frames instead of 3. `BAD.tif` was already at 2 frames and stays at 28.5. The histogram is quicker too. The answers are within a few parts in ten million billion of the system's, the check pictures come out as before, and the Mac and the PC now give exactly the same answers.
+
+### Where the time went (scratch `stagebench`: the stage alone, one core, synthetic pixels, runs interleaved)
+
+The first runs were thrown away: the laptop had gone onto battery and was running at half speed (everything, the no-tone redraw too, took twice as long). On mains power two repeated runs agreed within 1%:
+
+| Part of the full tone | ns a pixel |
+|---|---|
+| All of it | 314 |
+| The encode's three powers | 68 |
+| Levels' four gamma powers | 70 |
+| Saturation and vibrance | 144 (vibrance 71) |
+| Curves | 26 |
+
+A cheaper hue remainder (`rem_euclid`) made no difference and was dropped.
+
+### What was tried
+
+| Version | Full tone, ns a pixel |
+|---|---|
+| The system's `powf` | 314 |
+| Our power, one at a time (Horner) | 566 |
+| Our power, one at a time (Estrin) | 448 |
+| Our power, eight side by side | **270** |
+
+One at a time ours is slower than `powf`: each of its ~25 steps waits on the one before. Eight side by side, the steps overlap.
+
+### Figures (`redraw_bench`, full tone, three runs each)
+
+| | Before (step 30) | After |
+|---|---|---|
+| `Lots.tif` drag | 18.6, 18.6, 18.8 a second (coarser 50.0 ms, 3 frames) | **26.8, 26.0, 27.0** (coarser 33.4 ms, 2 frames) |
+| `BAD.tif` drag | 28.2, 28.2, 28.4 | 28.6, 28.4, 28.4 |
+| Tone stage alone, `Lots.tif` | 257 to 259 ns a pixel | **190 to 192** |
+| Tone stage alone, `BAD.tif` | 253 to 256 | 187 to 189 |
+| Full redraw `Lots.tif` | 138.6 to 140.0 ms | 115.1 to 115.6 |
+| Full redraw `BAD.tif` | 92.1 to 93.6 ms | 76.0 to 76.6 |
+| Histogram `Lots.tif` | 1842 to 1875 ms | 1623 to 1635 |
+| Histogram `BAD.tif` | 1164 to 1226 ms | 869 to 874 |
+
+Without the histogram's blocked path, `Lots.tif` drags at 27.6 to 28.0 but the histogram takes 2150 ms (slower than before); kept with it. Forcing the side-by-side power inline made the blocks slower (107 to 114 ns on the bench), so only the one-at-a-time pieces are forced.
+
+### Accuracy
+
+Against the PC's `powf`: the encode's power within 2 f64 steps, the decode's within 4, Levels' gamma within 9 (every gamma from 0.10 to 9.99); the tests allow 4, 6 and 11. A result within 0..=1 is under 4e-16 of `powf`'s. Stage against `reference_tone` worst 6.0e-7 (as before; rule 8.6e-6); Levels and Curves against the reference 5.7e-10; the f64 round trip 1.8e-15 (rule 1e-12). Golden 9 of 9 (`tone_colour.tif` largest difference 1, as before), golden files unchanged; samples 1 of 1.
+
+### Checks
+
+fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace`: **1072 passed, 0 failed, 4 ignored** (step 30's 1065 plus seven). Mac: step 31.
+
+
+## Step 31: the faster powers on the Mac (28 November)
+
+Branch `stage-2-faster-powers`, at `5b0886c` (code `8474097`). MacBook on battery (98%) throughout; the version before, run on battery the same way, gave decision 194's figures (`Lots.tif` 28.8 against 29.0 to 29.4, `BAD.tif` 35.0 to 35.4 against 34.8 to 35.2), so the battery did not skew the comparison.
+
+### In plain English
+
+Everything passes on the Mac, and the pictures are the same as before. **But the Mac draws no faster:** macOS's own power sums were already about as quick as the editor's eight at a time, so dragging on `Lots.tif` stays at about 29 changes a second and on `BAD.tif` about 35. The Mac's sums alone are 2 to 4% slower, too little to show in the drag. **The histogram is a quarter quicker** (`Lots.tif` about 1.1 s instead of 1.45 s, `BAD.tif` 0.68 s instead of 0.9 s). (By design, decision 196, the Mac and the PC now get exactly the same answers for these sums; no test here compares the two machines' bits.) The speed-up is the laptop's (18.6 to 26 to 27 a second).
+
+### Checks
+
+fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace`: **1089 passed, 0 failed, 10 ignored**, as worked out (adding up the `test result` lines gives 1090: one child helper prints its own line, as at `66c2a61`). The accuracy tests against macOS's `powf` print the same worst as the PC's: the encode 2 steps, the decode 4, Levels' gamma 9 (allowed 4, 6 and 11). Release golden 9 of 9 (`tone_colour.tif` largest difference 1, the rest 0; the identity test passes), samples 1 of 1, golden files unchanged.
+
+### Speed (`redraw_bench`, full tone)
+
+First, three runs each of the new version: `Lots.tif` 28.8, 28.2, 28.6 a second (coarser 33.2 ms), the stage alone 173 ns a pixel, full redraw 120 to 123 ms, histogram 939 to 950 ms; `BAD.tif` 47.4, 45.0, 44.8 (coarser 16.7 ms), the stage alone 167, full redraw 89 to 90 ms, histogram 592 to 594 ms. The `BAD.tif` drag was above decision 194's 35 while the stage alone was the same, so Billy built the version before (`stage-2-tone-colour`, `e71fe9e`) and ran the two in turn, old then new, two rounds, same conditions:
+
+| | Before (`e71fe9e`) | After (`5b0886c`) |
+|---|---|---|
+| `Lots.tif` drag | 28.8, 28.8 a second (coarser 33.3 to 33.4 ms) | 28.8, 28.8 (coarser 33.2 to 33.4 ms) |
+| `BAD.tif` drag | 35.0, 35.4 (coarser 28.2 to 28.9 ms) | 36.2, 33.8 (coarser 28.0 to 31.2 ms) |
+| Tone stage alone, `Lots.tif` | 176 to 177 ns a pixel | 180 to 181 |
+| Tone stage alone, `BAD.tif` | 167 to 170 | 173 to 174 |
+| Full redraw `Lots.tif` | 119.6 to 120.4 ms | 118.7 to 118.8 |
+| Full redraw `BAD.tif` | 85.9 to 86.6 ms | 84.9 to 85.4 |
+| Histogram `Lots.tif` | 1440 to 1490 ms | **1107 to 1118** |
+| Histogram `BAD.tif` | 879 to 917 ms | **671 to 683** |
+
+So on the Mac the drag is unchanged (within run-to-run noise), the stage alone 2 to 4% slower, the histogram 22 to 27% quicker. The 45 to 47 `BAD.tif` drags of the first runs did not come back in the side-by-side runs, for either version; they are put down to the machine's state at the time (the same build gave 33.8 to 36.2 a few minutes later), not to the change. No hand check (step 31 asks for none).

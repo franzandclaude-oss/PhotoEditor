@@ -40,7 +40,8 @@
 use std::sync::Arc;
 
 use super::colour::{SaturationPlan, ToningPlan, bw_weights};
-use super::encode::{Encoding, encode_f64};
+use super::encode::{Encoding, encode_f64, encode_f64_lanes};
+use super::power::{LANES, power, power_lanes};
 use super::{Curve, LevelsChannel, Spline, Tone, balance_gains};
 
 /// Which groups of a tone count for a scan: the one place the rules live.
@@ -237,10 +238,38 @@ impl LevelsPlan {
     fn apply(&self, v: f64) -> f64 {
         let u = ((v - self.in_black) / self.span).clamp(0.0, 1.0);
         let t = match self.inv_gamma {
-            Some(inv) => u.powf(inv),
+            Some(inv) => power(u, inv),
             None => u,
         };
         self.out_black + t * self.out_range
+    }
+
+    /// [`LevelsPlan::apply`] of each of `v`, side by side: the same bit for
+    /// bit.
+    #[inline]
+    fn apply_lanes<const N: usize>(&self, v: [f64; N]) -> [f64; N] {
+        let u = v.map(|v| ((v - self.in_black) / self.span).clamp(0.0, 1.0));
+        let t = match self.inv_gamma {
+            Some(inv) => power_lanes(u, inv),
+            None => u,
+        };
+        t.map(|t| self.out_black + t * self.out_range)
+    }
+}
+
+/// `f` on `values`, [`LANES`] at a time; the last few padded with 0 (whose
+/// results are dropped).
+#[inline]
+fn by_lanes(values: &mut [f64], f: impl Fn([f64; LANES]) -> [f64; LANES]) {
+    let (chunks, rest) = values.as_chunks_mut::<LANES>();
+    for chunk in chunks {
+        *chunk = f(*chunk);
+    }
+    if !rest.is_empty() {
+        let mut pad = [0.0; LANES];
+        pad[..rest.len()].copy_from_slice(rest);
+        let done = f(pad);
+        rest.copy_from_slice(&done[..rest.len()]);
     }
 }
 
@@ -349,30 +378,45 @@ impl ToneStage {
         if !self.exact {
             return self.run_per_pixel::<IN, OUT>(src, dst);
         }
+        self.run_blocked::<IN, OUT>(src, dst, None);
+    }
+
+    /// The exact path in blocks, for `run` and `run_with`: with
+    /// `into_curves`, each pixel's place there gets what `pixel` gives it
+    /// (the table decode of Levels' output).
+    fn run_blocked<const IN: usize, const OUT: usize>(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+        mut into_curves: Option<&mut [[f32; IN]]>,
+    ) {
         let tables = Encoding::get();
         let (pixels, _) = src.as_chunks::<IN>();
         let (outs, _) = dst.as_chunks_mut::<OUT>();
-        let mut enc = [[0.0_f64; 3]; BLOCK];
-        let mut mid = [[0.0_f64; 3]; BLOCK];
+        // One channel of the block at a time, so its encodes and Levels
+        // powers go [`LANES`] side by side.
+        let mut column = [0.0_f64; BLOCK];
         let mut done = [[0.0_f32; 3]; BLOCK];
         let mut lin = [[0.0_f32; 3]; BLOCK];
         // Places past `IN` are never written and stay 0.0, as in `pixel`:
         // saturation reads all three on a grey stage.
-        for (pxs, outs) in pixels.chunks(BLOCK).zip(outs.chunks_mut(BLOCK)) {
+        for (b, (pxs, outs)) in pixels.chunks(BLOCK).zip(outs.chunks_mut(BLOCK)).enumerate() {
             let n = pxs.len().min(outs.len());
-            for (e, px) in enc.iter_mut().zip(&pxs[..n]) {
-                for c in 0..IN {
-                    e[c] = encode_f64(f64::from(px[c]) * f64::from(self.gains[c]));
+            let first = b * BLOCK;
+            for c in 0..IN {
+                let col = &mut column[..n];
+                for (v, px) in col.iter_mut().zip(&pxs[..n]) {
+                    *v = f64::from(px[c]) * f64::from(self.gains[c]);
                 }
-            }
-            for (m, e) in mid.iter_mut().zip(&enc[..n]) {
-                for c in 0..IN {
-                    m[c] = self.levels_part(c, e[c]);
+                by_lanes(col, encode_f64_lanes);
+                by_lanes(col, |v| self.levels_part_lanes(c, v));
+                if let Some(into) = into_curves.as_deref_mut() {
+                    for (seen, v) in into[first..].iter_mut().zip(col.iter()) {
+                        seen[c] = tables.decode(*v as f32);
+                    }
                 }
-            }
-            for (d, m) in done.iter_mut().zip(&mid[..n]) {
-                for c in 0..IN {
-                    d[c] = self.curves_part(c, m[c]) as f32;
+                for (d, v) in done.iter_mut().zip(col.iter()) {
+                    d[c] = self.curves_part(c, *v) as f32;
                 }
             }
             for (l, d) in lin.iter_mut().zip(&done[..n]) {
@@ -427,7 +471,24 @@ impl ToneStage {
         }
     }
 
+    /// `apply_with_curves_input` for a stage of `IN` channels in and `OUT`
+    /// out: the exact path in blocks, as `run`.
     fn run_with<const IN: usize, const OUT: usize>(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+        into_curves: &mut [f32],
+    ) {
+        if !self.exact {
+            return self.run_with_per_pixel::<IN, OUT>(src, dst, into_curves);
+        }
+        let (levelled, _) = into_curves.as_chunks_mut::<IN>();
+        self.run_blocked::<IN, OUT>(src, dst, Some(levelled));
+    }
+
+    /// `apply_with_curves_input`'s loop one whole pixel at a time: what
+    /// `run_with` must equal bit for bit.
+    fn run_with_per_pixel<const IN: usize, const OUT: usize>(
         &self,
         src: &[f32],
         dst: &mut [f32],
@@ -517,6 +578,20 @@ impl ToneStage {
         }
         if let Some(master) = &self.master_levels {
             v = master.apply(v);
+        }
+        v
+    }
+
+    /// [`ToneStage::levels_part`] of each of `v`, side by side: the same
+    /// bit for bit.
+    #[inline]
+    fn levels_part_lanes<const N: usize>(&self, channel: usize, v: [f64; N]) -> [f64; N] {
+        let mut v = v.map(|v| v.clamp(0.0, 1.0));
+        if let Some(own) = self.own_levels.get(channel).and_then(Option::as_ref) {
+            v = own.apply_lanes(v);
+        }
+        if let Some(master) = &self.master_levels {
+            v = master.apply_lanes(v);
         }
         v
     }
@@ -711,6 +786,33 @@ mod tests {
         }
     }
 
+    /// `ToneStage::apply_with_curves_input` through the per-pixel loop.
+    fn with_curves_input_per_pixel(
+        stage: &ToneStage,
+        src: &[f32],
+        dst: &mut [f32],
+        into: &mut [f32],
+    ) {
+        match (stage.in_channels, stage.out_channels) {
+            (1, 1) => stage.run_with_per_pixel::<1, 1>(src, dst, into),
+            (1, _) => stage.run_with_per_pixel::<1, 3>(src, dst, into),
+            (_, 1) => stage.run_with_per_pixel::<3, 1>(src, dst, into),
+            _ => stage.run_with_per_pixel::<3, 3>(src, dst, into),
+        }
+    }
+
+    /// Bits equal, or both NaN.
+    fn same(name: &str, what: &str, pixels: usize, a: &[f32], b: &[f32]) {
+        for (i, (a, b)) in a.iter().zip(b).enumerate() {
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{name}, {what}, {pixels} px, place {i}: {a} against {b}"
+            );
+        }
+    }
+
+    /// The blocked path, for `apply` and for `apply_with_curves_input` (the
+    /// histogram's), is the per-pixel loop bit for bit.
     #[test]
     fn blocked_run_is_the_per_pixel_loop_bit_for_bit() {
         let five = {
@@ -833,12 +935,13 @@ mod tests {
                 let mut single = vec![0.5_f32; pixels * outc];
                 stage.apply(&src, &mut blocked);
                 apply_per_pixel(&stage, &src, &mut single);
-                for (i, (a, b)) in blocked.iter().zip(&single).enumerate() {
-                    assert!(
-                        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
-                        "{name}, {pixels} px, place {i}: {a} against {b}"
-                    );
-                }
+                same(name, "apply", pixels, &blocked, &single);
+                let mut into_blocked = vec![0.25_f32; src.len()];
+                let mut into_single = vec![0.5_f32; src.len()];
+                stage.apply_with_curves_input(&src, &mut blocked, &mut into_blocked);
+                with_curves_input_per_pixel(&stage, &src, &mut single, &mut into_single);
+                same(name, "with curves input", pixels, &blocked, &single);
+                same(name, "curves input", pixels, &into_blocked, &into_single);
             }
         }
     }
