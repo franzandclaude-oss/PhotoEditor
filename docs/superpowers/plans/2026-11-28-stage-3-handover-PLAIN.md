@@ -10,8 +10,14 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
 
 - **Stage 2 is joined into the main version** (28 November), along with hiding the edits files.
 - **The stage 3 plan is ready.** The outside reviewer rechecked it and gave 9 out of 10: building can start.
-- **Job 1 is finished** (28 November): the Mac speed follow-up. Billy measured it and you chose to stop there; nothing in the app changed. Job 2 is next.
+- **Job 1 is finished** (28 November): the Mac speed follow-up. Billy measured it and you chose to stop there; nothing in the app changed. Job 2 is done too (below).
 - **Last test counts:** the Mac passes 1,092 tests (none fail; 10 are skipped on purpose). The laptop last passed 1,075 (4 skipped), just before the hidden-files change joined the main version. It hasn't rerun since, and should give the same.
+
+- **Job 2 is finished** (28 November): the edits file has a new layout (called format 4), with room for the new film ticks, the negative conversion settings and the trim. Old edits files open and keep everything you set; they're saved in the new layout from then on. Two Opus checks: the first found no faults in the code, only some tests to tighten; the second approved it, with two small fixes that are now done:
+  - a file made by a future version of the app is always opened read-only, never mistaken for a damaged file (decision 202);
+  - the Mac and the laptop do their sums very slightly differently in the last decimal place, so one limit is now read with a tiny allowance, too small to matter, so a file never looks damaged after the Drive round trip (decision 203).
+- **From now on, anything this version saves opens read-only on the laptop** until the laptop switches to this version. Use copies of scans for any hand checks.
+- **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose).
 
 ## Your decisions of 28 November, in one place
 
@@ -34,6 +40,6 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 ## What to do on the PC
 
-**Nothing for job 1.** It's Mac-only. The laptop stays on the main version and keeps working as before.
+**Nothing for jobs 1 and 2.** Both are Mac-only so far. The laptop stays on the main version and keeps working as before.
 
 When Billy says so, the laptop switches to the stage 3 version. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.

@@ -8,13 +8,15 @@ Read this first on either machine. Started 28 November 2026 with Task 1, on bran
 
 - **Stage 2 is merged into `main`** (`c7e8b63`, 28 November; outside final review 9/10, approved, no conditions). The hidden edits files (decision 198) were merged after it at `71d216e`. Both are in this branch's base.
 - **Stage 3 plan:** at `707dcd3` on this branch. Outside plan review 8/10, targeted revisions S3-P1 to S3-P8; outside recheck **9/10, building can start** (R1 to R3, M1 and M2 folded in with the in-house IH2 findings). Answers: `docs/Reviews/2026-11-28-response-to-stage-3-plan-review.md` and `...-response-to-stage-3-plan-recheck.md` (each with a `-PLAIN`).
-- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. Task 2 is next. Tasks 2 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
+- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). Task 3 is next. Tasks 3 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
 - **Last known test counts:** Mac **1092 passed, 0 failed, 10 ignored** on `main` at `71d216e`. PC **1075 passed, 0 failed, 4 ignored** on the `hidden-edits-files` branch before it merged (the PC's last full run; stage 2's merge point was 1067/0/4 at `b810dda`). The PC has not rerun on `main` since; the merge added no code beyond that branch, so 1075/0/4 is expected there (worked out, not run). A line for each task's counts is added here as tasks finish.
+  - After Task 2: Mac **1121 passed, 0 failed, 10 ignored** at `9e9a842`.
 
 | Task | State |
 |---|---|
 | 1 Mac speed follow-up | **Closed, decision 199.** Handover `d770642`; profile and block sizes `41c50a6` (results file); no code change |
-| 2 to 17 | Not started |
+| 2 Edits files format 4 | **Done, decisions 200, 202, 203.** `8173338` (format 4), `e9c7009` (tests tightened), `9e9a842` (two fixes from the code check). Plan check: no code faults. Code check: approved. Mac 1121/0/10 |
+| 3 to 17 | Not started |
 
 ## Decisions
 
@@ -22,10 +24,24 @@ Numbering continues from the stage 2 handover's 198.
 
 - **199** (28 November, Task 1, Ste's choice): **the Mac speed follow-up stops at measurement; no code changes.** The profile (`sample`, see the departure below; full figures in `2026-11-28-stage-3-results.md`) puts the Lots five-tool drag's CPU in arithmetic, mostly `pow`: saturation/vibrance 34.0%, Levels 31.7%, balance + encode 15.6%, Curves 7.0%, colour transform and 8-bit quantising 4.8%. The drag is paced at two 60 Hz frames per edit (p50 33.3 ms, p90 about 35, p99 about 83), so 28.6 against 30 is a millisecond or two of slip on some edits, not a shortage of CPU (`--no-histogram` frees a core and changes nothing). Row block sizes 32, 128 and 256 gave identical tiles (blake3 over every fit-view tile) and no gain; **64 stays**. The letter's cache of the encoded Levels input (Step 4) would remove at most the balance + encode share, and only on Levels-only steps, so it was judged unlikely to reach 30 and **was not built**, as the time box allows; Steps 4 and 5 are not done. 28.6 stays accepted (decision 164). Consequence for later tasks: the cache tests the plan has Tasks 5 and 6 extend (`a_change_before_levels_drops_the_reused_input`) do not exist and are not added; `EditDoc::before_levels_key()` is not introduced by Task 1. If a later stage wants this speed, the larger shares are saturation/vibrance and Levels' `pow`, judged by p50/p90/p99 edit times, not edits a second.
 
+- **200** (28 November, Task 2): **format 4 gives formats 2 and 3 no frozen shapes of their own in `migrate`.** Format 4 only *adds* fields (`conversion`, `geometry.trim`, `film.redscale`, `film.cross_processed`), each with a default, and `read_older` resets all four for formats 1 to 3 (the tone reset moved inside arms 1 and 2, so a format 3 file keeps its tone). So reading format 3 through the current shape is safe. The frozen-shapes rule applies again whenever a format changes or removes an existing field. Consequence, accepted by both checks: a format 3 file holding a *wrongly typed* value under one of the new names (`"conversion": 5`) is damaged rather than reset; a real stage 2 file never holds these names. Values of the right type, valid or not, are reset before any check (test `invalid_new_fields_in_a_format_3_file_are_reset_before_any_check`).
+- **202** (28 November, Task 2, from the code check): **a newer conversion recipe is found before the full read.** `has_newer_recipe` (`format.rs`) reads only each version's `doc.conversion.recipe`, as `format_version` is read first, so a file from a newer build that this build cannot fully parse (a new `BaseFrom`, a recipe above 255, a changed type) is still "made by a newer version" (read-only), never damaged, and never replaced by its `.bak`. Recipe 0 stays damaged.
+- **203** (28 November, Task 2, from the code check; a departure from the plan's "exactly"): **the reach is read with a margin of `REACH_SLACK` = 1e-12.** `validate` accepts a white up to `reachable_density + 1e-12`; `make_valid` still caps strictly at the reach. Reason: `log10` comes from each system's maths library (macOS, Windows MSVC), not guaranteed to agree to the last bit, so a white capped at the reach on the Mac could read as past it on the PC and the file be called damaged after a Drive round trip. 1e-12 is far below the 0.001 read grid, so the reviewer's R1 case (4e-4 past the reach) is still refused. **Task 4 must work out `lo`, `hi` and the reach through `Conversion::effective_ends` and `Conversion::reachable_density`**, the one place they are computed.
+
 **Reserved by the plan, not yet made:**
 
-- **200** Task 2: format 4 gives formats 2 and 3 no frozen shapes of their own in `migrate` (the plan's reasoning is in Task 2, Step 4).
 - **201** Task 5: the notice when a scan is marked "Raw negative" by hand but lacks SilverFast's raw markers (allowed, with a top-bar notice; see Task 5).
+
+**Task 2 records (28 November).**
+
+- **The fixture** `crates/pe-sidecar/tests/data/format3_stage2.pedit` was written by the stage 2 code: a throwaway test in a worktree of `main` at `71d216e`, for the scan `pe_testkit::hdri_raw(160, 128)`, with that scan's real fingerprint and whole-file hash, lineage `0123456789abcdef0123456789abcdef`, save count 7, two versions both with tone set (Levels, Curves points, saturation), the first current; version 1 has Souped ticked. How it was made is also in the comment in `crates/pe-sidecar/tests/format4.rs`. The worktree was removed; nothing was committed on `main`.
+- **The older build's refusal, seen** (review item C13): in a worktree of `main` at `71d216e` (format 3), a format 4 file written by this build gave `Err(TooNew)` from both `load_main_only` and `load`: "These edits were made by a newer version of PhotoEditor. Update the app to open them." In that code `TooNew` becomes `Found::TooNew`, then `Chosen::NewerApp`, the read-only path (read in the code; the stage 2 app itself was not run).
+- **Read grid:** the base's bounds are compared on the 1e-4 grid, black ≥ 0 and the span on the 1e-3 grid (as Tone's `grid_steps`), the other fields' ranges exactly, as Tone does. `highlights` has no range of its own beyond the span and the reach (the reach can be about 5.1).
+- **For later tasks:**
+  - **Task 6** must fit the trim of **every version** (and what the undo history holds) when edits are kept for a scan of another size, on the KeepEdits, carried-over and orphan paths, with a test: today a kept trim that no longer fits makes every save fail ("not in a state that can be saved"). Nothing can set a trim before Task 12, so this cannot happen yet.
+  - **Task 14:** `before_after.rs`'s `before_doc` now takes `..Default::default()`, so the before picture has no conversion. Call C12 says before keeps the conversion; Task 14's `before_keeps_the_conversion` changes it.
+  - **Task 3:** `classify` sets the two new ticks to false; taking them from the folder memory is Task 3's.
+- `pe-testkit` is now a dev-dependency of `pe-sidecar` (tests only; nothing new in the app).
 
 **Departure from the plan text (28 November, Task 1, Step 2).** The plan says to profile with Instruments (`xctrace record --template 'Time Profiler'`). Instruments and `xctrace` need the full Xcode, which is **not installed on the Mac** (only the Command Line Tools). Step 2 uses macOS's built-in **`sample`** profiler instead: the same kind of statistical stack sampling, run against the release build of `redraw_bench` (built with debug symbols, `CARGO_PROFILE_RELEASE_DEBUG=true`, as the plan says). Everything else in Task 1 is unchanged: measure first, change nothing until the measurement says where the time goes, time-boxed. Recorded as a departure, not a numbered decision.
 
@@ -51,7 +67,7 @@ Carried over from the stage 2 handover's Open items (only those still open) and 
 
 ## On the PC
 
-**Nothing to do for Task 1.** It is Mac-only work (profiling and a speed change on the Mac). The PC stays on `main`, up to date (`git pull`), and keeps working as before: its stage 2 build opens every file this build has not yet touched.
+**Nothing to do for Tasks 1 and 2.** Both are Mac-only so far. The PC stays on `main`, up to date (`git pull`), and keeps working as before: its stage 2 build opens every file this build has not yet touched.
 
 When told, the PC runs `git fetch` and checks out `stage-3-negative-conversion`. Steps are added here as tasks need them (the four gates, the golden checks, and the laptop's speed numbers at the milestones: the end of Task 9, then the build's end). **Until the PC is on this branch, format 4 files from the Mac open read-only there** (see the warning).
 
