@@ -8,15 +8,17 @@ Read this first on either machine. Started 28 November 2026 with Task 1, on bran
 
 - **Stage 2 is merged into `main`** (`c7e8b63`, 28 November; outside final review 9/10, approved, no conditions). The hidden edits files (decision 198) were merged after it at `71d216e`. Both are in this branch's base.
 - **Stage 3 plan:** at `707dcd3` on this branch. Outside plan review 8/10, targeted revisions S3-P1 to S3-P8; outside recheck **9/10, building can start** (R1 to R3, M1 and M2 folded in with the in-house IH2 findings). Answers: `docs/Reviews/2026-11-28-response-to-stage-3-plan-review.md` and `...-response-to-stage-3-plan-recheck.md` (each with a `-PLAIN`).
-- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). Task 3 is next. Tasks 3 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
+- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). **Task 3 (Redscale and Cross-processed) is done** (28 November; code `cae409b`, `0dc2484`). Task 4 is next. Tasks 4 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
 - **Last known test counts:** Mac **1092 passed, 0 failed, 10 ignored** on `main` at `71d216e`. PC **1075 passed, 0 failed, 4 ignored** on the `hidden-edits-files` branch before it merged (the PC's last full run; stage 2's merge point was 1067/0/4 at `b810dda`). The PC has not rerun on `main` since; the merge added no code beyond that branch, so 1075/0/4 is expected there (worked out, not run). A line for each task's counts is added here as tasks finish.
   - After Task 2: Mac **1121 passed, 0 failed, 10 ignored** at `9e9a842`. PC **1103 passed, 0 failed, 4 ignored** at `2309cdb` (code as at `9e9a842`; PC step 33).
+  - After Task 3: Mac **1130 passed, 0 failed, 10 ignored** at `0dc2484`. PC not rerun (no PC step for Task 3; the next is at the Task 9 milestone).
 
 | Task | State |
 |---|---|
 | 1 Mac speed follow-up | **Closed, decision 199.** Handover `d770642`; profile and block sizes `41c50a6` (results file); no code change |
 | 2 Edits files format 4 | **Done, decisions 200, 202, 203.** `8173338` (format 4), `e9c7009` (tests tightened), `9e9a842` (two fixes from the code check). Plan check: no code faults. Code check: approved. Mac 1121/0/10 |
-| 3 to 17 | Not started |
+| 3 Redscale and Cross-processed | **Done.** `cae409b` (the ticks: folder default, folder memory, panel, badge), `0dc2484` (a drawn-panel test; badge and `colour_intended` kept in step). One Opus check: approved, three minor points, two taken. Mac 1130/0/10 |
+| 4 to 17 | Not started |
 
 ## Decisions
 
@@ -40,7 +42,15 @@ Numbering continues from the stage 2 handover's 198.
 - **For later tasks:**
   - **Task 6** must fit the trim of **every version** (and what the undo history holds) when edits are kept for a scan of another size, on the KeepEdits, carried-over and orphan paths, with a test: today a kept trim that no longer fits makes every save fail ("not in a state that can be saved"). Nothing can set a trim before Task 12, so this cannot happen yet.
   - **Task 14:** `before_after.rs`'s `before_doc` now takes `..Default::default()`, so the before picture has no conversion. Call C12 says before keeps the conversion; Task 14's `before_keeps_the_conversion` changes it.
-  - **Task 3:** `classify` sets the two new ticks to false; taking them from the folder memory is Task 3's.
+  - ~~Task 3: `classify` takes the ticks from the folder memory~~ done in Task 3.
+
+**Task 3 records (28 November).**
+
+- The Film Setup panel shows three ticks side by side: **Souped** (was "Souped film", shortened to fit), **Redscale**, **Cross-processed**; any combination. `FilmSetupChange::Souped(bool)` is now `FilmSetupChange::Tick(Tick, bool)`, from one `TICKS` table. Still one undo step per click, through `apply_edit`.
+- The top-bar badge `colour_kept_text` ("Souped, redscaled and cross-processed: colour kept as shot, no automatic correction") replaces the Souped badge; it shows beside a profile notice (`photo_badges`). `SOUPED_TEXT` is gone.
+- The folder memory stores the two new ticks with no format change (`FilmSetup` is `#[serde(default)]`, no `deny_unknown_fields`): older memories read with them off, and the stage 2 build ignores them. If the stage 2 build re-writes a memory written by this build, it drops the two ticks; the folder memory is per machine and not synced, so this matters only with both builds on one machine. Accepted.
+- **For Ste at Task 10 or 15:** on black-and-white film, a souped tick shows "Souped: colour kept as shot, …", which reads oddly. It is the plan's wording; ask whether black-and-white wants other words.
+- Not taken (minor): a test reading this build's folder memory through a copy of stage 2's exact types; the serde rule it relies on is tested.
 - `pe-testkit` is now a dev-dependency of `pe-sidecar` (tests only; nothing new in the app).
 
 **Departure from the plan text (28 November, Task 1, Step 2).** The plan says to profile with Instruments (`xctrace record --template 'Time Profiler'`). Instruments and `xctrace` need the full Xcode, which is **not installed on the Mac** (only the Command Line Tools). Step 2 uses macOS's built-in **`sample`** profiler instead: the same kind of statistical stack sampling, run against the release build of `redraw_bench` (built with debug symbols, `CARGO_PROFILE_RELEASE_DEBUG=true`, as the plan says). Everything else in Task 1 is unchanged: measure first, change nothing until the measurement says where the time goes, time-boxed. Recorded as a departure, not a numbered decision.

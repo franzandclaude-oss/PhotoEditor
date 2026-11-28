@@ -17,6 +17,7 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
   - a file made by a future version of the app is always opened read-only, never mistaken for a damaged file (decision 202);
   - the Mac and the laptop do their sums very slightly differently in the last decimal place, so one limit is now read with a tiny allowance, too small to matter, so a file never looks damaged after the Drive round trip (decision 203).
 - **From now on, anything this version saves opens read-only on the laptop** until the laptop switches to this version. Use copies of scans for any hand checks.
+- **Job 3 is finished** (28 November): Film Setup now has three tick boxes side by side: **Souped** (it used to say "Souped film"), **Redscale** and **Cross-processed**. You can tick more than one. The folder remembers them, as it already remembered Souped. The top bar shows one message naming whichever are ticked, for example "Souped and redscaled: colour kept as shot, no automatic correction". One Opus check approved it. The Mac passes 1,130 tests (none fail; 10 skipped).
 - **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose). The laptop passes 1,103 (none fail; 4 skipped), which is its old 1,075 plus the 28 new tests.
 
 ## Your decisions of 28 November, in one place
