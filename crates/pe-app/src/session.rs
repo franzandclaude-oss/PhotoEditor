@@ -1794,7 +1794,7 @@ impl Session {
     // ------------------------------------------------------------ changes
 
     /// A change to the open photo's edits, unless it is frozen.
-    /// After an edit: when the film or "souped" has changed, the scan's
+    /// After an edit: when the film or any of the three colour ticks has changed, the scan's
     /// folder remembers it, as the starting point for its other scans.
     /// Written by the worker, so nothing is written on the UI thread.
     fn remember_film(&mut self, before: Option<FilmSetup>) {
@@ -1802,7 +1802,10 @@ impl Session {
             return;
         };
         let film = &photo.state.doc().film;
-        let changed = before.film != film.film || before.souped != film.souped;
+        let changed = before.film != film.film
+            || before.souped != film.souped
+            || before.redscale != film.redscale
+            || before.cross_processed != film.cross_processed;
         let folder = photo.state.scan_path.parent();
         let (Some(folder), true) = (folder, changed) else {
             return;

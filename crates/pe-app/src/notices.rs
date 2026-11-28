@@ -2,7 +2,7 @@
 
 use crate::display_profile::FallbackReason;
 use crate::worker::TileFailure;
-use pe_engine::Notice;
+use pe_engine::{FilmSetup, Notice};
 
 /// The line for a notice: why the scan is shown the way it is. A file with
 /// no colour profile that is read as plain sRGB or plain greyscale (the
@@ -22,8 +22,43 @@ pub fn notice_text(n: Notice) -> Option<&'static str> {
     })
 }
 
-/// The badge shown when the film was souped.
-pub const SOUPED_TEXT: &str = "Souped film";
+/// The badge shown when the film's own colour is meant (souped,
+/// redscaled or cross-processed): it names every ticked one. Built as
+/// text, not a `pe_engine::Notice`, because its words depend on the ticks
+/// and it shows alongside a profile notice. `None` when none is ticked.
+pub fn colour_kept_text(film: &FilmSetup) -> Option<String> {
+    let names: Vec<&str> = [
+        (film.souped, "souped"),
+        (film.redscale, "redscaled"),
+        (film.cross_processed, "cross-processed"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    let (last, rest) = names.split_last()?;
+    let mut list = if rest.is_empty() {
+        (*last).to_string()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    if let Some(first) = list.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(format!(
+        "{list}: colour kept as shot, no automatic correction"
+    ))
+}
+
+/// What the top bar says about the open photo: its profile notice, then
+/// the colour-kept badge. Both can show at once.
+pub fn photo_badges(notice: Option<Notice>, film: &FilmSetup) -> Vec<String> {
+    notice
+        .and_then(notice_text)
+        .map(String::from)
+        .into_iter()
+        .chain(colour_kept_text(film))
+        .collect()
+}
 
 /// The badge shown when the screen's own colour profile isn't used
 /// (R6-M1).
@@ -79,7 +114,62 @@ mod tests {
         // Not news: no line in the top bar.
         assert_eq!(notice_text(Notice::AssumedSrgb), None);
         assert_eq!(notice_text(Notice::AssumedGrayGamma22), None);
-        assert_eq!(SOUPED_TEXT, "Souped film");
+    }
+
+    fn ticks(souped: bool, redscale: bool, cross_processed: bool) -> FilmSetup {
+        FilmSetup {
+            souped,
+            redscale,
+            cross_processed,
+            ..FilmSetup::default()
+        }
+    }
+
+    #[test]
+    fn notice_names_every_tick() {
+        let tail = ": colour kept as shot, no automatic correction";
+        let cases = [
+            (ticks(false, false, false), None),
+            (ticks(true, false, false), Some("Souped")),
+            (ticks(false, true, false), Some("Redscaled")),
+            (ticks(false, false, true), Some("Cross-processed")),
+            (ticks(true, true, false), Some("Souped and redscaled")),
+            (ticks(true, false, true), Some("Souped and cross-processed")),
+            (
+                ticks(false, true, true),
+                Some("Redscaled and cross-processed"),
+            ),
+            (
+                ticks(true, true, true),
+                Some("Souped, redscaled and cross-processed"),
+            ),
+        ];
+        for (film, head) in cases {
+            assert_eq!(
+                colour_kept_text(&film),
+                head.map(|h| format!("{h}{tail}")),
+                "{film:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_profile_notice_and_the_colour_kept_badge_show_together() {
+        let film = ticks(true, true, false);
+        let badges = photo_badges(Some(Notice::RawNegativeNotConverted), &film);
+        assert_eq!(badges.len(), 2);
+        assert!(badges[0].starts_with("This is a raw negative"));
+        assert!(badges[1].starts_with("Souped and redscaled:"));
+        // Either alone.
+        assert_eq!(photo_badges(None, &film).len(), 1);
+        assert_eq!(
+            photo_badges(
+                Some(Notice::RawNegativeNotConverted),
+                &ticks(false, false, false)
+            )
+            .len(),
+            1
+        );
     }
 
     fn failure(generation: u64, tx: u32, message: &str) -> TileFailure {

@@ -51,6 +51,29 @@ fn doc(scan_type: ScanType, film: FilmKind, input_profile: InputProfileChoice) -
 }
 
 #[test]
+fn classify_takes_every_tick_from_the_folder() {
+    let plain = meta(None, None);
+    let raw_negative = meta(None, Some(silverfast(Some(true), Some(1.0), Some(true))));
+    for bits in 0..8u8 {
+        let folder = FilmSetup {
+            film: FilmKind::Slide,
+            souped: bits & 1 != 0,
+            redscale: bits & 2 != 0,
+            cross_processed: bits & 4 != 0,
+            ..Default::default()
+        };
+        for m in [&plain, &raw_negative] {
+            let got = classify(m, Channels::Rgb, Some(&folder));
+            assert_eq!(got.souped, folder.souped, "{bits}");
+            assert_eq!(got.redscale, folder.redscale, "{bits}");
+            assert_eq!(got.cross_processed, folder.cross_processed, "{bits}");
+        }
+    }
+    let none = classify(&plain, Channels::Rgb, None);
+    assert!(!none.redscale && !none.cross_processed);
+}
+
+#[test]
 fn classify_table() {
     let raw_negative = meta(None, Some(silverfast(Some(true), Some(1.0), Some(true))));
     assert_eq!(

@@ -12,7 +12,7 @@ use crate::display_profile::{
 };
 use crate::drag::DragDriver;
 use crate::export::window::{ExportPhoto, ExportWindow, ExportWindowResult};
-use crate::notices::{SOUPED_TEXT, drawing_badges, notice_text};
+use crate::notices::{drawing_badges, photo_badges};
 use crate::panels::balance::{
     BalanceChange, BalanceView, balance_change_actions, balance_header_edit, balance_panel,
 };
@@ -916,8 +916,10 @@ impl PhotoEditorApp {
             Some(FilmSetupChange::Film(f)) => {
                 Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.film = f))
             }
-            Some(FilmSetupChange::Souped(souped)) => {
-                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.souped = souped))
+            Some(FilmSetupChange::Tick(tick, on)) => {
+                Action::Edit(Box::new(move |doc: &mut EditDoc| {
+                    tick.set(&mut doc.film, on)
+                }))
             }
             Some(FilmSetupChange::Profile(choice)) => {
                 Action::Edit(Box::new(move |doc: &mut EditDoc| {

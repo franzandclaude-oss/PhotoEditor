@@ -7,7 +7,7 @@ use pe_io::{Channels, ScanMeta};
 /// The film setup a newly opened scan starts with.
 ///
 /// The scan type comes from the file alone. `folder_default` is the setup
-/// the user last chose for this folder: it supplies `souped`, and the film
+/// the user last chose for this folder: it supplies the three colour ticks, and the film
 /// when the scan itself does not settle it.
 pub fn classify(
     meta: &ScanMeta,
@@ -41,8 +41,7 @@ pub fn classify(
         scan_type,
         film,
         souped: folder_default.is_some_and(|setup| setup.souped),
-        // The remembered film does not carry these yet (Task 3).
-        redscale: false,
-        cross_processed: false,
+        redscale: folder_default.is_some_and(|setup| setup.redscale),
+        cross_processed: folder_default.is_some_and(|setup| setup.cross_processed),
     }
 }

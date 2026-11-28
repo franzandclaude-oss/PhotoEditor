@@ -1,6 +1,6 @@
 //! The film setup panel (plan, Task 14; in the right-hand panel, closed to
 //! start with, since Task 11): what the scan is (scan type, film,
-//! souped) and the colour profile its numbers are read with.
+//! the souped, redscale and cross-processed ticks) and the colour profile its numbers are read with.
 
 use pe_engine::{FilmKind, InputProfileChoice, ScanType};
 
@@ -47,6 +47,39 @@ pub fn profile_label(choice: &InputProfileChoice, auto: Option<&str>) -> String 
     }
 }
 
+/// The three ticks the panel offers side by side; any number can be on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tick {
+    Souped,
+    Redscale,
+    CrossProcessed,
+}
+
+/// The ticks in the order they are drawn, with their labels.
+pub const TICKS: [(Tick, &str); 3] = [
+    (Tick::Souped, "Souped"),
+    (Tick::Redscale, "Redscale"),
+    (Tick::CrossProcessed, "Cross-processed"),
+];
+
+impl Tick {
+    pub fn get(self, film: &pe_engine::FilmSetup) -> bool {
+        match self {
+            Tick::Souped => film.souped,
+            Tick::Redscale => film.redscale,
+            Tick::CrossProcessed => film.cross_processed,
+        }
+    }
+
+    pub fn set(self, film: &mut pe_engine::FilmSetup, on: bool) {
+        match self {
+            Tick::Souped => film.souped = on,
+            Tick::Redscale => film.redscale = on,
+            Tick::CrossProcessed => film.cross_processed = on,
+        }
+    }
+}
+
 /// What the panel shows, read from the open photo.
 pub struct FilmSetupView {
     pub film: pe_engine::FilmSetup,
@@ -61,7 +94,7 @@ pub struct FilmSetupView {
 pub enum FilmSetupChange {
     ScanType(ScanType),
     Film(FilmKind),
-    Souped(bool),
+    Tick(Tick, bool),
     Profile(InputProfileChoice),
     /// *From file…*: pick a profile file.
     ProfileFromFile,
@@ -117,10 +150,14 @@ pub fn film_setup_ui(ui: &mut eframe::egui::Ui, view: &FilmSetupView) -> Option<
                 ui.end_row();
 
                 ui.label("");
-                let mut souped = view.film.souped;
-                if ui.checkbox(&mut souped, "Souped film").changed() {
-                    change = Some(FilmSetupChange::Souped(souped));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    for (tick, label) in TICKS {
+                        let mut on = tick.get(&view.film);
+                        if ui.checkbox(&mut on, label).changed() {
+                            change = Some(FilmSetupChange::Tick(tick, on));
+                        }
+                    }
+                });
                 ui.end_row();
             });
 
@@ -196,6 +233,22 @@ mod tests {
                 InputProfileChoice::LinearAdobeRgb,
             ]
         );
+    }
+
+    #[test]
+    fn film_setup_offers_three_ticks() {
+        let labels: Vec<&str> = TICKS.iter().map(|(_, l)| *l).collect();
+        assert_eq!(labels, ["Souped", "Redscale", "Cross-processed"]);
+        // Each tick changes only its own flag; more than one can be on.
+        let mut film = pe_engine::FilmSetup::default();
+        for (tick, _) in TICKS {
+            assert!(!tick.get(&film));
+            tick.set(&mut film, true);
+            assert!(tick.get(&film));
+        }
+        assert!(film.souped && film.redscale && film.cross_processed);
+        Tick::Redscale.set(&mut film, false);
+        assert!(film.souped && !film.redscale && film.cross_processed);
     }
 
     #[test]

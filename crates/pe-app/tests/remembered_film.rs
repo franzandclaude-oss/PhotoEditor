@@ -142,3 +142,43 @@ fn a_film_changed_by_a_drag_step_is_remembered_too() {
     w.open(&second);
     assert_eq!(w.state().doc().film.film, FilmKind::Slide);
 }
+
+fn tick_and_check(set: fn(&mut FilmSetup), seen: fn(&FilmSetup) -> bool) {
+    let mut w = World::new();
+    let first = w.scan("one.tif", 300, 200);
+    let second = w.scan("two.tif", 300, 200);
+    w.open(&first);
+    w.act(Action::Edit(Box::new(move |doc| set(&mut doc.film))));
+    w.settle("the folder to remember the tick", |w| {
+        remembered(w).is_some_and(|f| seen(&f))
+    });
+    w.open(&second);
+    assert!(seen(&w.state().doc().film));
+}
+
+#[test]
+fn ticking_redscale_is_remembered_for_the_folder() {
+    tick_and_check(|f| f.redscale = true, |f| f.redscale);
+}
+
+#[test]
+fn ticking_cross_processed_is_remembered_for_the_folder() {
+    tick_and_check(|f| f.cross_processed = true, |f| f.cross_processed);
+}
+
+/// An older folder-memory file (no new ticks) still reads; and a newer one
+/// with extra unknown fields still reads too.
+#[test]
+fn folder_memory_reads_older_and_newer_files() {
+    let old: pe_app::export::folder_memory::FolderMemory = serde_json::from_str(
+        r#"{"film":{"scan_type":"RawNegative","film":"Slide","souped":true}}"#,
+    )
+    .unwrap();
+    let film = old.film.unwrap();
+    assert!(film.souped && !film.redscale && !film.cross_processed);
+    let newer: pe_app::export::folder_memory::FolderMemory = serde_json::from_str(
+        r#"{"film":{"film":"Slide","redscale":true,"future_field":3},"future":1}"#,
+    )
+    .unwrap();
+    assert!(newer.film.unwrap().redscale);
+}

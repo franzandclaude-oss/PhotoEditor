@@ -171,15 +171,7 @@ impl PhotoEditorApp {
         let mut notices: Vec<String> = view
             .photo
             .as_ref()
-            .map(|p| {
-                let souped = p.state.doc().film.souped.then_some(SOUPED_TEXT);
-                p.notice
-                    .and_then(notice_text)
-                    .into_iter()
-                    .chain(souped)
-                    .map(String::from)
-                    .collect()
-            })
+            .map(|p| photo_badges(p.notice, &p.state.doc().film))
             .unwrap_or_default();
         notices.extend(drawing_badges(
             self.display.fell_back(),

@@ -178,6 +178,18 @@ fn several_notices_are_one_badge_on_one_row() {
 }
 
 #[test]
+fn a_raw_negative_with_redscale_shows_two_notices_in_one_row() {
+    let row = one_row();
+    let mut w = Window::with_scan(&long_name(), Chan::Rgb);
+    edit(&mut w, |d| {
+        d.film.redscale = true;
+        d.film.scan_type = pe_engine::ScanType::RawNegative;
+    });
+    assert_one_row("profile notice and colour kept", &mut w, row);
+    assert_eq!(notices(&w), 2);
+}
+
+#[test]
 fn several_versions_stay_in_the_row() {
     let row = one_row();
     let mut w = Window::with_scan(&long_name(), Chan::Rgb);
