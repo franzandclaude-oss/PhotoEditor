@@ -1794,9 +1794,10 @@ impl Session {
     // ------------------------------------------------------------ changes
 
     /// A change to the open photo's edits, unless it is frozen.
-    /// After an edit: when the film or any of the three colour ticks has changed, the scan's
-    /// folder remembers it, as the starting point for its other scans.
-    /// Written by the worker, so nothing is written on the UI thread.
+    /// After an edit: when the film or any of the three colour ticks has
+    /// changed, the scan's folder remembers it, as the starting point for
+    /// its other scans. Written by the worker, so nothing is written on the
+    /// UI thread.
     fn remember_film(&mut self, before: Option<FilmSetup>) {
         let (Some(photo), Some(before)) = (&mut self.open, before) else {
             return;

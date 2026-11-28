@@ -146,6 +146,11 @@ mod tests {
         ];
         for (film, head) in cases {
             assert_eq!(
+                colour_kept_text(&film).is_some(),
+                film.colour_intended(),
+                "{film:?}"
+            );
+            assert_eq!(
                 colour_kept_text(&film),
                 head.map(|h| format!("{h}{tail}")),
                 "{film:?}"

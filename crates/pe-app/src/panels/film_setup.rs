@@ -1,6 +1,7 @@
 //! The film setup panel (plan, Task 14; in the right-hand panel, closed to
-//! start with, since Task 11): what the scan is (scan type, film,
-//! the souped, redscale and cross-processed ticks) and the colour profile its numbers are read with.
+//! start with, since Task 11): what the scan is (scan type, film, and the
+//! souped, redscale and cross-processed ticks) and the colour profile its
+//! numbers are read with.
 
 use pe_engine::{FilmKind, InputProfileChoice, ScanType};
 
@@ -249,6 +250,65 @@ mod tests {
         assert!(film.souped && film.redscale && film.cross_processed);
         Tick::Redscale.set(&mut film, false);
         assert!(film.souped && !film.redscale && film.cross_processed);
+    }
+
+    /// The panel drawn for real: a click on a tick's label gives that
+    /// tick's change, and only that one.
+    #[test]
+    fn clicking_a_drawn_tick_gives_its_change() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
+        let view = FilmSetupView {
+            film: pe_engine::FilmSetup::default(),
+            profile: InputProfileChoice::Auto,
+            auto: None,
+            gray: false,
+            editable: true,
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+                ..Default::default()
+            };
+            let mut change = None;
+            let out = ctx.run_ui(input, |ui| change = film_setup_ui(ui, &view));
+            // Where each label's text was drawn.
+            let mut labels = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                    labels.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+            }
+            out.drop_without_applying_deltas();
+            (change, labels)
+        };
+        let (change, labels) = frame(Vec::new());
+        assert!(change.is_none());
+        for (tick, label) in TICKS {
+            let at = labels
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} not drawn: {labels:?}"))
+                .1
+                .center();
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            let (change, _) = frame(vec![button(false)]);
+            assert!(
+                matches!(change, Some(FilmSetupChange::Tick(t, true)) if t == tick),
+                "{label}"
+            );
+        }
     }
 
     #[test]
