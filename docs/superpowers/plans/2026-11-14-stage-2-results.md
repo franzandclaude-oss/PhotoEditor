@@ -781,3 +781,30 @@ The reviewer's two tests on `a532c53` first: **2 failed** (release), as the revi
 | Histogram | 1345 ms | 805 ms |
 
 The same code as the "before" column of step 31's side-by-side (`Lots.tif` 28.8, `BAD.tif` 35.0 to 35.4, the stage alone 176 to 177 and 167 to 170). The drag and the full redraw agree; the stage alone read higher in this run, which with unchanged code is put down to the machine's state. PC: step 32.
+
+## PC step 32 (28 November, at `b9cf469`; decision 197)
+
+The code under `crates/` is `6435003`'s: `e71fe9e`'s (step 30's) plus the reviewer's `review_stage2_final_precision.rs`. Mains power (checked: `PowerOnline` true, 100%).
+
+### In plain English
+
+On the laptop, with the faster sums taken out: every check passes (1067 tests, as worked out), the reviewer's two new tests pass, the check pictures are unchanged, and the speed is back where it was in step 30: **18.8 a second on `Lots.tif` and 28.2 on `BAD.tif`** (target 15).
+
+### Checks
+
+fmt, clippy (`-D warnings`) and licences pass. `cargo test --workspace --no-fail-fast`: **1067 passed, 0 failed, 4 ignored**, exactly as worked out (step 30's 1065 and the reviewer's two). The first run (without `--no-fail-fast`) stopped on one failure: `pe-app --test persistence`, `a_second_discard_after_a_late_save_changes_nothing` (stage 1, IH-4), `assertion failed: !w.state().dirty()` at line 1600. Its code and the code it tests are unchanged since step 30, where it passed; `cargo test -p pe-app --test persistence` then passed **20 runs of 20** (72 passed, 1 ignored each), and the full rerun passed. Taken as a one-off timing failure; if it recurs, it is worth a look. `cargo test --release -p pe-engine --test review_stage2_final_precision`: **2 passed** (`a_channel_power_does_not_cross_the_master_black_point`, `a_real_pixel_stays_black_through_render_histogram_and_sampling`). Release golden 9 of 9, samples 1 of 1 (63.5 s); `git diff --exit-code crates/pe-engine/tests/golden/` no output.
+
+### Speed (`redraw_bench`, full tone, one run each)
+
+| | Step 30 (`1f5a407`) | Decision 196 (`8474097`) | Now |
+|---|---|---|---|
+| `Lots.tif` drag | 18.6 to 18.8 a second | 26.0 to 27.0 | **18.8** (coarser 50.0 ms, 3 frames) |
+| `Lots.tif` full redraw | 138.6 to 140.0 ms | 115 | 142.6 (the stage 87%) |
+| `Lots.tif` stage alone | 257 to 259 ns a pixel | 191 | 254 |
+| `Lots.tif` histogram | 1842 ms | 1627 | 1870 |
+| `BAD.tif` drag | 28.2 to 28.4 | 28.4 to 28.6 | **28.2** (coarser 33.3 ms, 2 frames) |
+| `BAD.tif` full redraw | 92.1 to 93.6 ms | | 93.5 (the stage 85%) |
+| `BAD.tif` stage alone | 253 to 256 ns | 188 | 251 |
+| `BAD.tif` histogram | 1226 ms | 871 | 1224 |
+
+Back to step 30's figures, as expected. No hand check.
