@@ -1,6 +1,6 @@
 # Stage 3: Turning raw negatives into photos (plain English)
 
-This is the plain-English version of `2026-11-28-stage-3-negative-conversion.md`. **Revised on 28 November** after the in-house review, the outside review (8/10) and your decisions.
+This is the plain-English version of `2026-11-28-stage-3-negative-conversion.md`. **Revised on 28 November** after the in-house review, the outside review (8/10) and your decisions. **Then rechecked: 9/10, building can start.** The recheck's five small corrections, and the points from my own check of the revision, are now in too.
 
 ## What stage 3 is for
 
@@ -35,16 +35,17 @@ The editor reads the clear film at the edge of the frame (the "film base", the o
 - **Things that would have gone wrong are fixed in the plan.** The app could have frozen during a slider drag. Dust specks could have turned into white blocks in resized JPEGs. Your existing presets and tone edits could have been lost. "Copy from previous" wouldn't have carried the conversion.
 - **The numbers are kept more precise** until the very end of the conversion, so a strong Levels setting can't magnify a tiny rounding error into a visible colour difference.
 - **Auto does colour only. You trim by hand**, as you do in SilverFast now. Auto still looks for the border, but only to read the film base and to keep the border out of its colour measurement.
-- **Strips are tested**: a three-frame 120 strip goes into the speed and memory checks on both machines.
+- **Strips are tested**: a three-frame 120 strip and a six-frame 35 mm strip go into the speed and memory checks on both machines.
+- **After the recheck**: Auto can no longer mistake bare light from an open holder or sprocket holes for film; a white point is only allowed if the scan can really reach it; and if you switch photos while Auto works, an old answer can't unlock the new one.
 - **Your decisions** are all in (see below).
 
 ## The order of work
 
-1. **The Mac speed job left over from stage 2** (the outside reviewer's suggestion). Measure first; only keep a change if the picture stays exactly the same.
-2. to 9. **The engine first, then speed, before any panel**, as in stage 2. The milestone at the end of this part, on both machines: you open a copy of the HDRi RAW sample and see a positive in under 6 seconds on the laptop. Then you try Souped on a copy, export, reopen, and say whether Auto alone is a fair start.
-3. 10 to 14. **The panel, the eyedroppers, the hand trim, the saved settings**, then before/after, a shortcut and the notices.
-4. 15 and 16. **Your scans**: black-and-white RAW, then the benchmark frame (a small tool measures how close we are to SilverFast, and your eye decides), plus a few other scenes so the settings aren't tuned to one frame.
-5. 17. **Checks on both machines, speed and memory on the laptop (frame and strip), then the reviews and your decision.**
+- **Step 1: the Mac speed job left over from stage 2** (the outside reviewer's suggestion). Measure first; only keep a change if the picture stays exactly the same.
+- **Steps 2 to 9: the engine first, then speed, before any panel**, as in stage 2. The milestone at the end of this part, on both machines: you open a copy of the HDRi RAW sample and see a positive in under 6 seconds on the laptop. Then you try Souped on a copy, export, reopen, and say whether Auto alone is a fair start. The outside reviewer looks at the work here, too.
+- **Steps 10 to 14: the panel, the eyedroppers, the hand trim, the saved settings**, then before/after, a shortcut and the notices.
+- **Steps 15 and 16: your scans**: black-and-white RAW, then the benchmark frame (a small tool measures how close we are to SilverFast, and your eye decides), plus a few other scenes so the settings aren't tuned to one frame.
+- **Step 17: checks on both machines, speed and memory on the laptop (frame and both strips), then the reviews and your decision.**
 
 While stage 3 is being built, anything it saves opens read-only on the older version. So hand checks use copies, and the PC moves to the stage 3 branch when it starts testing.
 
@@ -84,5 +85,4 @@ Copy them into `samples/` on both machines (it isn't stored on GitHub).
 ## What happens next
 
 1. You read this.
-2. The outside reviewer does a focused check of the changes.
-3. Then building starts with step 1.
+2. Building starts with step 1. The outside reviewer's next look is at the step 9 milestone.
