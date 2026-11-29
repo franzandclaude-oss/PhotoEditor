@@ -8,17 +8,19 @@ Read this first on either machine. Started 28 November 2026 with Task 1, on bran
 
 - **Stage 2 is merged into `main`** (`c7e8b63`, 28 November; outside final review 9/10, approved, no conditions). The hidden edits files (decision 198) were merged after it at `71d216e`. Both are in this branch's base.
 - **Stage 3 plan:** at `707dcd3` on this branch. Outside plan review 8/10, targeted revisions S3-P1 to S3-P8; outside recheck **9/10, building can start** (R1 to R3, M1 and M2 folded in with the in-house IH2 findings). Answers: `docs/Reviews/2026-11-28-response-to-stage-3-plan-review.md` and `...-response-to-stage-3-plan-recheck.md` (each with a `-PLAIN`).
-- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). **Task 3 (Redscale and Cross-processed) is done** (28 November; code `cae409b`, `0dc2484`). Task 4 is next. Tasks 4 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
+- **Task 1 (the Mac speed follow-up) is closed** (28 November, decision 199): measured, nothing changed in the code. **Task 2 (edits files format 4) is done** (28 November, decisions 200, 202, 203; code `8173338`, `e9c7009`, `9e9a842`): from here on this build saves format 4 (the warning above now applies). **Task 3 (Redscale and Cross-processed) is done** (28 November; code `cae409b`, `0dc2484`). **Task 4 (the conversion maths) is done** (29 November; code `c7ce2b3`, `e67189a`). Task 5 is next. Tasks 5 to 17 are not started. The next independent review is the engine milestone at the end of Task 9.
 - **Last known test counts:** Mac **1092 passed, 0 failed, 10 ignored** on `main` at `71d216e`. PC **1075 passed, 0 failed, 4 ignored** on the `hidden-edits-files` branch before it merged (the PC's last full run; stage 2's merge point was 1067/0/4 at `b810dda`). The PC has not rerun on `main` since; the merge added no code beyond that branch, so 1075/0/4 is expected there (worked out, not run). A line for each task's counts is added here as tasks finish.
   - After Task 2: Mac **1121 passed, 0 failed, 10 ignored** at `9e9a842`. PC **1103 passed, 0 failed, 4 ignored** at `2309cdb` (code as at `9e9a842`; PC step 33).
   - After Task 3: Mac **1130 passed, 0 failed, 10 ignored** at `0dc2484`. PC not rerun (no PC step for Task 3; the next is at the Task 9 milestone).
+  - After Task 4: Mac **1142 passed, 0 failed, 11 ignored** at `e67189a` (the new ignored test is the release timing `the_plan_is_quick_to_build`, run by hand: passes, under 10 ms).
 
 | Task | State |
 |---|---|
 | 1 Mac speed follow-up | **Closed, decision 199.** Handover `d770642`; profile and block sizes `41c50a6` (results file); no code change |
 | 2 Edits files format 4 | **Done, decisions 200, 202, 203.** `8173338` (format 4), `e9c7009` (tests tightened), `9e9a842` (two fixes from the code check). Plan check: no code faults. Code check: approved. Mac 1121/0/10 |
 | 3 Redscale and Cross-processed | **Done.** `cae409b` (the ticks: folder default, folder memory, panel, badge), `0dc2484` (a drawn-panel test; badge and `colour_intended` kept in step). One Opus check: approved, three minor points, two taken. Mac 1130/0/10 |
-| 4 to 17 | Not started |
+| 4 The conversion maths | **Done.** `c7ce2b3` (reference, plan, `matrix_of`), `e67189a` (tests tightened from the check). One Opus check: maths and rounding approved (eight hand cases recomputed independently, all match); tests tightened. Mac 1142/0/11 |
+| 5 to 17 | Not started |
 
 ## Decisions
 
@@ -52,6 +54,14 @@ Numbering continues from the stage 2 handover's 198.
 - **For Ste at Task 10 or 15:** on black-and-white film, a souped tick shows "Souped: colour kept as shot, …", which reads oddly. It is the plan's wording; ask whether black-and-white wants other words.
 - Not taken (minor): a test reading this build's folder memory through a copy of stage 2's exact types; the serde rule it relies on is tested.
 - `pe-testkit` is now a dev-dependency of `pe-sidecar` (tests only; nothing new in the app).
+
+**Task 4 records (29 November).**
+
+- **Departure from the plan's numbers: the dust-speck resize bounds.** The plan asked that a speck resized by Lanczos stay within `[−0.05, 2.1] × 2^exposure`. The check showed −0.05 cannot hold in general: Lanczos-3 at 2:1 has a most-negative weight of −0.0667, so any one-pixel speck of height h dips 0.0667·h below its neighbours (on clear film, about −0.136). This is the filter, not the conversion, and a white speck in stage 2 does the same. The bound is now **[−0.15, 2.1] × 2^exposure** (−0.0102 − 0.0667 × 2.0102 ≈ −0.144), tested on a mid-grey (code 6554) and a clear-film (code 65535) background at exposures −3, 0, +3. **With tone set**, tone output is 0..1, so the bound is **[−0.07, 1.07]**, not scaled by exposure. Pixels beyond the filter's reach are still exactly those of the row without the speck, so the plan's "no white block" holds; its "no dark ring" was overstated (a ring of at most a fifteenth of the speck's height, inside the filter's reach). Task 5's export and preview speck tests should use the same bounds.
+- `ConversionTrace` has one field more than the plan lists: `l`, the f64 positive value before the matrix.
+- **For Task 5:** `ConversionPlan::new` returns `None` only when the conversion is off or the channel count is not 1 or 3; "on but `None`" can't happen for a raw negative. The Adobe-to-working matrix is made once per process.
+- **For Task 9's memory count:** `LOG_V` is a permanent 512 KiB per process, outside each plan's 1.5 MiB.
+- `matrix_of` accepts a profile only if mixed probes match the matrix to 1e-5 (measured error on linear Adobe RGB: 6.7e-8).
 
 **Departure from the plan text (28 November, Task 1, Step 2).** The plan says to profile with Instruments (`xctrace record --template 'Time Profiler'`). Instruments and `xctrace` need the full Xcode, which is **not installed on the Mac** (only the Command Line Tools). Step 2 uses macOS's built-in **`sample`** profiler instead: the same kind of statistical stack sampling, run against the release build of `redraw_bench` (built with debug symbols, `CARGO_PROFILE_RELEASE_DEBUG=true`, as the plan says). Everything else in Task 1 is unchanged: measure first, change nothing until the measurement says where the time goes, time-boxed. Recorded as a departure, not a numbered decision.
 
