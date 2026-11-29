@@ -977,7 +977,13 @@ impl PhotoState {
     /// What the reduced levels should be built for.
     pub fn rebuild_key(&self) -> RebuildKey {
         let doc = self.doc();
-        (doc.input_profile.clone(), doc.film.scan_type)
+        // A raw negative has no input profile (stage 3): its reduced levels
+        // are the same whatever is chosen, so the choice is not in its key.
+        let profile = match doc.film.scan_type {
+            ScanType::RawNegative => InputProfileChoice::Auto,
+            _ => doc.input_profile.clone(),
+        };
+        (profile, doc.film.scan_type)
     }
 }
 
@@ -2084,5 +2090,39 @@ mod tests {
         after_change(&state, &mut rebuild);
 
         assert_eq!(starts, 5);
+    }
+
+    /// A raw negative has no input profile: changing the profile asks for no
+    /// rebuild of the reduced levels; flipping the scan type still does.
+    #[test]
+    fn a_profile_change_on_a_raw_negative_needs_no_rebuild() {
+        let s = scanned();
+        let mut state = s.fresh();
+        state.edit(|doc: &mut EditDoc| doc.film.scan_type = ScanType::RawNegative);
+        let mut rebuild = RebuildState::new(state.rebuild_key());
+        let asks = |state: &PhotoState, rebuild: &mut RebuildState| {
+            let start = matches!(
+                rebuild.action(&state.rebuild_key()),
+                RebuildAction::Start(_)
+            );
+            if start {
+                let (id, _) = rebuild.requested.clone().unwrap();
+                assert!(rebuild.finished(id, true));
+            }
+            start
+        };
+        for choice in [
+            InputProfileChoice::AdobeRgb,
+            InputProfileChoice::Srgb,
+            InputProfileChoice::Auto,
+        ] {
+            state.edit(move |doc: &mut EditDoc| doc.input_profile = choice.clone());
+            assert!(!asks(&state, &mut rebuild), "a profile change rebuilt");
+        }
+        // Leaving "Raw negative" does rebuild, and so does coming back.
+        state.edit(|doc: &mut EditDoc| doc.film.scan_type = ScanType::DevelopedPositive);
+        assert!(asks(&state, &mut rebuild));
+        state.edit(|doc: &mut EditDoc| doc.film.scan_type = ScanType::RawNegative);
+        assert!(asks(&state, &mut rebuild));
     }
 }

@@ -533,7 +533,14 @@ impl Renderer {
             .and_then(|conv| self.conversion_plan(conv, channels));
         let tone = self.tone_stage(&doc.tone);
         let matrix = Develop::matrix_for(doc, channels, plan.is_some());
-        let develop = Arc::new(Develop::new(plan, matrix, tone, channels));
+        // A conversion that was wanted but has no plan (a build that
+        // failed) gives a develop that is not cached under that key.
+        let incomplete = conversion.is_some() && plan.is_none();
+        let develop =
+            Arc::new(Develop::new(plan, matrix, tone, channels).with_scanner_input(raw_negative));
+        if incomplete {
+            return develop;
+        }
         let mut develops = lock(&self.develops);
         // Another thread may have built the same develop meanwhile.
         if let Some(at) = develops.iter().position(same) {
@@ -1080,6 +1087,11 @@ pub fn render_preview(
     max_edge: u32,
 ) -> Result<(u32, u32, Vec<u8>), EngineError> {
     let scan_ch = usize::from(level.channels);
+    debug_assert_eq!(
+        develop.reads_scanner(),
+        doc.is_raw_negative(),
+        "the develop and the document disagree about the scan's values"
+    );
     let transform = if doc.is_raw_negative() {
         None
     } else {

@@ -36,6 +36,9 @@ pub struct Develop {
     matrix_only: Option<[[f64; 3]; 3]>,
     tone: Option<Arc<ToneStage>>,
     in_channels: u8,
+    /// Built for a raw negative: it takes the cache's scanner values, not
+    /// working-space ones.
+    reads_scanner: bool,
 }
 
 impl Develop {
@@ -58,7 +61,23 @@ impl Develop {
             matrix_only,
             tone,
             in_channels,
+            reads_scanner: false,
         }
+    }
+
+    /// Marks this develop as made for a raw negative, whose cached values
+    /// are the scanner's own.
+    #[must_use]
+    pub fn with_scanner_input(mut self, reads_scanner: bool) -> Self {
+        self.reads_scanner = reads_scanner;
+        self
+    }
+
+    /// Whether this develop was made for a raw negative (its input is the
+    /// scanner's own values, not working-space ones). `render_preview`
+    /// checks it against its document.
+    pub fn reads_scanner(&self) -> bool {
+        self.reads_scanner
     }
 
     /// The develop for `doc` on a scan of `channels` channels, with every
@@ -79,6 +98,7 @@ impl Develop {
             tone,
             channels,
         )
+        .with_scanner_input(doc.is_raw_negative())
     }
 
     /// The matrix a raw negative takes when no conversion plan does (the

@@ -1443,3 +1443,17 @@ fn a_grey_raw_negative_with_the_conversion_off_is_as_before() {
         assert!(worst <= 1, "screen differs by {worst} levels");
     }
 }
+
+/// A develop whose conversion was wanted but whose plan did not come is not
+/// kept; and `render_preview` takes the develop's word on what the scan's
+/// values are only when it agrees with the document's.
+#[test]
+fn a_develop_says_whether_it_reads_scanner_values() {
+    let doc = converted(0.0);
+    assert!(Develop::build(&doc, 3).reads_scanner());
+    assert!(!Develop::build(&EditDoc::default(), 3).reads_scanner());
+    let scan = scan_of(300, 200, Depth::U16, None);
+    let r = Renderer::new(scan, cache());
+    assert!(r.develop(&doc).reads_scanner());
+    assert!(!r.develop(&EditDoc::default()).reads_scanner());
+}
