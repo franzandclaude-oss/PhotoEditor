@@ -161,16 +161,19 @@ fn hand_cases() -> Vec<Hand> {
         u: 1.26365550430179,
         l: 13.653326848479441,
     });
-    // D, clamped at U_MIN. Same, contrast +100 (k = 4), exposure 0, v = 0.5:
-    // d = 0, t = -0.12500000583, u = 0.5 + (t - 0.5) x 4 = -2.5 -> -2,
-    // P(-2) = (1e-6 - 0.01)/0.99 = -0.0101 (the floor of the toe) = L.
+    // D, clamped at U_MIN. Same, contrast +100 (k = 4), exposure 0, v = 0.7
+    // (brighter than the base): d = -0.14612802828, t = -0.21633002639,
+    // raw u = 0.5 + (t - 0.5) x 4 = -2.36532010556 -> clamped to -2,
+    // P(-2) = (1e-6 - 0.01)/0.99 = -0.0101 = L. Unclamped, P(raw u) would be
+    // -0.010100822288466593: 8e-7 away, so the clamp is what this checks
+    // (see `the_toe_clamp_is_u_min`).
     cases.push(Hand {
         name: "D clamp at U_MIN",
         conv: conv_all(0.5, 0.2, 0.0, 1.8, 0.0, 100.0, 0.0),
         c: 0,
-        v: 0.5,
-        d: 0.0,
-        t: -0.12500000582076629,
+        v: 0.7,
+        d: -0.14612802828224702,
+        t: -0.2163300263891328,
         u: -2.0,
         l: -0.010100000000000001,
     });
@@ -256,6 +259,60 @@ fn the_formula_by_hand() {
             "{}: grey has no matrix",
             case.name
         );
+    }
+}
+
+#[test]
+fn the_toe_clamp_is_u_min() {
+    assert_eq!(pe_engine::U_MIN, -2.0);
+    assert_eq!(pe_engine::U_MAX, 6.0);
+    let conv = conv_all(0.5, 0.2, 0.0, 1.8, 0.0, 100.0, 0.0);
+    let got = reference_channel(&conv, 0, f64::from(0.7_f32));
+    // P at the raw u of -2.3653 (worked in python): what an unclamped, or
+    // U_MIN = -3, conversion would give. The clamped value is 8e-7 from it.
+    let unclamped = -0.010100822288466593;
+    assert!((got - -0.0101).abs() < 1e-12);
+    assert!((got - unclamped).abs() > 5e-7);
+}
+
+/// Three channels with different settings, worked in python3 as the cases
+/// above are: contrast -60 (k = 0.43527528164806206), exposure +1.5.
+///   red   base 0.5,  black 0.2,  white 1.8,           v = 0.05
+///         d 0.999999993528508  lo 0.20000000298023224  hi 1.7999999523162842
+///         t 0.5000000099251565  u 0.5000000043201753   L 0.2571297442973266
+///   green base 0.25, black 0.3 + 50 balance, white 2 - 25 balance, v = 0.01
+///         d 1.3979400183792756  lo 0.4000000134110451  hi 1.949999999254942
+///         t 0.6438322671499268  u 0.5626066305937637   L 0.3526038451454113
+///   blue  base 0.8,  black 0.1 - 20 balance, white 1.2 + 40 balance, v = 0.2
+///         d 0.6020599913279624  lo 0.06000000089406967 hi 1.2800000488758088
+///         t 0.4443114500943088  u 0.4757601507552281   L 0.2269530894652029
+#[test]
+fn each_channel_uses_its_own_settings() {
+    let conv = Conversion {
+        base: [0.5, 0.25, 0.8],
+        shadows: [0.2, 0.3, 0.1],
+        shadow_balance: [0.0, 50.0, -20.0],
+        highlights: [1.8, 2.0, 1.2],
+        highlight_balance: [0.0, -25.0, 40.0],
+        contrast: -60.0,
+        exposure: 1.5,
+        ..Conversion::default()
+    };
+    assert_eq!(conv.validate(), Ok(()));
+    let v = [0.05_f32, 0.01, 0.2];
+    let d = [0.999999993528508, 1.3979400183792756, 0.6020599913279624];
+    let t = [0.5000000099251565, 0.6438322671499268, 0.4443114500943088];
+    let u = [0.5000000043201753, 0.5626066305937637, 0.4757601507552281];
+    let l = [0.2571297442973266, 0.3526038451454113, 0.2269530894652029];
+    let plan = ConversionPlan::new(&conv, 3).unwrap();
+    let tr = plan.trace(&v);
+    for c in 0..3 {
+        let r = reference_channel(&conv, c, f64::from(v[c]));
+        assert!((r - l[c]).abs() < 1e-12, "channel {c}: reference {r}");
+        assert!((tr.density[c] - d[c]).abs() < 1e-12, "channel {c}: d");
+        assert!((tr.t[c] - t[c]).abs() < 1e-12, "channel {c}: t");
+        assert!((tr.u[c] - u[c]).abs() < 1e-12, "channel {c}: u");
+        assert!((tr.l[c] - l[c]).abs() < 1e-12, "channel {c}: L");
     }
 }
 
@@ -445,19 +502,42 @@ fn every_valid_white_point_is_reached() {
             assert!(tr.t[c] >= 1.0, "base {}: t {}", conv.base[c], tr.t[c]);
         }
     }
-    // A white `validate` accepts but `make_valid` would have capped lower
-    // (past the reach by under REACH_SLACK) still reaches 1 - 1e-9.
-    let mut conv = Conversion {
-        base: [1.0e-4; 3],
-        ..Conversion::default()
-    };
-    conv.make_valid();
-    let reach = conv.reachable_density(0);
-    conv.highlights = [(reach + 0.5e-12) as f32; 3];
-    if conv.validate().is_ok() {
-        let plan = ConversionPlan::new(&conv, 3).unwrap();
-        let tr = plan.trace(&[0.0, 0.0, 0.0]);
-        assert!(tr.t[0] >= 1.0 - 1e-9);
+    // REACH_SLACK: a white whose effective value lies in (reach, reach +
+    // 1e-12] is accepted by `validate` (a platform's last-bit log10
+    // difference must not refuse it) though `make_valid` would cap it at the
+    // reach. A stored f32 white plus a balance rarely lands in a window that
+    // narrow, so search (bounded, deterministic) over the white balance.
+    let mut found = None;
+    'search: for base in [1.0e-4_f32, 3.0e-4, 0.01] {
+        let probe = Conversion {
+            base: [base; 3],
+            ..Conversion::default()
+        };
+        let reach = probe.reachable_density(0);
+        for i in 0..800_000_u32 {
+            let balance = -100.0 + i as f32 * 0.00025;
+            let term = f64::from(balance) / 100.0 * f64::from(pe_engine::BALANCE_DENSITY);
+            let h0 = (reach - term) as f32;
+            for h in [h0.next_down(), h0, h0.next_up()] {
+                let mut conv = probe.clone();
+                conv.highlights = [h; 3];
+                conv.highlight_balance = [balance; 3];
+                let (_, hi) = conv.effective_ends(0);
+                if hi > reach && hi <= reach + pe_engine::REACH_SLACK {
+                    found = Some(conv);
+                    break 'search;
+                }
+            }
+        }
+    }
+    let conv = found.expect("a white inside the slack exists in this search");
+    let (_, hi) = conv.effective_ends(0);
+    assert!(hi > conv.reachable_density(0));
+    assert_eq!(conv.validate(), Ok(()));
+    let plan = ConversionPlan::new(&conv, 3).unwrap();
+    let tr = plan.trace(&[0.0, 0.0, 0.0]);
+    for c in 0..3 {
+        assert!(tr.t[c] >= 1.0 - 1e-9, "t {}", tr.t[c]);
     }
 }
 
@@ -478,77 +558,101 @@ fn an_opaque_pixel_resizes_without_a_block_or_ring() {
     assert_eq!(tone.validate(), Ok(()));
     let stage = ToneStage::new(&tone, 3).unwrap();
 
-    for exposure in [-3.0_f32, 0.0, 3.0] {
-        let conv = conv_all(1.0, 0.1, 0.0, 2.0, 0.0, 0.0, exposure);
-        let plan = ConversionPlan::new(&conv, 3).unwrap();
-        let scale = f64::from(exposure).exp2() as f32;
-        for with_tone in [false, true] {
-            // The tone acts on the working values, so one exposure is
-            // enough with it (a high one only clips the whole row at white).
-            if with_tone && exposure != 0.0 {
-                continue;
-            }
-            let resized = |speck: bool| -> Vec<f32> {
-                let mut raw = vec![0.0_f32; 64 * 3];
-                for px in 0..64 {
-                    // Code 6554 is v = 0.1: density 1, the middle of the default
-                    // black and white points, so a mid-grey positive.
-                    let code = if speck && px == 31 { 0 } else { 6554 };
-                    raw[px * 3..px * 3 + 3].fill(grid(code));
-                }
-                let mut row = vec![0.0_f32; 64 * 3];
-                plan.apply(&raw, &mut row);
-                if with_tone {
-                    // The tone stage on the converted row, as stage 2's own
-                    // tests apply it: `ToneStage::apply` on linear working
-                    // values, before any encoding.
-                    let mut toned = vec![0.0_f32; 64 * 3];
-                    stage.apply(&row, &mut toned);
-                    row = toned;
-                }
-                let mut r = Resizer::new(64, 1, 32, 1, 3).unwrap();
-                let mut out = Vec::new();
-                let mut emit = |o: &[f32]| out.extend_from_slice(o);
-                r.push_row(&row, &mut emit);
-                r.finish(&mut emit);
-                out
-            };
-            let with = resized(true);
-            let without = resized(false);
-            assert_eq!(with.len(), 32 * 3);
-            for (i, &v) in with.iter().enumerate() {
-                let (lo, hi) = if with_tone {
-                    // The tone stage's output lies in 0..=1, so the step
-                    // the filter sees is at most 1, and Lanczos undershoots
-                    // by about 7% of a step: -0.1 and 1.1 hold it with room.
-                    (-0.1, 1.1)
-                } else {
-                    (-0.05 * scale, 2.1 * scale)
+    // Backgrounds: code 6554 is v = 0.1 (density 1, the middle of the default
+    // black and white points: a mid-grey positive); code 65535 is clear film
+    // (density 0: a black positive, the worst case for a white speck's ring).
+    for background in [6554_usize, 65535] {
+        for exposure in [-3.0_f32, 0.0, 3.0] {
+            let conv = conv_all(1.0, 0.1, 0.0, 2.0, 0.0, 0.0, exposure);
+            let plan = ConversionPlan::new(&conv, 3).unwrap();
+            let scale = f64::from(exposure).exp2() as f32;
+            for with_tone in [false, true] {
+                // Converted (and toned) row of 64 pixels, one at code 0 (an
+                // opaque speck) or not, resized to 32 on linear values.
+                let resized = |speck: bool| -> Vec<f32> {
+                    let mut raw = vec![0.0_f32; 64 * 3];
+                    for px in 0..64 {
+                        let code = if speck && px == 31 { 0 } else { background };
+                        raw[px * 3..px * 3 + 3].fill(grid(code));
+                    }
+                    let mut row = vec![0.0_f32; 64 * 3];
+                    plan.apply(&raw, &mut row);
+                    if with_tone {
+                        // The tone stage on the converted row, as stage 2's
+                        // own tests apply it: `ToneStage::apply` on linear
+                        // working values, before any encoding.
+                        let mut toned = vec![0.0_f32; 64 * 3];
+                        stage.apply(&row, &mut toned);
+                        row = toned;
+                    }
+                    let mut r = Resizer::new(64, 1, 32, 1, 3).unwrap();
+                    let mut out = Vec::new();
+                    let mut emit = |o: &[f32]| out.extend_from_slice(o);
+                    r.push_row(&row, &mut emit);
+                    r.finish(&mut emit);
+                    out
                 };
-                assert!(
-                    v >= lo && v <= hi,
-                    "exposure {exposure} tone {with_tone}: output {i} is {v}"
-                );
-            }
-            // Output j is centred on source pixel 2j + 0.5; the filter
-            // reaches at most 6 source pixels either side (3 lobes at a
-            // scale of 2); 8 is safe.
-            let mut far = 0;
-            for j in 0..32 {
-                if ((2 * j) as f64 + 0.5 - 31.0).abs() > 8.0 {
-                    far += 1;
-                    for c in 0..3 {
-                        assert_eq!(
-                            with[j * 3 + c].to_bits(),
-                            without[j * 3 + c].to_bits(),
-                            "output {j} moved"
-                        );
+                let with = resized(true);
+                let without = resized(false);
+                assert_eq!(with.len(), 32 * 3);
+                // Lanczos-3 at 2:1 has a most negative weight of -0.0667, so
+                // a speck of height h pulls a neighbour down by up to
+                // 0.0667 h. Without tone h is at most 2.0102 x 2^exposure
+                // (the toe's floor of -0.0102 is the background): the least
+                // output is about -0.0102 - 0.0667 x 2.0102 = -0.144, hence
+                // -0.15. With tone the speck is at most 1 (the tone's
+                // output is 0..=1), and -0.07 is the ring floor for any
+                // white speck, as in stage 2: no 2^exposure scale there.
+                let (lo, hi) = if with_tone {
+                    (-0.07, 1.07)
+                } else {
+                    (-0.15 * scale, 2.1 * scale)
+                };
+                for (i, &v) in with.iter().enumerate() {
+                    assert!(
+                        v >= lo && v <= hi,
+                        "background {background} exposure {exposure} tone {with_tone}: \
+                         output {i} is {v}"
+                    );
+                }
+                // Output j is centred on source pixel 2j + 0.5; the filter
+                // reaches at most 6 source pixels either side (3 lobes at a
+                // scale of 2); 8 is safe. Beyond it nothing has moved.
+                let mut far = 0;
+                for j in 0..32 {
+                    if ((2 * j) as f64 + 0.5 - 31.0).abs() > 8.0 {
+                        far += 1;
+                        for c in 0..3 {
+                            assert_eq!(
+                                with[j * 3 + c].to_bits(),
+                                without[j * 3 + c].to_bits(),
+                                "output {j} moved"
+                            );
+                        }
                     }
                 }
+                assert!(far > 20);
+                // The speck is felt near itself, unless the tone stage gives
+                // the speck and the background the same value. That happens
+                // at exposure +3 on the mid-grey background: both clip to
+                // 1.0 through this tone, so there is nothing to feel and
+                // the row does not change (checked as equal). The clear-film
+                // background stays black and the speck is felt at +3 too.
+                let toned_equal = with_tone && {
+                    let mut px = [[0.0_f32; 3]; 2];
+                    for (p, code) in px.iter_mut().zip([0, background]) {
+                        let mut w = [0.0_f32; 3];
+                        plan.apply(&[grid(code); 3], &mut w);
+                        stage.apply(&w, p);
+                    }
+                    px[0] == px[1]
+                };
+                if toned_equal {
+                    assert_eq!(with, without);
+                } else {
+                    assert_ne!(with, without);
+                }
             }
-            assert!(far > 20);
-            // The speck is felt near itself.
-            assert_ne!(with, without);
         }
     }
 }

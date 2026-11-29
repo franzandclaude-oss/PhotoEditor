@@ -26,7 +26,9 @@ fn zeroed() -> Table {
 }
 
 /// `log10(max(v_k, V_FLOOR))` for every step `k`, where `v_k` is the f32 the
-/// cache holds for step `k` (`k as f32 / 65535.0`), taken in f64. Made once.
+/// cache holds for step `k` (`k as f32 / 65535.0`), taken in f64. Made once,
+/// and kept for the life of the process: 512 KiB that is not part of any
+/// plan's 1.5 MiB (3 tables) figure.
 fn log_v() -> &'static [f64; STEPS] {
     static LOG_V: OnceLock<Table> = OnceLock::new();
     LOG_V.get_or_init(|| {
@@ -37,6 +39,14 @@ fn log_v() -> &'static [f64; STEPS] {
         }
         table
     })
+}
+
+/// The matrix from linear Adobe RGB to the working space, made once (building
+/// a Little CMS transform is not cheap). `None` only if the built-in profile
+/// were not a linear matrix profile, which would be a bug.
+fn adobe_to_working() -> Option<[[f64; 3]; 3]> {
+    static MATRIX: OnceLock<Option<[[f64; 3]; 3]>> = OnceLock::new();
+    *MATRIX.get_or_init(|| ToWorking::matrix_of(&IccProfile::linear_adobe_rgb()))
 }
 
 /// A scanner value, its working through the formula, and what it came to.
@@ -69,16 +79,24 @@ pub struct ConversionPlan {
 }
 
 impl ConversionPlan {
-    /// `None` when the conversion is off, or `channels` is not 1 or 3. A
-    /// grey plan (1) uses channel 0's settings and no matrix. Built on the
-    /// calling thread, one table after another, holding no lock: about
-    /// 200,000 powers.
+    /// `None` in exactly two cases: the conversion is off (`conv.on` is
+    /// false), or `channels` is not 1 or 3. A grey plan (1) uses channel 0's
+    /// settings and no matrix. Built on the calling thread, one table after
+    /// another, holding no lock: about 200,000 powers.
+    ///
+    /// A colour plan needs the Adobe-to-working matrix, made once for the
+    /// process. If that were ever missing (a bug: the profile is built in)
+    /// debug builds panic, and release builds use the identity matrix, so
+    /// the picture is wrong in colour but the plan still exists and is never
+    /// mistaken for "off".
     pub fn new(conv: &Conversion, channels: u8) -> Option<Arc<Self>> {
         if !conv.on || !matches!(channels, 1 | 3) {
             return None;
         }
         let matrix = if channels == 3 {
-            Some(ToWorking::matrix_of(&IccProfile::linear_adobe_rgb())?)
+            let m = adobe_to_working();
+            debug_assert!(m.is_some(), "the linear Adobe RGB profile has no matrix");
+            Some(m.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]))
         } else {
             None
         };

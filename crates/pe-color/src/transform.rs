@@ -197,7 +197,7 @@ impl ToWorking {
         for code in probes {
             let got = probe(code);
             let want = predicted(code);
-            if got.iter().zip(&want).any(|(g, w)| (g - w).abs() > 2.0e-4) {
+            if got.iter().zip(&want).any(|(g, w)| (g - w).abs() > 1.0e-5) {
                 return None;
             }
         }
