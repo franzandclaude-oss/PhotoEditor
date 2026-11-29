@@ -17,9 +17,9 @@ mod plan;
 mod reference;
 
 pub use auto::{
-    AUTO_SHORT_SIDE, AutoMode, AutoResult, BARE_GAP, BRIGHT_MAX_SHARE, CLEARER_SHARE, EDGE_LINES,
-    EDGE_RUN, EDGE_STEP, FLARE_STEP, FLAT_SHARE, LINE_BIN, MIN_PIXELS, OPAQUE_MAX_SHARE,
-    OPAQUE_STEP, REBATE_BAND, Rect, auto_level, auto_line_stats_bytes,
+    AUTO_SHORT_SIDE, AutoMode, AutoResult, BRIGHT_MAX_SHARE, CLEARER_SHARE, EDGE_LINES, EDGE_RUN,
+    EDGE_STEP, FLARE_STEP, FLAT_SHARE, HOLDER_BLUR, LINE_BIN, MIN_PIXELS, MIN_SAMPLED,
+    OPAQUE_MAX_SHARE, OPAQUE_STEP, REBATE_BAND, Rect, auto_level, auto_line_stats_bytes,
 };
 pub(crate) use auto::{AutoInput, auto};
 

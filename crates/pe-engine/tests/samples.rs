@@ -391,7 +391,9 @@ fn every_sample_opens_and_is_left_untouched() {
 /// Auto (stage 3, Task 7) on the raw negative sample: a valid result. The
 /// sample's border is thin and uneven, so nothing is expected of the base:
 /// how it was got and what was measured are written out for Billy to look
-/// at.
+/// at. Its border shows on one side only (the top, 9 lines at the level
+/// read), with no bare light, clipped light, holes or opaque holder to show
+/// it is film, so since decision 205 its base is estimated (accepted).
 #[test]
 fn auto_on_the_raw_negative_sample() {
     let Some(dir) = samples_dir() else {
@@ -447,7 +449,9 @@ fn auto_on_the_raw_negative_sample() {
 /// bottom; the picture running off the right), scanned in negative mode and
 /// again in positive mode (the same values; only the label differs).
 /// Measured by hand: base about [0.305, 0.150, 0.056]; the bare light ends
-/// near x 1,065, the film from about x 1,095, and below row 60 (level 0).
+/// near x 1,065, the film from about x 1,095, and below row 60 (level 0);
+/// the left border ends near x 1,740 and the top one near row 320, where
+/// thin foliage starts.
 #[test]
 fn auto_on_the_raw_negatives_with_bare_light() {
     let Some(dir) = samples_dir() else {
@@ -506,23 +510,22 @@ fn auto_on_the_raw_negatives_with_bare_light() {
             pe_engine::BaseFrom::Border,
             "{name}"
         );
-        // Measured by hand near the bare light. The border's blue varies
-        // across this film by more than 2 % (the median of each side's
-        // border, as Auto reads it: left 0.0538, its outer half 0.0552, top
-        // 0.0531, bottom 0.0502), so blue is held to 6 %; red and green to
-        // 2 %.
+        // Measured by hand near the bare light: every channel within 2 %.
         let want = [0.305f32, 0.150, 0.056];
-        for (c, within) in [0.02f32, 0.02, 0.06].into_iter().enumerate() {
+        for c in 0..3 {
             let got = result.conversion.base[c];
             assert!(
-                (got - want[c]).abs() <= within * want[c],
+                (got - want[c]).abs() <= 0.02 * want[c],
                 "{name}: base {:?}, by hand {want:?}",
                 result.conversion.base
             );
         }
         // Never bare light (about 0.99 of full scale here).
         assert!(result.conversion.base.iter().all(|&b| b < 0.5), "{name}");
+        // Past the bare light and the holder; and the border not run on far
+        // into the picture (it ends near x 1,740, y 320).
         assert!(m.x0 >= 1_095 && m.y0 >= 60, "{name}: measured {m:?}");
+        assert!(m.x0 <= 2_300 && m.y0 <= 400, "{name}: measured {m:?}");
         assert_eq!(whole_file_hash(&path), before, "{name} was changed");
     }
 }

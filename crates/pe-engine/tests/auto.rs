@@ -117,7 +117,8 @@ fn film_base(spec: &NegSpec) -> [f32; 3] {
     }
 }
 
-/// Base within `rel` of the film's, from `from`, never bare light.
+/// Base within `rel` of the film's, from `from`, never bare light: where
+/// bare light shows, nearer the film than bare light in every channel.
 fn assert_base_is(result: &AutoResult, spec: &NegSpec, from: BaseFrom, rel: f64, what: &str) {
     let conv = &result.conversion;
     assert_eq!(conv.base_from, from, "{what}: {conv:?}");
@@ -129,8 +130,13 @@ fn assert_base_is(result: &AutoResult, spec: &NegSpec, from: BaseFrom, rel: f64,
             conv.base
         );
         if spec.sprockets || matches!(spec.holder, Holder::Open(_)) {
+            let (base, film, bare) = (
+                f64::from(conv.base[c]),
+                f64::from(film[c]),
+                f64::from(spec.bare),
+            );
             assert!(
-                conv.base[c] < 0.9 * spec.bare,
+                bare - base > 0.5 * (bare - film),
                 "{what}: bare light taken for the base: {:?}",
                 conv.base
             );
@@ -317,28 +323,61 @@ fn auto_ignores_an_open_holder_and_sprocket_holes() {
             assert_near_rect(result.measured, spec.truth().picture, 0, &what);
         }
 
-        // An open margin and no film border: never `Border`, never bare
-        // light, the holder left out of what is measured.
-        for margin in [2, 10, 30] {
+        // An open margin all round and no film border at all: roll film
+        // can't be laid so (decision 207: its rebate runs along both long
+        // edges, outside the camera gate, so bare light meets the picture
+        // only at a cut end). Only clipped bare light (1.0) can still show
+        // it is not film; unclipped, the layout film makes is the next case.
+        if bare >= 1.0 {
+            for margin in [2, 10, 30] {
+                for (film, base) in films(bare) {
+                    let what = format!("bare {bare}: {margin} px open, no border, {film}");
+                    let spec = NegSpec {
+                        holder: Holder::Open(margin),
+                        bare,
+                        ..NegSpec::new(480, 360, base)
+                    };
+                    let r = open(&spec);
+                    let doc = raw_doc(3);
+                    let estimated = start(&r, &doc);
+                    assert_base_is(&estimated, &spec, BaseFrom::Estimated, 0.05, &what);
+                    assert_near_rect(estimated.measured, spec.truth().picture, 0, &what);
+                    let roll = [0.2, 0.15, 0.07];
+                    let rolled = r
+                        .auto_conversion(&doc, AutoMode::Start, Some(roll), true, None)
+                        .unwrap()
+                        .conversion;
+                    assert_eq!(rolled.base_from, BaseFrom::Roll, "{what}");
+                    assert_eq!(rolled.base, roll, "{what}");
+                }
+            }
+        }
+        // The physical form: bare light in the window past both cut ends
+        // (the short sides), the rebate along the long edges. The base is
+        // read from the rebate, never bare light.
+        for margin in [10u32, 30] {
             for (film, base) in films(bare) {
-                let what = format!("bare {bare}: {margin} px open, no border, {film}");
+                let what = format!("bare {bare}: {margin} px open at the ends, rebate, {film}");
                 let spec = NegSpec {
-                    holder: Holder::Open(margin),
+                    border: [0, 24, 0, 24],
                     bare,
                     ..NegSpec::new(480, 360, base)
                 };
-                let r = open(&spec);
-                let doc = raw_doc(3);
-                let estimated = start(&r, &doc);
-                assert_base_is(&estimated, &spec, BaseFrom::Estimated, 0.05, &what);
-                assert_near_rect(estimated.measured, spec.truth().picture, 0, &what);
-                let roll = [0.2, 0.15, 0.07];
-                let rolled = r
-                    .auto_conversion(&doc, AutoMode::Start, Some(roll), true, None)
-                    .unwrap()
-                    .conversion;
-                assert_eq!(rolled.base_from, BaseFrom::Roll, "{what}");
-                assert_eq!(rolled.base, roll, "{what}");
+                let r = open_patched(&spec, &|x, y, c, v| {
+                    if x < margin || x >= 480 - margin {
+                        bare_value(bare, x, y, c) as u16
+                    } else {
+                        v
+                    }
+                });
+                let result = start(&r, &raw_doc(3));
+                let held = NegSpec {
+                    holder: Holder::Open(margin),
+                    ..spec.clone()
+                };
+                assert_base(&result, &held, &what);
+                let m = result.measured;
+                assert!(m.x0 >= margin && m.x1 <= 480 - margin, "{what}: {m:?}");
             }
         }
     }
@@ -388,23 +427,198 @@ fn auto_never_estimates_bare_light() {
     }
 }
 
+/// Clear film (a clear-based black and white film, as clear as 0.03 in
+/// density from bare light) beside bare light, and alone.
 #[test]
-fn auto_reads_a_clear_base_beside_full_scale_bare_light() {
-    for clear in [0.75f32, 0.85, 0.9] {
+fn auto_reads_a_clear_base_beside_bare_light() {
+    for (bare, clears) in [
+        (1.0, [0.75f32, 0.85, 0.9]),
+        (0.99, [0.75, 0.85, 0.9]),
+        (0.95, [0.75, 0.85, 0.9]),
+        (0.45, [0.34, 0.38, 0.42]),
+    ] {
+        for clear in clears {
+            for channels in [1, 3] {
+                for holder in [Holder::Open(10), Holder::None] {
+                    let spec = NegSpec {
+                        channels,
+                        holder,
+                        border: [24; 4],
+                        bare,
+                        ..NegSpec::new(480, 360, [clear; 3])
+                    };
+                    let what =
+                        format!("bare {bare}, clear base {clear}, {channels} channels, {holder:?}");
+                    let result = auto_of(&spec);
+                    assert_base(&result, &spec, &what);
+                    assert_eq!(result.measured, rect_of(spec.truth().picture), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Film within [`pe_engine::EDGE_STEP`] of bare light that is not at full
+/// scale (C1-bis): a separate plateau within the step (0.75 beside 0.99 is
+/// 0.12 in density), or merged with bare light by the line bins (0.9
+/// beside 0.99, 0.04; 0.42 beside 0.45, 0.03), with the open margin wider
+/// or narrower than the border. Film inside bare light is film: the base is
+/// read, never bare light.
+#[test]
+fn auto_reads_clear_film_within_the_step_of_bare_light() {
+    let wide = [(Holder::Open(30), 12u32), (Holder::Open(60), 24)];
+    let every = [
+        (Holder::Open(10), 24u32),
+        (Holder::Open(30), 12),
+        (Holder::Open(60), 24),
+    ];
+    // (bare light, film, layouts: open margin and border).
+    type Case<'a> = (f32, [f32; 3], &'a [(Holder, u32)]);
+    let mut cases: Vec<Case> = vec![
+        (0.99, [0.75; 3], &every),
+        (0.99, [0.85; 3], &wide),
+        (0.99, [0.9; 3], &wide),
+        (0.95, [0.75; 3], &every),
+        (0.95, [0.85; 3], &wide),
+        (0.95, [0.9; 3], &wide),
+        (0.45, [0.34; 3], &every),
+        (0.45, [0.38; 3], &every),
+        (0.45, [0.42; 3], &every),
+    ];
+    // Coloured: red within the step of bare light, green and blue far.
+    for bare in [0.99f32, 0.45] {
+        let s = bare / 0.99;
+        cases.push((bare, [0.88 * s, 0.5 * s, 0.25 * s], &every));
+    }
+    for (bare, base, layouts) in cases {
         for channels in [1, 3] {
-            for holder in [Holder::Open(10), Holder::None] {
+            for &(holder, border) in layouts {
                 let spec = NegSpec {
                     channels,
                     holder,
-                    border: [24; 4],
-                    bare: 1.0,
-                    ..NegSpec::new(480, 360, [clear; 3])
+                    border: [border; 4],
+                    bare,
+                    ..NegSpec::new(480, 360, base)
                 };
-                let what = format!("clear base {clear}, {channels} channels, {holder:?}");
+                let what =
+                    format!("bare {bare}, film {base:?}, {channels} ch, {holder:?} + {border}");
                 let result = auto_of(&spec);
                 assert_base(&result, &spec, &what);
                 assert_eq!(result.measured, rect_of(spec.truth().picture), "{what}");
             }
+        }
+    }
+}
+
+/// Bare light at `bare` with the generator's noise (or exactly 65535 at
+/// 1): what a patched-in holder window or film end shows.
+fn bare_value(bare: f32, x: u32, y: u32, c: usize) -> f64 {
+    if bare >= 1.0 {
+        return 65535.0;
+    }
+    let n = f64::from(
+        ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503) ^ ((c as u32) * 977)) % 65) as i32
+            - 32,
+    );
+    (f64::from(bare) * 65535.0 + n).clamp(0.0, 65535.0)
+}
+
+/// The film's end in an empty holder window, no border between (an
+/// extended frame), border along the long edges: bare light on the left
+/// blurred into the picture over `t` lines (C2-bis; Ste's 120 holder blurs
+/// over about 8 lines at the level read, a 35 mm strip about 15).
+#[test]
+fn auto_reads_the_border_past_bare_light_blurred_into_the_picture() {
+    for bare in BARES {
+        let base = if dim(bare) {
+            [0.276, 0.128, 0.056]
+        } else {
+            [0.305, 0.15, 0.056]
+        };
+        for t in [4u32, 8, 16] {
+            for left in [0u32, 30] {
+                let spec = NegSpec {
+                    border: [left, 60, 0, 60],
+                    bare,
+                    ..NegSpec::new(1_600, 900, base)
+                };
+                // The film starts here.
+                let edge = 150u32;
+                let r = open_patched(&spec, &|x, y, c, v| {
+                    let light = bare_value(bare, x, y, c);
+                    if x < edge {
+                        return light as u16;
+                    }
+                    if x < edge + t {
+                        let f = 1.0 - (f64::from(x - edge) + 0.5) / f64::from(t);
+                        return (f * light + (1.0 - f) * f64::from(v)).clamp(0.0, 65535.0) as u16;
+                    }
+                    v
+                });
+                let what = format!("bare {bare}, blurred over {t}, left border {left}");
+                let result = start(&r, &raw_doc(3));
+                let film = NegSpec {
+                    holder: Holder::Open(edge),
+                    ..spec.clone()
+                };
+                assert_base(&result, &film, &what);
+                let m = result.measured;
+                assert!(
+                    m.x0 >= edge + t && m.y0 == 60 && m.y1 == 840,
+                    "{what}: {m:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Bare light straight against the picture on some sides (a film end, or
+/// an extended frame, in an empty window), a border on others (I-B): the
+/// border is read, at every bare level.
+#[test]
+fn auto_reads_the_border_beside_bare_light_against_the_picture() {
+    type Patch = fn(u32, u32) -> bool;
+    let layouts: [(&str, [u32; 4], Patch); 6] = [
+        ("left 80 px, long edges", [0, 24, 0, 24], |x, _| x < 80),
+        ("left 80 px, all round", [24; 4], |x, _| x < 80),
+        ("left 40 px, all round", [24; 4], |x, _| x < 40),
+        ("top 40 px, all round", [24; 4], |_, y| y < 40),
+        ("left and top 40 px, long edges", [0, 24, 0, 24], |x, y| {
+            x < 40 || y < 40
+        }),
+        (
+            "left and right 40 px, long edges",
+            [0, 24, 0, 24],
+            |x, _| !(40..560).contains(&x),
+        ),
+    ];
+    for bare in [1.0, 0.99, 0.95, 0.45] {
+        let base = if dim(bare) {
+            [0.276, 0.128, 0.056]
+        } else {
+            [0.305, 0.15, 0.056]
+        };
+        for (name, border, patch) in layouts {
+            let spec = NegSpec {
+                border,
+                bare,
+                ..NegSpec::new(600, 400, base)
+            };
+            let r = open_patched(&spec, &|x, y, c, v| {
+                if patch(x, y) {
+                    bare_value(bare, x, y, c) as u16
+                } else {
+                    v
+                }
+            });
+            let what = format!("bare {bare}, {name}");
+            let result = start(&r, &raw_doc(3));
+            // As with an open holder: never bare light.
+            let film = NegSpec {
+                holder: Holder::Open(1),
+                ..spec.clone()
+            };
+            assert_base(&result, &film, &what);
         }
     }
 }
@@ -429,10 +643,10 @@ fn auto_keeps_a_flared_opaque_holder_out() {
 
 #[test]
 fn auto_reads_a_border_beside_a_uniformly_dense_picture() {
-    // A picture with no clear part at all (a flat, dense scene) can't show
-    // that its border is film by being denser than it everywhere, as bare
-    // light beside film does too. Sprocket holes in the border, or bare
-    // light outside it, show that it is film.
+    // A picture with no clear part at all (a flat, dense scene, or an
+    // overexposed frame) says nothing about its border: the border is read
+    // from the border (second check, I-A). With sprocket holes in it, bare
+    // light outside it, or neither.
     for bare in BARES {
         for scene in [Scene::White, Scene::Flat(0.18)] {
             let base = films(bare)[2].1;
@@ -460,14 +674,102 @@ fn auto_reads_a_border_beside_a_uniformly_dense_picture() {
             }
         }
     }
-    // With neither, the border can't be told from bare light: the base is
-    // estimated (from the picture), never `Border`.
-    let spec = NegSpec {
-        scene: Scene::Flat(0.18),
-        border: [24; 4],
-        ..NegSpec::new(480, 360, [0.6, 0.4, 0.2])
-    };
-    assert_eq!(auto_of(&spec).conversion.base_from, BaseFrom::Estimated);
+    // With evidence that the border is film (decision 205): clipped bare
+    // light outside it, or an opaque holder straight outside it. A flat
+    // dense scene, a fogged one, and an overexposed frame (every part of
+    // the picture, its shadows too, `over` denser than the generator makes
+    // it: about 1 to 2.5 stops on colour negative film): `Border`, exact.
+    // A border at the scan's own edge with nothing beyond it is unproven:
+    // never bare light, and no worse than an estimate.
+    let layouts = [
+        ("clipped open holder", [24; 4], Holder::Open(10), 1.0, true),
+        ("opaque holder", [24; 4], Holder::Opaque(10), 0.99, true),
+        ("border only", [24; 4], Holder::None, 0.99, false),
+        ("long edges only", [0, 24, 0, 24], Holder::None, 0.99, false),
+    ];
+    let pictures: [(&str, Scene, f64); 6] = [
+        ("flat 0.18", Scene::Flat(0.18), 0.0),
+        ("flat 0.02", Scene::Flat(0.02), 0.0),
+        ("fog", Scene::Fog, 0.0),
+        ("overexposed 0.2", Scene::Standard, 0.2),
+        ("overexposed 0.3", Scene::Standard, 0.3),
+        ("overexposed 0.5", Scene::Standard, 0.5),
+    ];
+    for (layout, border, holder, bare, evidence) in layouts {
+        for (picture, scene, over) in pictures {
+            let spec = NegSpec {
+                scene,
+                border,
+                holder,
+                bare,
+                ..NegSpec::new(480, 360, [0.305, 0.15, 0.056])
+            };
+            let p = spec.truth().picture;
+            let r = open_patched(&spec, &|x, y, _, v| {
+                if p.contains(x, y) {
+                    (f64::from(v) * 10f64.powf(-over)).round() as u16
+                } else {
+                    v
+                }
+            });
+            let result = start(&r, &raw_doc(3));
+            let what = format!("{picture}, {layout}");
+            if evidence {
+                assert_base(&result, &spec, &what);
+                assert_eq!(result.measured, rect_of(p), "{what}");
+            } else {
+                assert_not_worse_than_an_estimate(&result, &spec, &what);
+            }
+        }
+    }
+}
+
+/// Unproven (decision 205): `Border` exact, or an estimate (never `Border`
+/// at another level), and never bare light.
+fn assert_not_worse_than_an_estimate(result: &AutoResult, spec: &NegSpec, what: &str) {
+    match result.conversion.base_from {
+        BaseFrom::Border => assert_base(result, spec, what),
+        BaseFrom::Estimated => {
+            let base = result.conversion.base;
+            let film = film_base(spec);
+            for c in 0..3 {
+                let (b, f, l) = (f64::from(base[c]), f64::from(film[c]), f64::from(spec.bare));
+                assert!(
+                    l - b > 0.5 * (l - f),
+                    "{what}: bare light estimated: {base:?}"
+                );
+            }
+            result.conversion.validate().unwrap();
+        }
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// An unexposed (black) frame in an open holder, bare light unclipped:
+/// bare light, then film at its base right across. Nothing shows the band
+/// at the scan's edge is not film except that it is clearer (decision 205):
+/// never bare light; an estimate is fine.
+#[test]
+fn auto_never_reads_bare_light_around_an_unexposed_frame() {
+    for bare in [0.99f32, 0.45] {
+        for (film, base) in films(bare) {
+            for margin in [10, 30] {
+                let spec = NegSpec {
+                    scene: Scene::Black,
+                    holder: Holder::Open(margin),
+                    border: [24; 4],
+                    bare,
+                    ..NegSpec::new(480, 360, base)
+                };
+                let what = format!("bare {bare}, {film}, {margin} px open, unexposed");
+                let result = auto_of(&spec);
+                assert_not_worse_than_an_estimate(&result, &spec, &what);
+                if result.conversion.base_from == BaseFrom::Estimated {
+                    assert_base_is(&result, &spec, BaseFrom::Estimated, 0.05, &what);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -488,8 +790,9 @@ fn auto_keeps_an_opaque_holder_out() {
 fn auto_keeps_a_dense_picture_edge() {
     // A sky of density `d` above the base over the top 30 % of the picture,
     // border on the left and right only: the sky is picture, not an opaque
-    // holder (I3).
-    for d in [1.5f64, 1.75, 2.0] {
+    // holder (I3), and it is measured however dense (decision 204: with no
+    // opaque holder found, nothing is left out as opaque).
+    for d in [1.5f64, 1.75, 2.0, 2.5] {
         let spec = NegSpec {
             border: [24, 0, 24, 0],
             ..NegSpec::new(480, 360, [0.6, 0.4, 0.2])
@@ -507,14 +810,11 @@ fn auto_keeps_a_dense_picture_edge() {
         let what = format!("sky of {d}");
         assert_base(&result, &spec, &what);
         assert_eq!(result.measured, rect_of(p), "{what}");
-        if d < 1.7 {
-            // Under the opaque rule's 2 %: the sky is measured, so the white
-            // point is at least as dense (the scene's own ramp is denser in
-            // blue).
-            for c in 0..3 {
-                let white = f64::from(result.conversion.highlights[c]);
-                assert!(white > d - 0.02, "{what}: {c}: {white}");
-            }
+        // The sky is measured, so the white point is at least as dense (the
+        // scene's own ramp is denser in blue).
+        for c in 0..3 {
+            let white = f64::from(result.conversion.highlights[c]);
+            assert!(white > d - 0.02, "{what}: {c}: {white}");
         }
     }
 }
