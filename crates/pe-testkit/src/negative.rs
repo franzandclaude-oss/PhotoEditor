@@ -7,25 +7,35 @@
 //!
 //! # Physics
 //!
-//! A scene is a field of known linear light values `L` in (0, 1] per colour
-//! channel. The film turns it into a density above its base,
-//! `D_c = gamma_c * log10(1 / L_c)`, clipped to `0 ..= cap_c`, where `cap_c`
-//! keeps the total density (base included) below 3.9 (`DENSITY_MAX` in
-//! `pe-engine` is 4.0). What the scanner measures is the transmission,
-//! `T_c = base_c * 10^(-D_c)`, stored as `round(T * 65535)` plus noise.
+//! A scene is a field of known linear light values `L` in 0 to 1 per colour
+//! channel. As on real negative film, more light makes more density: the
+//! film turns it into a density above its base,
+//! `D_c = gamma_c * log10(max(L_c, L_MIN) / L_MIN)` with `L_MIN` = 0.005
+//! (light at or below it leaves the film unexposed), clipped to
+//! `0 ..= cap_c`, where `cap_c` keeps the total density (base included)
+//! below 3.9 (`DENSITY_MAX` in `pe-engine` is 4.0). What the scanner
+//! measures is the transmission, `T_c = base_c * 10^(-D_c)`, stored as
+//! `round(T * 65535)` plus noise.
 //!
 //! * Unexposed film (the border) is the base itself: `T = base`.
-//! * Open light (an open holder margin, a sprocket hole) is bare light,
-//!   `T = 1`, exactly 65535 (saturated, no noise).
+//! * Open light (an open holder margin, a sprocket hole) is bare light at
+//!   [`NegSpec::bare`] of full scale in every channel, with noise; a `bare`
+//!   of 1 is exactly 65535 (saturated, no noise). Film is never clearer than
+//!   bare light: [`NegSpec::truth`] refuses a base at or above `bare` when
+//!   bare light is shown.
 //! * An opaque holder is `T = 0.005 * base_c` (0.5 % of the base), exactly,
-//!   no noise.
-//! * Frames of a strip that overlap add their densities there (a double
-//!   exposure), up to the cap.
-//! * Noise is added to border and picture pixels only: a seeded sum of four
-//!   uniform values with standard deviation `noise` (a fraction of full
-//!   scale; 0.0005 is about 33 counts). The noise of a pixel depends on its
-//!   position relative to the picture and the seed only, so
-//!   [`NegSpec::frame_only`] reproduces the picture's pixels byte for byte.
+//!   no noise; with [`NegSpec::flare`], 1 % of the base, rising to 3 % over
+//!   its inner `flare` pixels (light scattered under its edge, as on Ste's
+//!   scanner).
+//! * Frames of a strip that overlap add their light there (a double
+//!   exposure: `L = L_1 + L_2` before the density is worked out), up to the
+//!   cap.
+//! * Noise is added to border, picture and unsaturated bare light pixels: a
+//!   seeded sum of four uniform values with standard deviation `noise` (a
+//!   fraction of full scale; 0.0005 is about 33 counts). The noise of a
+//!   pixel depends on its position relative to the picture and the seed
+//!   only, so [`NegSpec::frame_only`] reproduces the picture's pixels byte
+//!   for byte.
 //!
 //! # Layout
 //!
@@ -56,7 +66,8 @@ pub enum Holder {
     None,
     /// A margin this many pixels wide on every side that passes no light.
     Opaque(u32),
-    /// A margin this many pixels wide on every side of bare light (65535).
+    /// A margin this many pixels wide on every side of bare light (at
+    /// [`NegSpec::bare`]).
     Open(u32),
 }
 
@@ -76,16 +87,17 @@ impl Holder {
 /// the frame. Linear values per channel; all grey unless said.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scene {
-    /// Top 40 % of `v`: a grey ramp `L = 10^(-2.3 (1 - u))` (0.005 to 1).
+    /// Top 40 % of `v`: a grey ramp `L = 10^(-2.3 (1 - u))` (0.005 to 1),
+    /// so density about `2.3 gamma u`: the film base at `u = 0`, densest at
+    /// 1.
     /// Next 30 %: three colour patches (red, green, blue casts, side by side
     /// in thirds of `u`; frame `k` rotates them by `k`). Rest: flat grey 0.18.
     Standard,
     /// The same value everywhere.
     Flat(f32),
-    /// Pure black: `L = 0` (taken as 1e-6), so density `6 gamma` clipped to the
-    /// cap: very dense, not quite opaque.
+    /// Pure black: `L = 0`, no exposure: the picture is the film base.
     Black,
-    /// Pure white: `L = 1`, no density, the film base at the picture.
+    /// Pure white: `L = 1`, density `gamma log10(200)` (capped): dense.
     White,
     /// One colour everywhere.
     Single([f32; 3]),
@@ -112,13 +124,21 @@ pub struct NegSpec {
     pub sprockets: bool,
     /// Frames in the strip (0 is taken as 1).
     pub frames: u8,
-    /// Pixels two neighbouring frames overlap; their densities add there.
+    /// Pixels two neighbouring frames overlap; their light adds there.
     pub overlap: u32,
     /// 1 (grey) or 3 (RGB).
     pub channels: u8,
     pub scene: Scene,
     /// Noise standard deviation, as a fraction of full scale.
     pub noise: f32,
+    /// Bare light (open holder, sprocket holes), as a fraction of full
+    /// scale, the same in every channel. 1 is exactly 65535 with no noise;
+    /// below 1 it has noise like the film. 0.99 by default: Ste's scanner
+    /// puts bare light near full scale but mostly not clipped.
+    pub bare: f32,
+    /// Pixels of an opaque holder's inner edge over which it flares (see
+    /// the module notes); 0 for a hard edge.
+    pub flare: u32,
     pub seed: u64,
 }
 
@@ -139,6 +159,8 @@ impl NegSpec {
             scene: Scene::Standard,
             noise: 0.0005,
             seed: 1,
+            bare: 0.99,
+            flare: 0,
         }
     }
 
@@ -246,7 +268,7 @@ pub struct NegTruth {
     pub holes: Vec<Rect>,
     /// The design range of one frame's scene density (above the base) per
     /// channel, `(min, max)`. Pixel extremes lie slightly inside. In an
-    /// overlap, densities add (up to the cap); see [`NegTruth::density_at`].
+    /// overlap, the light adds (up to the cap); see [`NegTruth::density_at`].
     pub scene_density: [(f32, f32); 3],
     /// The most density (above base) a channel can have.
     pub density_cap: [f32; 3],
@@ -268,6 +290,21 @@ pub struct NegTruth {
 }
 
 const OPAQUE_FRACTION: f32 = 0.005;
+/// A flared opaque holder passes this share of the base at its outer part,
+/// rising to `FLARE_TO` at its inner edge.
+const FLARE_FROM: f32 = 0.01;
+const FLARE_TO: f32 = 0.03;
+/// Light at or below this leaves the film unexposed.
+const L_MIN: f32 = 0.005;
+
+/// One-channel film sees the mean of the scene's three channels.
+fn one_channel(l: [f32; 3], nch: usize) -> [f32; 3] {
+    if nch == 1 {
+        [(l[0] + l[1] + l[2]) / 3.0; 3]
+    } else {
+        l
+    }
+}
 const TOTAL_DENSITY_CAP: f32 = 3.9;
 
 impl NegTruth {
@@ -340,6 +377,12 @@ impl NegTruth {
         // Densities.
         let base = spec.base;
         let nch = usize::from(spec.channels);
+        let shows_bare = spec.sprockets || matches!(spec.holder, Holder::Open(_));
+        assert!(
+            !shows_bare || base[..nch].iter().all(|&b| b < spec.bare),
+            "film is never clearer than bare light: base {base:?}, bare {}",
+            spec.bare
+        );
         let density_cap = std::array::from_fn(|c| {
             let b = if nch == 1 { base[0] } else { base[c] };
             (TOTAL_DENSITY_CAP + b.max(1e-6).log10()).max(0.0)
@@ -399,34 +442,35 @@ impl NegTruth {
         truth
     }
 
-    /// Scene density (above base) at picture along index `a`, in `band`.
+    /// Scene density (above base) at picture along index `a`, in `band`:
+    /// the light of every frame there added, then made into density.
     fn frame_density(&self, a: u32, band: usize) -> [f32; 3] {
         let spec = &self.spec;
         let nch = usize::from(spec.channels);
         let pos = f64::from(a) + 0.5;
-        let mut total = [0f32; 3];
+        let mut light = [0f32; 3];
         for (k, span) in self.frames.iter().enumerate() {
             if pos < span.start as f64 || pos >= span.end as f64 {
                 continue;
             }
             let u = ((pos - self.spans_f[k]) / self.frame_len).clamp(0.0, 0.999_999);
-            let l = scene_light(spec.scene, k, u, band);
-            let l = if nch == 1 {
-                let m = (l[0] + l[1] + l[2]) / 3.0;
-                [m; 3]
-            } else {
-                l
-            };
+            let l = one_channel(scene_light(spec.scene, k, u, band), nch);
             for c in 0..3 {
-                let g = if nch == 1 {
-                    spec.gamma[0]
-                } else {
-                    spec.gamma[c]
-                };
-                total[c] += g * (1.0 / l[c].max(1e-6)).log10().max(0.0);
+                light[c] += l[c];
             }
         }
-        std::array::from_fn(|c| total[c].min(self.density_cap[c]))
+        std::array::from_fn(|c| self.density_of(light[c], c))
+    }
+
+    /// The density (above base) that light `l` makes in channel `c`.
+    fn density_of(&self, l: f32, c: usize) -> f32 {
+        let spec = &self.spec;
+        let g = if spec.channels == 1 {
+            spec.gamma[0]
+        } else {
+            spec.gamma[c]
+        };
+        (g * (l.max(L_MIN) / L_MIN).log10()).min(self.density_cap[c])
     }
 
     /// Min and max density of one frame's scene by sampling its design.
@@ -437,19 +481,9 @@ impl NegTruth {
         for band in 0..bands_of(spec.scene) {
             for i in 0..4096 {
                 let u = (f64::from(i) + 0.5) / 4096.0;
-                let l = scene_light(spec.scene, 0, u, band);
-                let l = if nch == 1 {
-                    [(l[0] + l[1] + l[2]) / 3.0; 3]
-                } else {
-                    l
-                };
+                let l = one_channel(scene_light(spec.scene, 0, u, band), nch);
                 for c in 0..3 {
-                    let g = if nch == 1 {
-                        spec.gamma[0]
-                    } else {
-                        spec.gamma[c]
-                    };
-                    let d = (g * (1.0 / l[c].max(1e-6)).log10().max(0.0)).min(self.density_cap[c]);
+                    let d = self.density_of(l[c], c);
                     range[c] = (range[c].0.min(d), range[c].1.max(d));
                 }
             }
@@ -535,8 +569,8 @@ impl NegTruth {
         Region::Border
     }
 
-    /// The scene density above base at a picture pixel (summed over
-    /// overlapping frames, capped), without noise. `None` outside the
+    /// The scene density above base at a picture pixel (from the light of
+    /// overlapping frames added, capped), without noise. `None` outside the
     /// picture area.
     pub fn density_at(&self, x: u32, y: u32) -> Option<[f32; 3]> {
         let (band, a) = self.picture_index(x, y)?;
@@ -560,10 +594,13 @@ impl NegTruth {
     pub fn transmission_at(&self, x: u32, y: u32) -> [f32; 3] {
         let one = |t: [f32; 3]| if self.channels == 1 { [t[0]; 3] } else { t };
         match self.region(x, y) {
-            Region::Hole => [1.0; 3],
+            Region::Hole => [self.spec.bare; 3],
             Region::Holder => match self.spec.holder {
-                Holder::Open(_) => [1.0; 3],
-                _ => one(self.base.map(|b| b * OPAQUE_FRACTION)),
+                Holder::Open(_) => [self.spec.bare; 3],
+                _ => {
+                    let share = self.opaque_share(x, y);
+                    one(self.base.map(|b| b * share))
+                }
             },
             Region::Border => one(self.base),
             Region::Picture => {
@@ -573,14 +610,36 @@ impl NegTruth {
         }
     }
 
+    /// The share of the base an opaque holder passes at (x, y).
+    fn opaque_share(&self, x: u32, y: u32) -> f32 {
+        let flare = self.spec.flare;
+        if flare == 0 {
+            return OPAQUE_FRACTION;
+        }
+        let (a, c) = self.split(x, y);
+        let from_edge = a.min(c).min(self.len_a - 1 - a).min(self.len_c - 1 - c);
+        // 0 at the holder's innermost pixel.
+        let inner = (self.holder_width - 1).saturating_sub(from_edge);
+        if inner >= flare {
+            FLARE_FROM
+        } else {
+            FLARE_TO - (FLARE_TO - FLARE_FROM) * inner as f32 / flare as f32
+        }
+    }
+
     /// The 16-bit counts a pixel should have without noise.
     pub fn counts_at(&self, x: u32, y: u32) -> [u16; 3] {
         self.transmission_at(x, y).map(to_counts)
     }
 
-    /// Whether the pixel carries noise (border and picture only).
+    /// Whether the pixel carries noise: border and picture, and bare light
+    /// below full scale.
     pub fn is_noisy(&self, x: u32, y: u32) -> bool {
-        matches!(self.region(x, y), Region::Border | Region::Picture)
+        match self.region(x, y) {
+            Region::Border | Region::Picture => true,
+            Region::Hole => self.spec.bare < 1.0,
+            Region::Holder => matches!(self.spec.holder, Holder::Open(_)) && self.spec.bare < 1.0,
+        }
     }
 
     /// The standard deviation of the noise in counts.
@@ -704,10 +763,12 @@ impl Header {
         field(258, short, nch, if nch == 3 { data_at } else { 16 });
         field(259, short, 1, 1);
         field(262, short, 1, if nch == 1 { 1 } else { 2 });
-        field(273, long, h, offsets_at);
+        // One strip's offset and length fit in the entry itself, where TIFF
+        // puts them (the tables written below then go unread).
+        field(273, long, h, if h == 1 { pixels_at } else { offsets_at });
         field(277, short, 1, nch);
         field(278, long, 1, 1);
-        field(279, long, h, counts_at);
+        field(279, long, h, if h == 1 { row_bytes } else { counts_at });
         field(282, rational, 1, xres_at);
         field(283, rational, 1, yres_at);
         field(284, short, 1, 1);

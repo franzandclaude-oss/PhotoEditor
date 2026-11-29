@@ -15,6 +15,7 @@ fn generated_negatives_load_and_classify_as_raw_negatives() {
     let spec = NegSpec {
         holder: Holder::Open(10),
         border: [20, 20, 20, 20],
+        bare: 1.0,
         ..NegSpec::new(160, 128, [0.6, 0.4, 0.2])
     };
     let rgb = common::write_file(dir.path(), "rgb.tif", &negative(&spec));
@@ -33,5 +34,34 @@ fn generated_negatives_load_and_classify_as_raw_negatives() {
         let setup = classify(&scan.meta, channels, None);
         assert_eq!(setup.scan_type, ScanType::RawNegative);
         assert_eq!(setup.film, film);
+    }
+}
+
+/// A one-row negative (its one strip's offset and length sit in the IFD
+/// entries themselves) reads back as the truth says.
+#[test]
+fn one_row_negatives_read_back_as_made() {
+    let dir = tempfile::tempdir().unwrap();
+    for (w, h) in [(1u32, 1u32), (7, 1)] {
+        let spec = NegSpec {
+            noise: 0.0,
+            ..NegSpec::new(w, h, [0.6, 0.4, 0.2])
+        };
+        let truth = spec.truth();
+        let path = dir.path().join(format!("{w}x{h}.tif"));
+        negative_to_file(&spec, &path).unwrap();
+        let mem = ScanMemory::new(256 * MIB);
+        let scan = load(&path, &mem, &Linearizer::identity()).unwrap();
+        let pe_io::Samples::U16(samples) = &scan.level0.samples else {
+            panic!("16-bit");
+        };
+        for x in 0..w {
+            let at = x as usize * 3;
+            assert_eq!(
+                &samples[at..at + 3],
+                &truth.counts_at(x, 0),
+                "{w} x {h}: {x}"
+            );
+        }
     }
 }

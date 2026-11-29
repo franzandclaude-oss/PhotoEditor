@@ -46,6 +46,8 @@ fn parse(bytes: Vec<u8>) -> Tiff {
                     u16_at(&bytes, value as usize)
                 }
             }
+            // One strip: the offset is in the entry itself (TIFF 6.0).
+            273 if count == 1 => data_at = value as usize,
             273 => data_at = u32_at(&bytes, value as usize) as usize,
             700 => {
                 assert_eq!(typ, 1);
@@ -77,10 +79,12 @@ impl Tiff {
     }
 }
 
+/// The reviewer's case: a full-scale open margin.
 fn reviewer_case() -> NegSpec {
     NegSpec {
         holder: Holder::Open(10),
         border: [20, 20, 20, 20],
+        bare: 1.0,
         ..NegSpec::new(160, 128, [0.6, 0.4, 0.2])
     }
 }
@@ -166,6 +170,72 @@ fn border_is_the_base_within_the_noise_holder_is_bare_light() {
 }
 
 #[test]
+fn bare_light_below_full_scale_has_noise() {
+    // By default near full scale, as on Ste's scanner.
+    assert_eq!(NegSpec::new(8, 8, [0.5; 3]).bare, 0.99);
+    let spec = NegSpec {
+        holder: Holder::Open(10),
+        border: [20, 20, 20, 20],
+        sprockets: true,
+        bare: 0.45,
+        ..NegSpec::new(320, 128, [0.27, 0.18, 0.09])
+    };
+    let truth = spec.truth();
+    let t = parse(negative(&spec));
+    let sigma = truth.noise_counts();
+    let want = 0.45 * 65535.0;
+    let mut seen = 0;
+    let mut differ = false;
+    for y in 0..128 {
+        for x in 0..320 {
+            if matches!(truth.region(x, y), Region::Holder | Region::Hole) {
+                let p = t.px(x, y);
+                assert!(truth.is_noisy(x, y));
+                for &v in &p {
+                    assert!((f64::from(v) - want).abs() < 6.0 * sigma, "{x},{y}: {p:?}");
+                    differ |= f64::from(v) != want.round();
+                }
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 1000 && differ);
+    assert!(!truth.holes.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "never clearer than bare light")]
+fn film_clearer_than_bare_light_is_refused() {
+    let _ = NegSpec {
+        holder: Holder::Open(10),
+        bare: 0.5,
+        ..NegSpec::new(160, 128, [0.6, 0.4, 0.2])
+    }
+    .truth();
+}
+
+#[test]
+fn one_row_negatives_hold_their_one_strip_in_the_entry() {
+    for (w, h) in [(1, 1), (5, 1), (1, 3)] {
+        let spec = NegSpec {
+            noise: 0.0,
+            ..NegSpec::new(w, h, [0.6, 0.4, 0.2])
+        };
+        let truth = spec.truth();
+        let t = parse(negative(&spec));
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(
+                    t.px(x, y),
+                    truth.counts_at(x, y).to_vec(),
+                    "{w} x {h}: {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn opaque_holder_is_under_two_percent_of_base() {
     let spec = NegSpec {
         holder: Holder::Opaque(6),
@@ -180,6 +250,30 @@ fn opaque_holder_is_under_two_percent_of_base() {
         }
     }
     assert_eq!(spec.truth().region(6, 6), Region::Picture);
+}
+
+#[test]
+fn a_flared_opaque_holder_rises_from_one_to_three_percent() {
+    let spec = NegSpec {
+        holder: Holder::Opaque(12),
+        flare: 8,
+        border: [6; 4],
+        ..NegSpec::new(128, 96, [0.6, 0.4, 0.2])
+    };
+    let truth = spec.truth();
+    let share = |x: u32, y: u32| truth.transmission_at(x, y)[0] / 0.6;
+    // Outer part: 1 %; the innermost holder pixel: 3 %; rising in between.
+    assert!((share(0, 50) - 0.01).abs() < 1e-6);
+    assert!((share(3, 50) - 0.01).abs() < 1e-6);
+    assert!((share(11, 50) - 0.03).abs() < 1e-6);
+    assert!((share(50, 11) - 0.03).abs() < 1e-6);
+    assert!((share(127 - 11, 50) - 0.03).abs() < 1e-6);
+    let mut last = 0.0;
+    for x in 3..12 {
+        assert!(share(x, 50) >= last, "{x}");
+        last = share(x, 50);
+    }
+    assert_eq!(truth.region(12, 50), Region::Border);
 }
 
 #[test]
@@ -202,20 +296,28 @@ fn scene_pixels_follow_the_density_curve() {
     for (x, y) in [(0, 0), (199, 10), (100, 50), (30, 99), (150, 55), (199, 99)] {
         assert_eq!(t.px(x, y), truth.counts_at(x, y).to_vec(), "{x},{y}");
     }
-    // Grey ramp, top band: L = 10^(-2.3 (1-u)); D = gamma * 2.3 (1-u).
+    // Grey ramp, top band: L = 10^(-2.3 (1-u)); D = gamma * log10(L / 0.005)
+    // = gamma * (2.3 u + log10(200) - 2.3): more light, more density.
     let (x, y) = (150u32, 5u32);
     let u = (f64::from(x) + 0.5) / 200.0;
     let d = truth.density_at(x, y).unwrap();
     for c in 0..3 {
-        let expect = f64::from(spec.gamma[c]) * 2.3 * (1.0 - u);
+        let expect = f64::from(spec.gamma[c]) * (2.3 * u + 200f64.log10() - 2.3);
         assert!((f64::from(d[c]) - expect).abs() < 1e-4, "{c}");
         let want = f64::from(spec.base[c]) * 10f64.powf(-expect) * 65535.0;
         assert!((f64::from(t.px(x, y)[c]) - want).abs() <= 1.0, "{c}");
     }
     // Colour patches (middle band): the red patch is red-heavy in light, so
-    // its red channel has the least density.
+    // its red channel has the most density.
     let d = truth.density_at(20, 50).unwrap();
-    assert!(d[0] < d[1] && d[1] > 0.0);
+    assert!(d[0] > d[1] && d[1] > 0.0);
+    // Along the ramp, density rises with the scene's light.
+    let mut last = -1.0;
+    for x in (0..200).step_by(10) {
+        let d = truth.density_at(x, 5).unwrap()[1];
+        assert!(d > last, "{x}");
+        last = d;
+    }
     // The design range covers the ramp's ends.
     for c in 0..3 {
         let (lo, hi) = truth.scene_density[c];
@@ -244,6 +346,7 @@ fn sprocket_holes_sit_in_long_edge_borders_at_full_scale() {
         border: [0, 20, 0, 20],
         holder: Holder::Open(4),
         sprockets: true,
+        bare: 1.0,
         ..NegSpec::new(300, 120, [0.6, 0.4, 0.2])
     };
     let truth = spec.truth();
@@ -289,14 +392,14 @@ fn portrait_strip_has_run_off_overlapping_frames() {
         let o = truth.frames[k].end - truth.frames[k + 1].start;
         assert!((19..=21).contains(&o), "{o}");
     }
-    // Flat 0.1 is density gamma per frame; where two frames overlap the
-    // densities add.
+    // Flat 0.1 is density gamma log10(0.1 / 0.005) per frame; where two
+    // frames overlap their light adds (0.2).
     let mid = (truth.frames[1].start + 3) as u32;
     let single = truth.density_at(10, 5).unwrap();
     let both = truth.density_at(10, mid).unwrap();
     for c in 0..3 {
-        assert!((single[c] - spec.gamma[c]).abs() < 1e-5);
-        assert!((both[c] - 2.0 * spec.gamma[c]).abs() < 1e-5);
+        assert!((single[c] - spec.gamma[c] * 20f32.log10()).abs() < 1e-5);
+        assert!((both[c] - spec.gamma[c] * 40f32.log10()).abs() < 1e-5);
     }
     // Borders on the long edges only.
     assert_eq!(truth.region(2, 100), Region::Border);
@@ -305,12 +408,13 @@ fn portrait_strip_has_run_off_overlapping_frames() {
 
 #[test]
 fn frame_only_is_the_picture_cut_out_byte_for_byte() {
+    // Bare light below full scale (with noise) around it.
     let spec = NegSpec {
         holder: Holder::Open(10),
         border: [12, 12, 12, 12],
         frames: 2,
         overlap: 6,
-        ..NegSpec::new(160, 128, [0.6, 0.4, 0.2])
+        ..NegSpec::new(160, 128, [0.3, 0.2, 0.1])
     };
     let cut = spec.frame_only();
     let (full, small) = (parse(negative(&spec)), parse(negative(&cut)));
@@ -331,26 +435,26 @@ fn simple_scenes() {
         noise: 0.0,
         ..NegSpec::new(64, 64, base)
     };
-    // White: no density, the picture is the base.
-    let t = make(Scene::White).truth();
+    // Black: no exposure, the picture is the base.
+    let t = make(Scene::Black).truth();
     assert_eq!(t.scene_density, [(0.0, 0.0); 3]);
     assert_eq!(t.counts_at(5, 5), [39321, 26214, 13107]);
-    // Black: L is taken as 1e-6, so density 6 gamma, clipped to the cap:
-    // very dense, but not zero transmission.
-    let t = make(Scene::Black).truth();
+    // White: L = 1, density gamma log10(200) (under the cap here): dense.
+    let t = make(Scene::White).truth();
+    let gamma = [0.55f32, 0.65, 0.75];
     for c in 0..3 {
         let (lo, hi) = t.scene_density[c];
         assert_eq!(lo, hi);
-        assert!(hi >= 3.0 && hi <= t.density_cap[c] + 1e-6);
-        assert!(t.counts_at(5, 5)[c] >= 1);
+        assert!((hi - 200f32.log10() * gamma[c]).abs() < 1e-4, "{c}: {hi}");
+        assert!(hi <= t.density_cap[c] + 1e-6);
     }
     // Flat and single colour.
     let t = make(Scene::Flat(0.1)).truth();
     let d = t.density_at(3, 3).unwrap();
-    assert!((d[1] - 0.65).abs() < 1e-5);
-    let t = make(Scene::Single([1.0, 0.1, 0.01])).truth();
+    assert!((d[1] - 0.65 * 20f32.log10()).abs() < 1e-5);
+    let t = make(Scene::Single([1.0, 0.1, 0.005])).truth();
     let d = t.density_at(3, 3).unwrap();
-    assert!(d[0] == 0.0 && d[1] > 0.0 && d[2] > d[1]);
+    assert!(d[2] == 0.0 && d[1] > 0.0 && d[0] > d[1]);
     // Fog: a narrow density range.
     let t = make(Scene::Fog).truth();
     let (lo, hi) = t.scene_density[1];
@@ -365,7 +469,7 @@ fn strip_streams_to_a_file_same_bytes() {
         sprockets: true,
         frames: 6,
         overlap: 40,
-        ..NegSpec::new(2900, 300, [0.6, 0.4, 0.2])
+        ..NegSpec::new(2900, 300, [0.3, 0.2, 0.1])
     };
     assert!(spec.truth().holes.len() > 100);
     let dir = std::env::temp_dir().join(format!("pe-testkit-neg-{}", std::process::id()));
@@ -387,6 +491,7 @@ fn full_size_35mm_strip_to_file() {
         sprockets: true,
         frames: 6,
         overlap: 150,
+        bare: 1.0,
         ..NegSpec::new(29_000, 3_000, [0.6, 0.4, 0.2])
     };
     let dir = std::env::temp_dir().join(format!("pe-testkit-big-{}", std::process::id()));

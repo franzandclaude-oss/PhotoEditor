@@ -39,10 +39,11 @@ pub use bounded::bounded;
 pub use cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId, cache_budget};
 pub use classify::{classify, has_raw_negative_markers};
 pub use convert::{
-    AUTO_SHORT_SIDE, AutoMode, AutoResult, BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion,
-    ConversionError, ConversionPlan, ConversionTrace, DENSITY_MAX, EDGE_RUN, EDGE_STEP, HEADROOM,
-    LINE_BIN, MIN_PIXELS, MIN_SPAN, OPAQUE_STEP, RANGE, REACH_SLACK, REBATE_BAND, RECIPE, Rect,
-    U_MAX, U_MIN, V_FLOOR, auto_level, auto_line_stats_bytes, reference_channel,
+    AUTO_SHORT_SIDE, AutoMode, AutoResult, BALANCE_DENSITY, BARE_GAP, BASE_MIN, BRIGHT_MAX_SHARE,
+    BaseFrom, CLEARER_SHARE, Conversion, ConversionError, ConversionPlan, ConversionTrace,
+    DENSITY_MAX, EDGE_LINES, EDGE_RUN, EDGE_STEP, FLARE_STEP, FLAT_SHARE, HEADROOM, LINE_BIN,
+    MIN_PIXELS, MIN_SPAN, OPAQUE_MAX_SHARE, OPAQUE_STEP, RANGE, REACH_SLACK, REBATE_BAND, RECIPE,
+    Rect, U_MAX, U_MIN, V_FLOOR, auto_level, auto_line_stats_bytes, reference_channel,
 };
 pub use develop::Develop;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};

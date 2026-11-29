@@ -440,3 +440,89 @@ fn auto_on_the_raw_negative_sample() {
     );
     assert_eq!(whole_file_hash(&path), before, "the sample was changed");
 }
+
+/// Auto on Ste's 120 raw negative with bare light in it (an empty holder
+/// window on the left, near full scale but mostly unclipped; an opaque
+/// holder with a flared edge along the top; border below it and along the
+/// bottom; the picture running off the right), scanned in negative mode and
+/// again in positive mode (the same values; only the label differs).
+/// Measured by hand: base about [0.305, 0.150, 0.056]; the bare light ends
+/// near x 1,065, the film from about x 1,095, and below row 60 (level 0).
+#[test]
+fn auto_on_the_raw_negatives_with_bare_light() {
+    let Some(dir) = samples_dir() else {
+        println!("skipped: there is no samples/ folder here and PE_SAMPLES names none");
+        return;
+    };
+    for (name, negative_mode) in [
+        ("64BitRAW_Task7_negative.tif", true),
+        ("64BitRAW_Task7.tif", false),
+    ] {
+        let path = dir.join("Raw").join(name);
+        if !path.is_file() {
+            println!("skipped: {} is not here", path.display());
+            continue;
+        }
+        let before = whole_file_hash(&path);
+        let mem = ScanMemory::new(4 << 30);
+        let scan = load(&path, &mem, &Linearizer::identity()).unwrap();
+        let (width, height) = (scan.level0.width, scan.level0.height);
+        let classified = classify(&scan.meta, Channels::Rgb, None);
+        if negative_mode {
+            assert_eq!(classified.scan_type, ScanType::RawNegative, "{name}");
+        }
+        // Auto reads the scanner's values whatever the scan type says.
+        let doc = EditDoc {
+            film: pe_engine::FilmSetup {
+                scan_type: ScanType::RawNegative,
+                ..classified
+            },
+            ..EditDoc::default()
+        };
+        let renderer = Renderer::new(scan, Arc::new(TileCache::new(64 * MIB)));
+        let start = std::time::Instant::now();
+        let result = renderer
+            .auto_conversion(&doc, AutoMode::Start, None, true, None)
+            .unwrap();
+        let took = start.elapsed();
+        let m = result.measured;
+        println!(
+            "{name} ({width} × {height}): Auto in {:.0} ms; base {:?} from {:?}; \
+             measured x {}..{}, y {}..{}; black {:?}, white {:?}; median transmission {:?}",
+            took.as_secs_f64() * 1000.0,
+            result.conversion.base,
+            result.conversion.base_from,
+            m.x0,
+            m.x1,
+            m.y0,
+            m.y1,
+            result.conversion.shadows,
+            result.conversion.highlights,
+            result.median_transmission,
+        );
+        result.conversion.validate().unwrap();
+        assert_eq!(
+            result.conversion.base_from,
+            pe_engine::BaseFrom::Border,
+            "{name}"
+        );
+        // Measured by hand near the bare light. The border's blue varies
+        // across this film by more than 2 % (the median of each side's
+        // border, as Auto reads it: left 0.0538, its outer half 0.0552, top
+        // 0.0531, bottom 0.0502), so blue is held to 6 %; red and green to
+        // 2 %.
+        let want = [0.305f32, 0.150, 0.056];
+        for (c, within) in [0.02f32, 0.02, 0.06].into_iter().enumerate() {
+            let got = result.conversion.base[c];
+            assert!(
+                (got - want[c]).abs() <= within * want[c],
+                "{name}: base {:?}, by hand {want:?}",
+                result.conversion.base
+            );
+        }
+        // Never bare light (about 0.99 of full scale here).
+        assert!(result.conversion.base.iter().all(|&b| b < 0.5), "{name}");
+        assert!(m.x0 >= 1_095 && m.y0 >= 60, "{name}: measured {m:?}");
+        assert_eq!(whole_file_hash(&path), before, "{name} was changed");
+    }
+}

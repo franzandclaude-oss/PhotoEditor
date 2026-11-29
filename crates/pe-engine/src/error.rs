@@ -13,6 +13,10 @@ pub enum EngineError {
     SourceChanged,
     #[error("Cancelled.")]
     Cancelled,
+    /// Auto found nothing credible to measure: every pixel bare light, or
+    /// black, or nothing left once the holder is set aside.
+    #[error("Auto couldn't find anything to measure in this scan.")]
+    NothingToMeasure,
     /// A tile, level or row that the picture does not have was asked for.
     #[error("That part of the picture doesn't exist.")]
     OutOfRange,
