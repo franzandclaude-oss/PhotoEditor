@@ -18,7 +18,7 @@
 use crate::photo_state::Unsaved;
 use crate::worker::PhotoId;
 use pe_color::IccProfile;
-use pe_engine::{Raster, SourceStamp};
+use pe_engine::{LevelAt, Raster, SourceStamp};
 use pe_sidecar::Sidecar;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
@@ -42,6 +42,8 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(20);
 #[derive(Clone, Debug)]
 pub struct PreviewSource {
     pub level: Arc<Raster>,
+    /// Which level that is, and the scan's size: where a trim lies on it.
+    pub at: LevelAt,
     pub input: IccProfile,
 }
 

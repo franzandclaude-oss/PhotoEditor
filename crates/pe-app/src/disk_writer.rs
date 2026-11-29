@@ -111,8 +111,15 @@ fn preview_jpeg(source: &PreviewSource, doc: &EditDoc) -> Option<Vec<u8>> {
     // A raw negative's preview is of its scanner values through the
     // conversion; the input profile is not looked at for it.
     let develop = Develop::build(doc, source.level.channels);
-    let (width, height, rgb) =
-        render_preview(&source.level, &source.input, doc, &develop, PREVIEW_EDGE).ok()?;
+    let (width, height, rgb) = render_preview(
+        &source.level,
+        source.at,
+        &source.input,
+        doc,
+        &develop,
+        PREVIEW_EDGE,
+    )
+    .ok()?;
     if width == 0 || height == 0 {
         return None;
     }
@@ -290,6 +297,7 @@ mod tests {
                 },
                 preview: Some(PreviewSource {
                     level: self.scan.smallest_level(),
+                    at: self.scan.smallest_level_at(),
                     input: IccProfile::srgb(),
                 }),
                 fallback_dir: self.dir.path().join("app-data"),

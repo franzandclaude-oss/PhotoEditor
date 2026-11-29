@@ -728,6 +728,7 @@ fn identity_outputs(
     let (input, _) = renderer.effective_input_profile(&doc).unwrap();
     let (pw, ph, rgb) = render_preview(
         &scan.smallest_level(),
+        scan.smallest_level_at(),
         &input,
         &doc,
         &Develop::build(&doc, scan.smallest_level().channels),

@@ -11,8 +11,8 @@ mod common;
 use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_engine::{
-    CacheKey, Develop, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, Linearizer, Raster,
-    Renderer, Scan, ScanMemory, TILE, TileCache, TileId, Tone, build_reduced, cache_budget,
+    CacheKey, Develop, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, LevelAt, Linearizer,
+    Raster, Renderer, Scan, ScanMemory, TILE, TileCache, TileId, Tone, build_reduced, cache_budget,
     reduced_bytes_needed, render_preview,
 };
 use pe_io::{SampleDepth, Samples};
@@ -750,6 +750,7 @@ fn preview_is_small_and_oriented() {
     let level = level_of(400, 300, 3, halves);
     let (w, h, rgb) = render_preview(
         &level,
+        LevelAt::of_level0(&level),
         &IccProfile::srgb(),
         &turned(1),
         &Develop::build(&turned(1), level.channels),
@@ -776,6 +777,7 @@ fn preview_is_small_and_oriented() {
     // Not turned: 256 × 192, dark on the left.
     let (w, h, rgb) = render_preview(
         &level,
+        LevelAt::of_level0(&level),
         &IccProfile::srgb(),
         &turned(0),
         &Develop::build(&turned(0), level.channels),
@@ -790,6 +792,7 @@ fn preview_is_small_and_oriented() {
     let small = level_of(40, 30, 3, |x, y| (x * 5 + y) as u8);
     let (w, h, rgb) = render_preview(
         &small,
+        LevelAt::of_level0(&small),
         &IccProfile::srgb(),
         &turned(0),
         &Develop::build(&turned(0), small.channels),
@@ -808,6 +811,7 @@ fn preview_is_small_and_oriented() {
     let grey = level_of(400, 300, 1, |x, y| ((x + y) % 256) as u8);
     let (w, h, rgb) = render_preview(
         &grey,
+        LevelAt::of_level0(&grey),
         &IccProfile::gray_gamma22(),
         &turned(1),
         &Develop::build(&turned(1), grey.channels),
@@ -827,6 +831,7 @@ fn preview_is_small_and_oriented() {
     assert!(
         render_preview(
             &grey,
+            LevelAt::of_level0(&grey),
             &IccProfile::srgb(),
             &turned(0),
             &Develop::build(&turned(0), grey.channels),
@@ -887,6 +892,7 @@ fn preview_shows_the_edited_look() {
     let (input, _) = r.effective_input_profile(&doc).unwrap();
     let (w, h, toned) = render_preview(
         &scan.level0,
+        LevelAt::of_level0(&scan.level0),
         &input,
         &doc,
         &Develop::build(&doc, scan.level0.channels),
@@ -895,6 +901,7 @@ fn preview_shows_the_edited_look() {
     .unwrap();
     let (_, _, plain) = render_preview(
         &scan.level0,
+        LevelAt::of_level0(&scan.level0),
         &input,
         &turned(1),
         &Develop::build(&turned(1), scan.level0.channels),
@@ -918,6 +925,7 @@ fn preview_shows_the_edited_look() {
     let (input, _) = r.effective_input_profile(&doc).unwrap();
     let (_, _, rgb) = render_preview(
         &grey.level0,
+        LevelAt::of_level0(&grey.level0),
         &input,
         &doc,
         &Develop::build(&doc, grey.level0.channels),
@@ -1011,6 +1019,7 @@ fn the_preview_tones_before_it_averages() {
     let doc = with_tone(tone.clone(), 0);
     let (w, h, rgb) = render_preview(
         &level,
+        LevelAt::of_level0(&level),
         &srgb,
         &doc,
         &Develop::build(&doc, level.channels),
@@ -2138,6 +2147,7 @@ fn the_overlay_never_leaks_into_other_tiles_or_exports() {
     fresh.working_rows(&doc, 0, 400, &mut rows).unwrap();
     let preview = render_preview(
         &scan.level0,
+        LevelAt::of_level0(&scan.level0),
         &IccProfile::srgb(),
         &doc,
         &Develop::build(&doc, scan.level0.channels),
@@ -2169,6 +2179,7 @@ fn the_overlay_never_leaks_into_other_tiles_or_exports() {
     assert_eq!(rows_after, rows);
     let preview_after = render_preview(
         &scan.level0,
+        LevelAt::of_level0(&scan.level0),
         &IccProfile::srgb(),
         &doc,
         &Develop::build(&doc, scan.level0.channels),

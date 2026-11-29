@@ -52,7 +52,7 @@ pub use export::{
     output_pixels, resolve_export, resolve_output_profile, validate_spec,
 };
 pub use fingerprint::Fingerprint;
-pub use geometry::{Geometry, MIN_TRIM_SIDE, Trim, TrimError};
+pub use geometry::{Geometry, MIN_TRIM_SIDE, Placed, Trim, TrimError};
 pub use histogram::{CLIP_MARGIN, Clipped, Histogram, Histograms, bin_of, clipped, plain_bin};
 pub use history::History;
 pub use input_profile::{Notice, resolve_effective_input_profile, resolve_input_profile};
@@ -62,7 +62,8 @@ pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};
 pub use raster::{Raster, ch_of, channel_count};
 pub use render::{
-    DisplayTile, GUTTER, Overlay, RenderStats, Renderer, SampleProducts, ScreenPath, render_preview,
+    DisplayTile, GUTTER, LevelAt, Overlay, RenderStats, Renderer, SampleProducts, ScreenPath,
+    render_preview,
 };
 pub use resize::Resizer;
 pub use scan::{

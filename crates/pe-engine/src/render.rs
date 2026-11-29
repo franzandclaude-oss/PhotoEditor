@@ -5,7 +5,7 @@
 
 use crate::cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
-use crate::geometry::Geometry;
+use crate::geometry::Placed;
 use crate::histogram::clipped;
 use crate::input_profile::resolve_effective_input_profile;
 use crate::{
@@ -345,13 +345,23 @@ impl Renderer {
         }
     }
 
-    /// Size of the image after geometry, at `level`; (0, 0) for a level the
-    /// scan does not have.
+    /// The geometry of `doc` as it lies at `level`: the trim at that level,
+    /// then the turn. Fails for a level the scan does not have.
+    pub fn placed(&self, doc: &EditDoc, level: u8) -> Result<Placed, EngineError> {
+        let raster = self.level(level)?;
+        let level0 = &self.scan.level0;
+        Ok(doc.geometry.placed(
+            (level0.width, level0.height),
+            level,
+            (raster.width, raster.height),
+        ))
+    }
+
+    /// Size of the image after geometry (the kept part, turned), at
+    /// `level`; (0, 0) for a level the scan does not have.
     pub fn output_size(&self, doc: &EditDoc, level: u8) -> (u32, u32) {
-        match self.level(level) {
-            Ok(raster) => doc.geometry.output_size(raster.width, raster.height),
-            Err(_) => (0, 0),
-        }
+        self.placed(doc, level)
+            .map_or((0, 0), |placed| placed.output_size())
     }
 
     /// The tiles of the output grid at `level` that the rectangle from
@@ -788,9 +798,9 @@ impl Renderer {
         radius: u32,
     ) -> Result<SampleProducts, EngineError> {
         let raster = self.level(level)?;
-        let (src_w, src_h) = (raster.width, raster.height);
-        let geometry = &doc.geometry;
-        let (out_w, out_h) = geometry.output_size(src_w, src_h);
+        let src_w = raster.width;
+        let placed = self.placed(doc, level)?;
+        let (out_w, out_h) = placed.output_size();
         if out_w == 0 || out_h == 0 {
             return Err(EngineError::OutOfRange);
         }
@@ -808,7 +818,7 @@ impl Renderer {
         let mut held: Option<(u32, u32, Arc<[f32]>)> = None;
         for oy in y0..=y1 {
             for ox in x0..=x1 {
-                let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+                let (sx, sy) = placed.source_of(ox, oy);
                 let (tx, ty) = (sx / TILE, sy / TILE);
                 let tile = match &held {
                     Some((hx, hy, tile)) if (*hx, *hy) == (tx, ty) => Arc::clone(tile),
@@ -865,9 +875,9 @@ impl Renderer {
         overlay: Overlay,
     ) -> Result<(DisplayTile, ScreenPath), EngineError> {
         let level = self.level(id.level)?;
-        let (src_w, src_h) = (level.width, level.height);
-        let geometry = &doc.geometry;
-        let (out_w, out_h) = geometry.output_size(src_w, src_h);
+        let src_w = level.width;
+        let placed = self.placed(doc, id.level)?;
+        let (out_w, out_h) = placed.output_size();
         let (x0, y0, w, h) =
             tile_rect(out_w, out_h, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
         let input = self.input(doc)?;
@@ -884,8 +894,8 @@ impl Renderer {
 
         // The working tiles that area comes from. A turn maps a rectangle
         // to a rectangle, so two opposite corners bound it.
-        let (ax, ay) = geometry.source_of(rx0, ry0, src_w, src_h);
-        let (bx, by) = geometry.source_of(rx1 - 1, ry1 - 1, src_w, src_h);
+        let (ax, ay) = placed.source_of(rx0, ry0);
+        let (bx, by) = placed.source_of(rx1 - 1, ry1 - 1);
         let (tx_lo, tx_hi) = (ax.min(bx) / TILE, ax.max(bx) / TILE);
         let (ty_lo, ty_hi) = (ay.min(by) / TILE, ay.max(by) / TILE);
         let across = (tx_hi - tx_lo + 1) as usize;
@@ -920,7 +930,7 @@ impl Renderer {
             let first = ry0 + (band * BAND_ROWS) as u32;
             for (oy, rgb) in (first..ry1).zip(rows.chunks_exact_mut(rw * 3)) {
                 for (ox, px) in (rx0..rx1).zip(working.chunks_exact_mut(ch)) {
-                    let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
+                    let (sx, sy) = placed.source_of(ox, oy);
                     let (tx, ty) = (sx / TILE, sy / TILE);
                     let tile = &tiles[(ty - ty_lo) as usize * across + (tx - tx_lo) as usize];
                     let tile_w = TILE.min(src_w - tx * TILE);
@@ -995,7 +1005,8 @@ impl Renderer {
         out: &mut [f32],
     ) -> Result<(), EngineError> {
         let level = &*self.scan.level0;
-        let (out_w, out_h) = doc.geometry.output_size(level.width, level.height);
+        let placed = self.placed(doc, 0)?;
+        let (out_w, out_h) = placed.output_size();
         let row_len = out_w as usize * usize::from(level.channels);
         let in_range = y0.checked_add(rows).is_some_and(|end| end <= out_h);
         if !in_range || (rows as usize).checked_mul(row_len) != Some(out.len()) {
@@ -1009,7 +1020,7 @@ impl Renderer {
             Some(to_working) => ToCached::Profile(to_working),
             None => ToCached::Scanner,
         };
-        turned_rows(level, &doc.geometry, &to_cached, y0, out);
+        turned_rows(level, &placed, &to_cached, y0, out);
         Ok(())
     }
 }
@@ -1019,16 +1030,16 @@ impl Renderer {
 /// that those rows exist.
 fn turned_rows(
     level: &Raster,
-    geometry: &Geometry,
+    placed: &Placed,
     to_cached: &ToCached<'_>,
     y0: u32,
     out: &mut [f32],
 ) {
     match &level.samples {
-        Samples::U8(s) => turn(s, level, geometry, y0, out, |src, dst| {
+        Samples::U8(s) => turn(s, level, placed, y0, out, |src, dst| {
             to_cached.apply_u8(src, dst);
         }),
-        Samples::U16(s) => turn(s, level, geometry, y0, out, |src, dst| {
+        Samples::U16(s) => turn(s, level, placed, y0, out, |src, dst| {
             to_cached.apply_u16(src, dst);
         }),
     }
@@ -1037,32 +1048,54 @@ fn turned_rows(
 fn turn<T: Copy + Default>(
     samples: &[T],
     level: &Raster,
-    geometry: &Geometry,
+    placed: &Placed,
     y0: u32,
     out: &mut [f32],
     convert: impl Fn(&[T], &mut [f32]),
 ) {
-    let (src_w, src_h) = (level.width, level.height);
+    let src_w = level.width as usize;
     let ch = usize::from(level.channels);
-    let (out_w, _) = geometry.output_size(src_w, src_h);
+    let (out_w, _) = placed.output_size();
     let row_len = out_w as usize * ch;
     if row_len == 0 {
         return;
     }
-    let unturned = geometry.quarter_turns.is_multiple_of(4);
+    let (kept_x, kept_y, ..) = placed.kept();
+    let unturned = placed.is_unturned();
     let mut gathered = vec![T::default(); if unturned { 0 } else { row_len }];
     for (oy, out_row) in (y0..).zip(out.chunks_exact_mut(row_len)) {
         if unturned {
-            // A row of the output is a row of the source.
-            convert(&samples[oy as usize * row_len..][..row_len], out_row);
+            // A row of the output is part of a row of the source.
+            let at = ((oy + kept_y) as usize * src_w + kept_x as usize) * ch;
+            convert(&samples[at..][..row_len], out_row);
             continue;
         }
         for (ox, px) in (0..out_w).zip(gathered.chunks_exact_mut(ch)) {
-            let (sx, sy) = geometry.source_of(ox, oy, src_w, src_h);
-            let at = (sy as usize * src_w as usize + sx as usize) * ch;
+            let (sx, sy) = placed.source_of(ox, oy);
+            let at = (sy as usize * src_w + sx as usize) * ch;
             px.copy_from_slice(&samples[at..at + ch]);
         }
         convert(&gathered, out_row);
+    }
+}
+
+/// Which pyramid level a [`Raster`] is, and how big the scan is: what a trim
+/// (in level 0 pixels) needs to be placed on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelAt {
+    /// The level's number: 0 is the scan itself.
+    pub number: u8,
+    /// Width and height of the scan (level 0).
+    pub scan_size: (u32, u32),
+}
+
+impl LevelAt {
+    /// For a raster that is the scan's own level 0.
+    pub fn of_level0(level0: &Raster) -> Self {
+        LevelAt {
+            number: 0,
+            scan_size: (level0.width, level0.height),
+        }
     }
 }
 
@@ -1079,8 +1112,13 @@ fn turn<T: Copy + Default>(
 /// larger) so that neither side is longer than `max_edge`; pixels are
 /// averaged in linear light, after the develop, as an export resizes after
 /// it.
+///
+/// Only the part the trim keeps (at `at`'s level, see [`crate::Geometry::placed`])
+/// is drawn: the picture is the kept part, turned, and averaging never
+/// reaches outside it.
 pub fn render_preview(
     level: &Raster,
+    at: LevelAt,
     input: &IccProfile,
     doc: &EditDoc,
     develop: &Develop,
@@ -1104,8 +1142,10 @@ pub fn render_preview(
     let ch = usize::from(develop.out_channels());
     let to_srgb = FromWorking::new(&IccProfile::srgb(), ch_of_count(ch as u8), Ch::Rgb)?;
 
-    let geometry = &doc.geometry;
-    let (full_w, full_h) = geometry.output_size(level.width, level.height);
+    let placed = doc
+        .geometry
+        .placed(at.scan_size, at.number, (level.width, level.height));
+    let (full_w, full_h) = placed.output_size();
     if full_w == 0 || full_h == 0 {
         return Ok((0, 0, Vec::new()));
     }
@@ -1147,7 +1187,7 @@ pub fn render_preview(
         // across. One row of floats at a time.
         sum.fill(0.0);
         for (row, row_weight) in rows.pieces() {
-            turned_rows(level, geometry, &to_cached, row, &mut full_row);
+            turned_rows(level, &placed, &to_cached, row, &mut full_row);
             let row_after_tone = if develop.is_identity() {
                 &full_row
             } else {

@@ -1906,6 +1906,7 @@ impl Session {
         };
         let preview = input.map(|input| PreviewSource {
             level: photo.scan.smallest_level(),
+            at: photo.scan.smallest_level_at(),
             input,
         });
         let request = state.snapshot(preview, &self.dirs.data);

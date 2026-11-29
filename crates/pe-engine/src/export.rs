@@ -251,7 +251,10 @@ pub fn check_export(
     doc: &EditDoc,
 ) -> Result<ResolvedExport, EngineError> {
     let level = &*scan.level0;
-    let (w, h) = doc.geometry.output_size(level.width, level.height);
+    let (w, h) = doc
+        .geometry
+        .placed((level.width, level.height), 0, (level.width, level.height))
+        .output_size();
     let channels = doc.tone.output_channels(level.channels);
     let source_gray = source_is_gray(scan, doc);
     resolve_export_with(spec, w, h, channels, source_gray).map_err(|err| {
@@ -475,7 +478,10 @@ pub fn export_hooked(
     // Everything that can be known first is checked first: nothing is
     // created or touched before this.
     let level = &*scan.level0;
-    let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
+    let (src_w, src_h) = doc
+        .geometry
+        .placed((level.width, level.height), 0, (level.width, level.height))
+        .output_size();
     let resolved = check_export(spec, scan, doc)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
     let develop = renderer.develop(doc);

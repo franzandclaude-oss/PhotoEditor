@@ -79,6 +79,23 @@ impl Histogram {
         }
     }
 
+    /// [`Histogram::count`] of the part of a tile that is kept: `values` is
+    /// the whole tile, `channels` values a pixel, row after row.
+    fn count_kept(&mut self, values: &[f32], channels: usize, kept: &Kept) {
+        let row_len = kept.tile_w as usize * channels;
+        if kept.cols.len() == kept.tile_w as usize {
+            // Whole rows are one run.
+            let (first, end) = (kept.rows.start as usize, kept.rows.end as usize);
+            self.count(&values[first * row_len..end * row_len], channels);
+            return;
+        }
+        for row in kept.rows.clone() {
+            let from = row as usize * row_len + kept.cols.start as usize * channels;
+            let to = row as usize * row_len + kept.cols.end as usize * channels;
+            self.count(&values[from..to], channels);
+        }
+    }
+
     /// Counts `pixels`, of `channels` linear values each (1 or 3).
     fn count(&mut self, pixels: &[f32], channels: usize) {
         let edges = bin_edges();
@@ -108,6 +125,13 @@ impl Histogram {
         }
         self.pixels += n;
     }
+}
+
+/// The part of one tile that the trim keeps, in the tile's own numbering.
+struct Kept {
+    tile_w: u32,
+    cols: std::ops::Range<u32>,
+    rows: std::ops::Range<u32>,
 }
 
 /// The bin of a linear working value, the plain way: the perceptual
@@ -212,6 +236,8 @@ impl Renderer {
     ) -> Result<Histograms, EngineError> {
         let raster = self.level(level)?;
         let (width, height) = (raster.width, raster.height);
+        // Only the kept part of the level is counted.
+        let (kx0, ky0, kx1, ky1) = self.placed(doc, level)?.kept();
         let develop = self.develop(doc);
         let ch = usize::from(self.channels());
         let out_ch = usize::from(develop.out_channels());
@@ -238,9 +264,16 @@ impl Renderer {
         let mut toned = Vec::new();
         let mut balanced = Vec::new();
         let mut levelled = Vec::new();
-        for ty in 0..height.div_ceil(TILE) {
-            for tx in 0..width.div_ceil(TILE) {
+        for ty in ky0 / TILE..ky1.div_ceil(TILE).min(height.div_ceil(TILE)) {
+            for tx in kx0 / TILE..kx1.div_ceil(TILE).min(width.div_ceil(TILE)) {
                 let cached = self.working_tile(doc, TileId { level, tx, ty })?;
+                // The part of this tile that is kept: columns and rows in
+                // the tile's own numbering.
+                let tile_w = TILE.min(width - tx * TILE);
+                let tile_h = TILE.min(height - ty * TILE);
+                let cols = kx0.saturating_sub(tx * TILE)..(kx1 - tx * TILE).min(tile_w);
+                let rows = ky0.saturating_sub(ty * TILE)..(ky1 - ty * TILE).min(tile_h);
+                let kept = Kept { tile_w, cols, rows };
                 // The conversion first (a raw negative's scanner values
                 // become the positive; any other scan's tile is as it is),
                 // then exactly what stage 2 did, on the converted values.
@@ -268,7 +301,7 @@ impl Renderer {
                 } else {
                     tile
                 };
-                picture.count(pixels, out_ch);
+                picture.count_kept(pixels, out_ch, &kept);
                 if with_levels_input {
                     // The same product, in f32, as the stage's balance step.
                     let before_levels: &[f32] = if balanced_needed {
@@ -282,9 +315,9 @@ impl Renderer {
                     } else {
                         tile
                     };
-                    levels_input.count(before_levels, ch);
+                    levels_input.count_kept(before_levels, ch, &kept);
                     if from_pass {
-                        curves_input.count(&levelled, ch);
+                        curves_input.count_kept(&levelled, ch, &kept);
                     }
                 }
             }

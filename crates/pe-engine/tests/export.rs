@@ -208,9 +208,9 @@ use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_color::precision::{NEAR_BLACK_MAX_ERROR_U16, NEAR_BLACK_THRESHOLD_U16};
 use pe_engine::{
-    Destination, DestinationNow, Develop, EditDoc, ExportHooks, GUTTER, Geometry, Linearizer,
-    Renderer, Scan, ScanMemory, SourceStamp, TileCache, TileId, Tone, can_keep_old, check_export,
-    destination_now, export, export_hooked, render_preview, resolve_output_profile,
+    Destination, DestinationNow, Develop, EditDoc, ExportHooks, GUTTER, Geometry, LevelAt,
+    Linearizer, Renderer, Scan, ScanMemory, SourceStamp, TileCache, TileId, Tone, can_keep_old,
+    check_export, destination_now, export, export_hooked, render_preview, resolve_output_profile,
 };
 use pe_io::{SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, pattern, write_tiff};
@@ -1591,6 +1591,7 @@ fn toned_grey_scan_becomes_rgb_everywhere() {
     let (input, _) = f.renderer.effective_input_profile(&doc).unwrap();
     let (_, _, preview) = render_preview(
         &f.scan.level0,
+        LevelAt::of_level0(&f.scan.level0),
         &input,
         &doc,
         &Develop::build(&doc, f.scan.level0.channels),

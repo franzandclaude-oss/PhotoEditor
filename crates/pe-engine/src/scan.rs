@@ -2,8 +2,8 @@
 
 use crate::source::header_of;
 use crate::{
-    EngineError, Fingerprint, Linearizer, Raster, Reduced, Reservation, SourceFile, SourceStamp,
-    build_reduced, ch_of, channel_count, scan_bytes_needed,
+    EngineError, Fingerprint, LevelAt, Linearizer, Raster, Reduced, Reservation, SourceFile,
+    SourceStamp, build_reduced, ch_of, channel_count, scan_bytes_needed,
 };
 use pe_color::{FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_io::{IoError, PageInfo, PageRole, Samples, ScanMeta, TiffSource};
@@ -91,6 +91,14 @@ impl Scan {
     /// itself is smaller.
     pub fn smallest_level(&self) -> Arc<Raster> {
         Arc::clone(self.reduced.levels.last().unwrap_or(&self.level0))
+    }
+
+    /// Which level [`Scan::smallest_level`] is, for placing a trim on it.
+    pub fn smallest_level_at(&self) -> LevelAt {
+        LevelAt {
+            number: self.reduced.levels.len() as u8,
+            scan_size: (self.level0.width, self.level0.height),
+        }
     }
 
     /// The same level 0 and metadata with no reduced levels and no infrared

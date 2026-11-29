@@ -13,10 +13,10 @@ use common::{MIB, colour_tone, load, progress, write_file};
 use pe_color::{Ch, IccProfile, ToWorking};
 use pe_engine::{
     CacheKey, Conversion, ConversionPlan, Destination, Develop, EditDoc, ExportFormat, ExportSize,
-    ExportSpec, FilmKind, FilmSetup, GUTTER, InputProfileChoice, Linearizer, Notice, OutputProfile,
-    Raster, Renderer, Resizer, SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE, TileCache, TileId,
-    Tone, ToneStage, encode::encode_f64, export, plain_bin, reference_channel, render_preview,
-    resolve_input_profile,
+    ExportSpec, FilmKind, FilmSetup, GUTTER, InputProfileChoice, LevelAt, Linearizer, Notice,
+    OutputProfile, Raster, Renderer, Resizer, SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE,
+    TileCache, TileId, Tone, ToneStage, Trim, encode::encode_f64, export, plain_bin,
+    reference_channel, render_preview, resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
@@ -1193,8 +1193,15 @@ fn a_speck_in_an_export_and_preview_stays_bounded() {
                     };
                     let (_, _, jpeg) = read_jpeg(&jpeg);
                     let develop = Develop::build(&doc, 3);
-                    let (pw, ph, preview) =
-                        render_preview(&scan.level0, &srgb(), &doc, &develop, W / 4).unwrap();
+                    let (pw, ph, preview) = render_preview(
+                        &scan.level0,
+                        LevelAt::of_level0(&scan.level0),
+                        &srgb(),
+                        &doc,
+                        &develop,
+                        W / 4,
+                    )
+                    .unwrap();
                     assert_eq!((pw, ph), (W / 4, H / 4));
                     (tiff, jpeg, preview)
                 };
@@ -1306,6 +1313,115 @@ fn a_speck_in_an_export_and_preview_stays_bounded() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A speck on a trim's edge, and one a pixel inside it, stays within the
+/// speck bound in the 16-bit export and the stored preview; one just
+/// outside the trim changes nothing at all (S3-P8, IH2-S11): resizing
+/// never reaches past the kept part.
+#[test]
+fn a_speck_on_a_trim_edge_stays_bounded() {
+    const W: u32 = 128;
+    const H: u32 = 96;
+    let trim = Trim {
+        x0: 20,
+        y0: 16,
+        x1: 100,
+        y1: 80,
+    };
+    let (mid_x, mid_y) = ((trim.x0 + trim.x1) / 2, (trim.y0 + trim.y1) / 2);
+    // On each edge, one pixel inside it, and one just outside it.
+    let on_and_in = [
+        (trim.x0, mid_y),
+        (trim.x0 + 1, mid_y),
+        (trim.x1 - 1, mid_y),
+        (trim.x1 - 2, mid_y),
+        (mid_x, trim.y0),
+        (mid_x, trim.y0 + 1),
+        (mid_x, trim.y1 - 1),
+        (mid_x, trim.y1 - 2),
+    ];
+    let outside = [
+        (trim.x0 - 1, mid_y),
+        (trim.x1, mid_y),
+        (mid_x, trim.y0 - 1),
+        (mid_x, trim.y1),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for background in [6554u16, 65535] {
+        for exposure in [-3.0f32, 0.0, 3.0] {
+            for with_tone in [false, true] {
+                let mut doc = converted(exposure);
+                doc.geometry.trim = Some(trim);
+                if with_tone {
+                    doc.tone = colour_tone();
+                }
+                let scale = f64::from(exposure).exp2();
+                let (lo, hi) = if with_tone {
+                    (-0.07, 1.07)
+                } else {
+                    (-0.15 * scale, 2.1 * scale)
+                };
+                let bound16 = |v: f64| (encode_f64(v).clamp(0.0, 1.0) * 65535.0).round() as u32;
+                let bound8 = |v: f64| (encode_f64(v).clamp(0.0, 1.0) * 255.0).round() as u32;
+                let label = format!("background {background} exposure {exposure} tone {with_tone}");
+                let make = |speck: Option<(u32, u32)>, name: &str| {
+                    let scan = scan_with(W, H, |x, y| {
+                        [if Some((x, y)) == speck { 0 } else { background }; 3]
+                    });
+                    let r = Renderer::new(scan.clone(), cache());
+                    let tiff = dir
+                        .path()
+                        .join(format!("{label}-{name}.tif").replace(' ', "_"));
+                    // The kept part is 80 × 64: half size is 40 × 32.
+                    export_to(
+                        &r,
+                        &scan,
+                        &doc,
+                        &export_spec(TIFF16, ExportSize::LongEdgePx(40)),
+                        &tiff,
+                    );
+                    let Samples::U16(tiff) = read_tiff(&tiff) else {
+                        panic!("not 16-bit")
+                    };
+                    let develop = Develop::build(&doc, 3);
+                    let (pw, ph, preview) = render_preview(
+                        &scan.level0,
+                        LevelAt::of_level0(&scan.level0),
+                        &srgb(),
+                        &doc,
+                        &develop,
+                        20,
+                    )
+                    .unwrap();
+                    assert_eq!((pw, ph), (20, 16), "{label}");
+                    (tiff, preview)
+                };
+                let (tiff_clean, preview_clean) = make(None, "clean");
+                assert_eq!(tiff_clean.len(), 40 * 32 * 3, "{label}");
+                for (i, &at) in on_and_in.iter().enumerate() {
+                    let (tiff, preview) = make(Some(at), &format!("on{i}"));
+                    for (i, &v) in tiff.iter().enumerate() {
+                        assert!(
+                            u32::from(v) <= bound16(hi) && u32::from(v) >= bound16(lo),
+                            "{label}: speck at {at:?}: TIFF value {i} is {v}"
+                        );
+                    }
+                    for (i, &v) in preview.iter().enumerate() {
+                        assert!(
+                            u32::from(v) <= bound8(hi) && u32::from(v) >= bound8(lo),
+                            "{label}: speck at {at:?}: preview value {i} is {v}"
+                        );
+                    }
+                }
+                for (i, &at) in outside.iter().enumerate() {
+                    let (tiff, preview) = make(Some(at), &format!("out{i}"));
+                    assert_eq!(tiff, tiff_clean, "{label}: speck at {at:?}: TIFF");
+                    assert_eq!(preview, preview_clean, "{label}: speck at {at:?}: preview");
                 }
             }
         }
