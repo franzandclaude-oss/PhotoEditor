@@ -102,14 +102,29 @@ impl<T: Clone + PartialEq> History<T> {
     /// undone or redone, by `fix` of it: for a change that must hold in all
     /// of them (a trim fitted to a scan of another size), so no undo or
     /// redo brings back the old value. States `fix` leaves equal keep their
-    /// shared allocation. The cursor, and so what can be undone, stay.
+    /// shared allocation. Neighbouring states that come out equal become
+    /// one, so no undo or redo does nothing visible; the cursor still
+    /// points at the same (fixed) state.
     pub fn fix_all(&mut self, mut fix: impl FnMut(&T) -> T) {
-        for step in &mut self.steps {
+        self.end_coalesce();
+        let mut kept: Vec<Arc<T>> = Vec::with_capacity(self.steps.len());
+        let mut cursor = 0;
+        for (i, step) in self.steps.iter().enumerate() {
             let fixed = fix(step);
-            if fixed != **step {
-                *step = Arc::new(fixed);
+            let fixed = if fixed != **step {
+                Arc::new(fixed)
+            } else {
+                Arc::clone(step)
+            };
+            if kept.last().is_none_or(|last| **last != *fixed) {
+                kept.push(fixed);
+            }
+            if i == self.cursor {
+                cursor = kept.len() - 1;
             }
         }
+        self.steps = kept;
+        self.cursor = cursor;
     }
 
     /// Every state held, current or not: for measuring what the history
@@ -160,6 +175,34 @@ mod tests {
         assert_eq!(**history.current(), 25);
         assert!(history.undo() && history.undo());
         assert_eq!(**history.current(), 1);
+    }
+
+    /// Neighbours that come out equal are one step, before, at and after
+    /// the cursor, and the cursor stays on the same fixed state.
+    #[test]
+    fn fix_all_merges_equal_neighbours_and_keeps_the_cursor_on_its_state() {
+        for at in 0..6 {
+            let mut history = History::new(11);
+            for n in [12, 25, 26, 40, 41] {
+                history.commit(n);
+            }
+            for _ in 0..5 - at {
+                assert!(history.undo());
+            }
+            let before = **history.current() / 10;
+            history.fix_all(|n| n / 10);
+            assert_eq!(**history.current(), before, "cursor at {at}");
+            let mut seen = vec![before];
+            while history.undo() {
+                seen.push(**history.current());
+            }
+            let mut back = vec![**history.current()];
+            while history.redo() {
+                back.push(**history.current());
+            }
+            assert_eq!(back, [1, 2, 4], "cursor at {at}");
+            assert_eq!(seen.last(), Some(&1));
+        }
     }
 
     #[test]

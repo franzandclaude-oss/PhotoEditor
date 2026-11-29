@@ -263,8 +263,10 @@ impl Placed {
 
     /// Level 0 pixels from the trim's corner to the corner of this level's
     /// first kept pixel: `x0' × 2ⁿ − x0`, and the same for y (unturned, as
-    /// the trim is). The viewer uses it to line a level-n tile up with
-    /// level 0 when the sharp level arrives (A17).
+    /// the trim is), in level 0 pixels. It is the shift before any turn:
+    /// for drawing a turned picture (lining a level up with level 0, A17)
+    /// use `view::viewer::level_origin` in the app, which works it out for
+    /// each turn.
     ///
     /// Signed: it is not below 0 when the level rounds inward (the first
     /// kept pixel starts at or after the trim's corner), but where a deep

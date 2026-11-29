@@ -1167,67 +1167,99 @@ mod tests {
     /// that follows put a feature at the same place on screen (A17): at
     /// every level, at the zoom where its pixels are one screen pixel, the
     /// centre of each level pixel is where the centre of the scan pixels it
-    /// holds is at level 0.
+    /// holds is at level 0. The scan pixels' places at level 0 are worked
+    /// out from the whole scan turned, not from `Placed`, so the one-pixel
+    /// level that reaches past a small trim is held to it too.
     #[test]
     fn the_viewer_lines_up_levels_with_a_trim() {
-        let scan = (3001u32, 2003u32);
-        let trim = pe_engine::Trim {
-            x0: 37,
-            y0: 53,
-            x1: 2890,
-            y1: 1951,
-        };
-        for turns in 0..4u8 {
-            let geometry = Geometry {
-                quarter_turns: turns,
-                trim: Some(trim),
-            };
-            let p0 = geometry.placed(scan, 0, scan);
-            let (ow, oh) = p0.output_size();
-            for level in 1..=5u8 {
-                let step = 1u32 << level;
-                let size = (scan.0.div_ceil(step), scan.1.div_ceil(step));
-                let pn = geometry.placed(scan, level, size);
-                let origin = level_origin(&geometry, &p0, &pn, level, [size.0, size.1]);
-                let (lw, lh) = pn.output_size();
-                let t = ViewTransform {
-                    zoom: 1.0 / step as f32,
-                    offset: [13.37, 7.5],
-                };
-                // The screen position of the top-left corner of level pixel (x, y).
-                let corner = |x: u32, y: u32| {
-                    let r = t.tile_screen_rect(level, origin, 0, 0, x, y, false);
-                    [r[2], r[3]]
-                };
-                for oy in [0, 1, lh / 2, lh - 1] {
-                    for ox in [0, 1, lw / 2, lw - 1] {
-                        let (a, b) = (corner(ox, oy), corner(ox + 1, oy + 1));
-                        let level_centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-                        // The same scan pixels at level 0: their mean centre.
-                        let (sx, sy) = pn.source_of(ox, oy);
-                        let (mut cx, mut cy, mut n) = (0.0f64, 0.0f64, 0.0f64);
-                        for y in sy * step..(sy + 1) * step {
-                            for x in sx * step..(sx + 1) * step {
-                                let (px, py) = p0.output_of(x, y).expect("held in the trim");
-                                cx += px as f64 + 0.5;
-                                cy += py as f64 + 0.5;
-                                n += 1.0;
-                            }
-                        }
-                        let base = [
-                            t.offset[0] + (cx / n) as f32 * t.zoom,
-                            t.offset[1] + (cy / n) as f32 * t.zoom,
-                        ];
-                        assert!(
-                            (level_centre[0] - base[0]).abs() <= 0.5
-                                && (level_centre[1] - base[1]).abs() <= 0.5,
-                            "{turns} turns, level {level}, pixel {ox},{oy}: \
-                             {level_centre:?} against {base:?}"
-                        );
-                    }
-                }
-                assert!(ow > 0 && oh > 0);
+        let trim = |x0, y0, x1, y1| pe_engine::Trim { x0, y0, x1, y1 };
+        let cases = [
+            // Off the grid.
+            ((3001u32, 2003u32), trim(37, 53, 2890, 1951)),
+            // The smallest trim, off the grid, on a long strip: the deep
+            // levels keep one pixel that holds the trim's middle.
+            ((23651, 3000), trim(70, 70, 134, 134)),
+            ((23651, 3000), trim(23001, 2801, 23065, 2865)),
+            // Touching the far edge of an odd scan.
+            ((3001, 2003), trim(101, 77, 3001, 2003)),
+            ((4097, 1025), trim(5, 3, 4097, 1025)),
+        ];
+        for (scan, trim) in cases {
+            for turns in 0..4u8 {
+                lines_up(scan, trim, turns);
             }
+        }
+    }
+
+    fn lines_up(scan: (u32, u32), trim: pe_engine::Trim, turns: u8) {
+        let geometry = Geometry {
+            quarter_turns: turns,
+            trim: Some(trim),
+        };
+        let whole = Geometry {
+            quarter_turns: turns,
+            ..Default::default()
+        };
+        // Where the whole turned scan puts a pixel, relative to the kept
+        // part's own corner (the smaller end of its two corners).
+        let turned = |x: u32, y: u32| {
+            let at = |x, y| {
+                let (a, b) = whole.output_of(x, y, scan.0, scan.1);
+                (i64::from(a), i64::from(b))
+            };
+            let (c1, c2) = (at(trim.x0, trim.y0), at(trim.x1 - 1, trim.y1 - 1));
+            let (p, q) = at(x, y);
+            (p - c1.0.min(c2.0), q - c1.1.min(c2.1))
+        };
+        let p0 = geometry.placed(scan, 0, scan);
+        let mut level = 1u8;
+        loop {
+            let step = 1u32 << level;
+            let size = (scan.0.div_ceil(step), scan.1.div_ceil(step));
+            let pn = geometry.placed(scan, level, size);
+            let origin = level_origin(&geometry, &p0, &pn, level, [size.0, size.1]);
+            let (lw, lh) = pn.output_size();
+            let t = ViewTransform {
+                zoom: 1.0 / step as f32,
+                offset: [13.37, 7.5],
+            };
+            // The screen position of the top-left corner of level pixel (x, y).
+            let corner = |x: u32, y: u32| {
+                let r = t.tile_screen_rect(level, origin, 0, 0, x, y, false);
+                [r[2], r[3]]
+            };
+            for oy in [0, 1, lh / 2, lh - 1].into_iter().filter(|&v| v < lh) {
+                for ox in [0, 1, lw / 2, lw - 1].into_iter().filter(|&v| v < lw) {
+                    let (a, b) = (corner(ox, oy), corner(ox + 1, oy + 1));
+                    let level_centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                    // The same scan pixels at level 0: their mean centre.
+                    let (sx, sy) = pn.source_of(ox, oy);
+                    let (mut cx, mut cy, mut n) = (0.0f64, 0.0f64, 0.0f64);
+                    for y in sy * step..((sy + 1) * step).min(scan.1) {
+                        for x in sx * step..((sx + 1) * step).min(scan.0) {
+                            let (px, py) = turned(x, y);
+                            cx += px as f64 + 0.5;
+                            cy += py as f64 + 0.5;
+                            n += 1.0;
+                        }
+                    }
+                    let base = [
+                        t.offset[0] + (cx / n) as f32 * t.zoom,
+                        t.offset[1] + (cy / n) as f32 * t.zoom,
+                    ];
+                    assert!(
+                        (level_centre[0] - base[0]).abs() <= 0.5
+                            && (level_centre[1] - base[1]).abs() <= 0.5,
+                        "{scan:?} {trim:?}, {turns} turns, level {level}, pixel {ox},{oy}: \
+                         {level_centre:?} against {base:?}"
+                    );
+                }
+            }
+            // The last real level is the first at most 512 px on a side.
+            if size.0.max(size.1) <= 512 {
+                break;
+            }
+            level += 1;
         }
     }
 

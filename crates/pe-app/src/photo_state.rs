@@ -918,7 +918,22 @@ impl PhotoState {
         for history in &mut self.histories {
             history.fix_all(|doc| {
                 let mut fitted = doc.clone();
-                fitted.geometry.trim = Trim::make_valid(doc.geometry.trim, width, height);
+                // A trim the picture already draws as no trim (wholly
+                // outside the scan, reversed, or empty once cut to it) goes,
+                // so the picture does not change when it is fitted;
+                // `make_valid` would turn it into a corner sliver.
+                let scan = (width, height);
+                let drawn_whole =
+                    doc.geometry.placed(scan, 0, scan).kept() == (0, 0, width, height);
+                fitted.geometry.trim = match doc.geometry.trim {
+                    Some(trim)
+                        if drawn_whole
+                            && (trim.x0, trim.y0, trim.x1, trim.y1) != (0, 0, width, height) =>
+                    {
+                        None
+                    }
+                    trim => Trim::make_valid(trim, width, height),
+                };
                 fitted
             });
         }
@@ -1897,15 +1912,15 @@ mod tests {
     // ------------------------------- a trim that no longer fits (C1, Task 6)
 
     /// Edits made for a bigger scan (400 × 300): two versions, each with a
-    /// trim that lies outside a 120 × 90 one.
+    /// trim that reaches outside a 120 × 90 one.
     fn edits_for_a_bigger_scan(s: &Scanned) -> Sidecar {
         let mut sidecar = s.stored();
         sidecar.fingerprint.width = 400;
         sidecar.fingerprint.height = 300;
         sidecar.fingerprint.sample_hash = "the bigger scan".into();
         sidecar.versions[0].doc.geometry.trim = Some(pe_engine::Trim {
-            x0: 300,
-            y0: 200,
+            x0: 60,
+            y0: 30,
             x1: 390,
             y1: 290,
         });
@@ -1977,6 +1992,29 @@ mod tests {
         state.switch_version(1);
         assert_eq!(state.undo(), Ok(true));
         assert!(state.doc().geometry.trim.is_some_and(|t| t.x1 <= 120));
+    }
+
+    /// A trim the picture treats as no trim (wholly outside the scan,
+    /// reversed, or empty once cut to it) must not turn into a corner
+    /// sliver when the user keeps the edits: the picture is the same before
+    /// and after the answer.
+    #[test]
+    fn keeping_edits_does_not_change_the_picture_for_a_trim_that_counted_as_none() {
+        let scan = (120u32, 90u32);
+        for (x0, y0, x1, y1) in [(300, 200, 390, 290), (100, 80, 20, 10), (50, 50, 50, 60)] {
+            let s = scanned_sized(scan.0, scan.1);
+            let mut stored = edits_for_a_bigger_scan(&s);
+            stored.versions[0].doc.geometry.trim = Some(pe_engine::Trim { x0, y0, x1, y1 });
+            let (mut state, _) = s.open_stored(&stored);
+            state.switch_version(0);
+            let size =
+                |state: &PhotoState| state.doc().geometry.placed(scan, 0, scan).output_size();
+            let before = size(&state);
+            assert_eq!(before, scan, "drawn whole before the answer");
+            state.resolve(Resolution::KeepEdits);
+            assert_eq!(size(&state), before, "trim {x0},{y0},{x1},{y1}");
+            assert_eq!(state.doc().geometry.trim, None);
+        }
     }
 
     /// Carried-over edits (a reload that found another size) are fitted the
