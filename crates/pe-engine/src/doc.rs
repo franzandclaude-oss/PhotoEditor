@@ -94,14 +94,23 @@ pub struct EditDoc {
 }
 
 impl EditDoc {
+    /// Whether this is a raw negative: the scan's values are the scanner's
+    /// own, and the conversion (when set and on) makes the positive. The
+    /// input profile has no effect on a raw negative.
+    pub fn is_raw_negative(&self) -> bool {
+        self.film.scan_type == ScanType::RawNegative
+    }
+
     /// Whether `other` sends the same picture into Levels as this one, so
     /// the histogram of what goes into Levels is the same for both: the
-    /// same film setup, input profile and balance. Levels, Curves,
+    /// same film setup, input profile, conversion, trim and balance. Levels, Curves,
     /// saturation, black-and-white and toning come after it, and a turn
     /// doesn't change what is counted, so none of them matter.
     pub fn same_levels_input(&self, other: &EditDoc) -> bool {
         self.film == other.film
             && self.input_profile == other.input_profile
+            && self.conversion == other.conversion
+            && self.geometry.trim == other.geometry.trim
             && self.tone.balance == other.tone.balance
     }
 

@@ -208,8 +208,8 @@ use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_color::precision::{NEAR_BLACK_MAX_ERROR_U16, NEAR_BLACK_THRESHOLD_U16};
 use pe_engine::{
-    Destination, DestinationNow, EditDoc, ExportHooks, GUTTER, Geometry, Linearizer, Renderer,
-    Scan, ScanMemory, SourceStamp, TileCache, TileId, Tone, can_keep_old, check_export,
+    Destination, DestinationNow, Develop, EditDoc, ExportHooks, GUTTER, Geometry, Linearizer,
+    Renderer, Scan, ScanMemory, SourceStamp, TileCache, TileId, Tone, can_keep_old, check_export,
     destination_now, export, export_hooked, render_preview, resolve_output_profile,
 };
 use pe_io::{SampleDepth, Samples, TiffSource};
@@ -1589,7 +1589,14 @@ fn toned_grey_scan_becomes_rgb_everywhere() {
 
     // The stored preview.
     let (input, _) = f.renderer.effective_input_profile(&doc).unwrap();
-    let (_, _, preview) = render_preview(&f.scan.level0, &input, &doc, 256).unwrap();
+    let (_, _, preview) = render_preview(
+        &f.scan.level0,
+        &input,
+        &doc,
+        &Develop::build(&doc, f.scan.level0.channels),
+        256,
+    )
+    .unwrap();
     assert!(has_colour(&preview, 4), "the preview is grey");
 }
 

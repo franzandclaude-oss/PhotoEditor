@@ -44,7 +44,7 @@ fn log_v() -> &'static [f64; STEPS] {
 /// The matrix from linear Adobe RGB to the working space, made once (building
 /// a Little CMS transform is not cheap). `None` only if the built-in profile
 /// were not a linear matrix profile, which would be a bug.
-fn adobe_to_working() -> Option<[[f64; 3]; 3]> {
+pub(crate) fn adobe_to_working() -> Option<[[f64; 3]; 3]> {
     static MATRIX: OnceLock<Option<[[f64; 3]; 3]>> = OnceLock::new();
     *MATRIX.get_or_init(|| ToWorking::matrix_of(&IccProfile::linear_adobe_rgb()))
 }

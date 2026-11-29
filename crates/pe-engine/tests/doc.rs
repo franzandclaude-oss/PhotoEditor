@@ -163,12 +163,13 @@ fn resolve_table() {
             IccProfile::prophoto(),
             None,
         ),
+        // (Except a raw negative: it has no input profile, stage 3.)
         (
             meta(Some(&IccProfile::adobe_rgb()), None),
             Rgb,
             RawNegative,
             Choice::Auto,
-            IccProfile::adobe_rgb(),
+            IccProfile::linear_adobe_rgb(),
             None,
         ),
         (
@@ -280,12 +281,15 @@ fn resolve_table() {
             IccProfile::srgb(),
             None,
         ),
+        // A raw negative has no input profile (stage 3): its tiles are the
+        // scanner's own values, so whatever is chosen, the profile handed
+        // back is the linear one nothing draws from, and nothing fails.
         (
             none.clone(),
             Rgb,
             RawNegative,
             Choice::AdobeRgb,
-            IccProfile::adobe_rgb(),
+            IccProfile::linear_adobe_rgb(),
             None,
         ),
         (
@@ -781,4 +785,88 @@ fn output_of_undoes_source_of() {
             }
         }
     }
+}
+
+/// A raw negative's profile can't fail it: an unreadable embedded profile,
+/// a bad or mismatched choice and a grey scan's RGB choice all resolve.
+#[test]
+fn a_raw_negatives_profile_never_fails() {
+    let mut junk = meta(None, None);
+    junk.icc = Some(vec![7; 200]);
+    let bad_custom = InputProfileChoice::Custom {
+        name: "broken.icc".to_string(),
+        icc_base64: "not base64 at all!".into(),
+    };
+    for (meta, channels, choice) in [
+        (&junk, Channels::Rgb, InputProfileChoice::Auto),
+        (&junk, Channels::Gray, InputProfileChoice::Auto),
+        (&meta(None, None), Channels::Rgb, bad_custom.clone()),
+        (
+            &meta(None, None),
+            Channels::Gray,
+            InputProfileChoice::AdobeRgb,
+        ),
+        (
+            &meta(None, None),
+            Channels::Rgb,
+            InputProfileChoice::GrayGamma22,
+        ),
+    ] {
+        let film = match channels {
+            Channels::Rgb => FilmKind::ColourNegative,
+            Channels::Gray => FilmKind::BwNegative,
+        };
+        let doc = doc(ScanType::RawNegative, film, choice.clone());
+        let (profile, _) = resolve_input_profile(meta, channels, &doc)
+            .unwrap_or_else(|err| panic!("{choice:?}: {err}"));
+        assert_eq!(profile.is_gray(), channels == Channels::Gray);
+    }
+    // The same profiles still fail every other kind of scan.
+    let developed = doc(
+        ScanType::DevelopedPositive,
+        FilmKind::ColourNegative,
+        InputProfileChoice::Auto,
+    );
+    assert!(resolve_input_profile(&junk, Channels::Rgb, &developed).is_err());
+}
+
+/// The picture going into Levels depends on the conversion and the trim as
+/// well as on the film, profile and balance (Task 5); a turn and Levels
+/// itself still don't matter to it.
+#[test]
+fn what_goes_into_levels_and_curves_depends_on_conversion_and_trim() {
+    use pe_engine::{Conversion, Trim};
+    let base = EditDoc::default();
+    let converted = EditDoc {
+        conversion: Some(Conversion::default()),
+        ..base.clone()
+    };
+    assert!(!base.same_levels_input(&converted));
+    assert!(!base.same_curves_input(&converted));
+    let other = EditDoc {
+        conversion: Some(Conversion {
+            exposure: 1.0,
+            ..Conversion::default()
+        }),
+        ..base.clone()
+    };
+    assert!(!converted.same_levels_input(&other));
+    let trimmed = EditDoc {
+        geometry: Geometry {
+            trim: Some(Trim {
+                x0: 0,
+                y0: 0,
+                x1: 100,
+                y1: 100,
+            }),
+            ..Geometry::default()
+        },
+        ..base.clone()
+    };
+    assert!(!base.same_levels_input(&trimmed));
+    assert!(!base.same_curves_input(&trimmed));
+    let mut turned = base.clone();
+    turned.geometry.quarter_turns = 1;
+    assert!(base.same_levels_input(&turned));
+    assert!(converted.same_curves_input(&converted.clone()));
 }

@@ -14,7 +14,7 @@
 
 use crate::save_queue::{Baseline, PreviewSource, SaveFailure, SaveRequest, Saved, SidecarWriter};
 use pe_color::IccProfile;
-use pe_engine::{EditDoc, EngineError, hash_source, render_preview};
+use pe_engine::{Develop, EditDoc, EngineError, hash_source, render_preview};
 use pe_io::{JpegWriteOpts, write_jpeg};
 use pe_sidecar::{Sidecar, SidecarError, fallback_path, set_aside, sidecar_path};
 use std::fmt;
@@ -108,8 +108,11 @@ fn baseline(req: &SaveRequest) -> Result<String, SaveFailure> {
 
 /// The small JPEG stored in the sidecar. `None` if it cannot be made.
 fn preview_jpeg(source: &PreviewSource, doc: &EditDoc) -> Option<Vec<u8>> {
+    // A raw negative's preview is of its scanner values through the
+    // conversion; the input profile is not looked at for it.
+    let develop = Develop::build(doc, source.level.channels);
     let (width, height, rgb) =
-        render_preview(&source.level, &source.input, doc, PREVIEW_EDGE).ok()?;
+        render_preview(&source.level, &source.input, doc, &develop, PREVIEW_EDGE).ok()?;
     if width == 0 || height == 0 {
         return None;
     }

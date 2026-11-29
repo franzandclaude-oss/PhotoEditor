@@ -11,8 +11,8 @@ mod common;
 use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::{Ch, FromWorking, IccProfile, ToWorking, quantize_u8};
 use pe_engine::{
-    CacheKey, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, Linearizer, Raster, Renderer,
-    Scan, ScanMemory, TILE, TileCache, TileId, Tone, build_reduced, cache_budget,
+    CacheKey, Develop, DisplayTile, EditDoc, EngineError, GUTTER, Geometry, Linearizer, Raster,
+    Renderer, Scan, ScanMemory, TILE, TileCache, TileId, Tone, build_reduced, cache_budget,
     reduced_bytes_needed, render_preview,
 };
 use pe_io::{SampleDepth, Samples};
@@ -748,7 +748,14 @@ fn preview_is_small_and_oriented() {
     // Left half black, right half white.
     let halves = |x: u32, _y: u32| if x < 200 { 0 } else { 255 };
     let level = level_of(400, 300, 3, halves);
-    let (w, h, rgb) = render_preview(&level, &IccProfile::srgb(), &turned(1), 256).unwrap();
+    let (w, h, rgb) = render_preview(
+        &level,
+        &IccProfile::srgb(),
+        &turned(1),
+        &Develop::build(&turned(1), level.channels),
+        256,
+    )
+    .unwrap();
     assert_eq!((w, h), (192, 256));
     assert_eq!(rgb.len(), 192 * 256 * 3);
     // One clockwise turn: the left of the source is the top of the picture.
@@ -767,14 +774,28 @@ fn preview_is_small_and_oriented() {
     }
 
     // Not turned: 256 × 192, dark on the left.
-    let (w, h, rgb) = render_preview(&level, &IccProfile::srgb(), &turned(0), 256).unwrap();
+    let (w, h, rgb) = render_preview(
+        &level,
+        &IccProfile::srgb(),
+        &turned(0),
+        &Develop::build(&turned(0), level.channels),
+        256,
+    )
+    .unwrap();
     assert_eq!((w, h), (256, 192));
     assert_eq!(rgb[..3], [0, 0, 0]);
     assert_eq!(rgb[255 * 3..256 * 3], [255, 255, 255]);
 
     // Never enlarged, and then the pixels are the source's own.
     let small = level_of(40, 30, 3, |x, y| (x * 5 + y) as u8);
-    let (w, h, rgb) = render_preview(&small, &IccProfile::srgb(), &turned(0), 256).unwrap();
+    let (w, h, rgb) = render_preview(
+        &small,
+        &IccProfile::srgb(),
+        &turned(0),
+        &Develop::build(&turned(0), small.channels),
+        256,
+    )
+    .unwrap();
     assert_eq!((w, h), (40, 30));
     for y in 0..30u32 {
         for x in 0..40u32 {
@@ -785,7 +806,14 @@ fn preview_is_small_and_oriented() {
 
     // A grey level gives neutral RGB.
     let grey = level_of(400, 300, 1, |x, y| ((x + y) % 256) as u8);
-    let (w, h, rgb) = render_preview(&grey, &IccProfile::gray_gamma22(), &turned(1), 256).unwrap();
+    let (w, h, rgb) = render_preview(
+        &grey,
+        &IccProfile::gray_gamma22(),
+        &turned(1),
+        &Develop::build(&turned(1), grey.channels),
+        256,
+    )
+    .unwrap();
     assert_eq!((w, h), (192, 256));
     assert_eq!(rgb.len(), 192 * 256 * 3);
     let mut distinct = std::collections::HashSet::new();
@@ -796,7 +824,16 @@ fn preview_is_small_and_oriented() {
     assert!(distinct.len() > 50, "the preview is not flat");
 
     // A profile of the wrong kind is refused.
-    assert!(render_preview(&grey, &IccProfile::srgb(), &turned(0), 256).is_err());
+    assert!(
+        render_preview(
+            &grey,
+            &IccProfile::srgb(),
+            &turned(0),
+            &Develop::build(&turned(0), grey.channels),
+            256
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -848,8 +885,22 @@ fn preview_shows_the_edited_look() {
     let r = Renderer::new(scan.clone(), big_cache());
     let doc = with_tone(colour_tone(), 1);
     let (input, _) = r.effective_input_profile(&doc).unwrap();
-    let (w, h, toned) = render_preview(&scan.level0, &input, &doc, 512).unwrap();
-    let (_, _, plain) = render_preview(&scan.level0, &input, &turned(1), 512).unwrap();
+    let (w, h, toned) = render_preview(
+        &scan.level0,
+        &input,
+        &doc,
+        &Develop::build(&doc, scan.level0.channels),
+        512,
+    )
+    .unwrap();
+    let (_, _, plain) = render_preview(
+        &scan.level0,
+        &input,
+        &turned(1),
+        &Develop::build(&turned(1), scan.level0.channels),
+        512,
+    )
+    .unwrap();
     assert!(toned != plain, "the preview ignores the tone");
     // Not made smaller, the preview is what the screen shows in sRGB, pixel
     // for pixel: the same tone, conversion and dither, on the screen's
@@ -865,7 +916,14 @@ fn preview_shows_the_edited_look() {
     r.use_fast_display(false);
     let doc = with_tone(toned_tone(), 0);
     let (input, _) = r.effective_input_profile(&doc).unwrap();
-    let (_, _, rgb) = render_preview(&grey.level0, &input, &doc, 256).unwrap();
+    let (_, _, rgb) = render_preview(
+        &grey.level0,
+        &input,
+        &doc,
+        &Develop::build(&doc, grey.level0.channels),
+        256,
+    )
+    .unwrap();
     assert!(has_colour(&rgb, 4), "the toned grey preview is grey");
     let (_, _, tiled) = assemble(&r, &doc, 0, &IccProfile::srgb());
     assert!(rgb == tiled, "the preview and the screen differ");
@@ -951,7 +1009,14 @@ fn the_preview_tones_before_it_averages() {
     let mut tone = Tone::default();
     tone.levels.master.gamma = 3.0;
     let doc = with_tone(tone.clone(), 0);
-    let (w, h, rgb) = render_preview(&level, &srgb, &doc, 200).unwrap();
+    let (w, h, rgb) = render_preview(
+        &level,
+        &srgb,
+        &doc,
+        &Develop::build(&doc, level.channels),
+        200,
+    )
+    .unwrap();
     assert_eq!((w, h), (200, 150));
 
     // Toned, then averaged in linear light, then sRGB.
@@ -2071,7 +2136,14 @@ fn the_overlay_never_leaks_into_other_tiles_or_exports() {
     let tiles_needed = fresh.stats().working_tiles_made;
     let mut rows = vec![0.0f32; 400 * 600 * 3];
     fresh.working_rows(&doc, 0, 400, &mut rows).unwrap();
-    let preview = render_preview(&scan.level0, &IccProfile::srgb(), &doc, 256).unwrap();
+    let preview = render_preview(
+        &scan.level0,
+        &IccProfile::srgb(),
+        &doc,
+        &Develop::build(&doc, scan.level0.channels),
+        256,
+    )
+    .unwrap();
 
     // Draw it with the overlay on the shared cache, twice, then plain.
     let marked = r
@@ -2095,6 +2167,13 @@ fn the_overlay_never_leaks_into_other_tiles_or_exports() {
     let mut rows_after = vec![0.0f32; 400 * 600 * 3];
     r.working_rows(&doc, 0, 400, &mut rows_after).unwrap();
     assert_eq!(rows_after, rows);
-    let preview_after = render_preview(&scan.level0, &IccProfile::srgb(), &doc, 256).unwrap();
+    let preview_after = render_preview(
+        &scan.level0,
+        &IccProfile::srgb(),
+        &doc,
+        &Develop::build(&doc, scan.level0.channels),
+        256,
+    )
+    .unwrap();
     assert_eq!(preview_after, preview);
 }

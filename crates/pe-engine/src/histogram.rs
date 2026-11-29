@@ -212,9 +212,9 @@ impl Renderer {
     ) -> Result<Histograms, EngineError> {
         let raster = self.level(level)?;
         let (width, height) = (raster.width, raster.height);
-        let stage = self.tone_stage(&doc.tone);
+        let develop = self.develop(doc);
         let ch = usize::from(self.channels());
-        let out_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
+        let out_ch = usize::from(develop.out_channels());
         let gains = doc.tone.gains_before_levels(self.channels());
         let balanced_needed = with_levels_input && gains != [1.0; 3];
         // Where Levels does something and something comes after it, the
@@ -232,26 +232,41 @@ impl Renderer {
         let mut picture = Histogram::empty();
         let mut levels_input = Histogram::empty();
         let mut curves_input = Histogram::empty();
-        // One tile's toned and balanced values, used again for each tile.
+        // One tile's converted, toned and balanced values, used again for
+        // each tile.
+        let mut converted = Vec::new();
         let mut toned = Vec::new();
         let mut balanced = Vec::new();
         let mut levelled = Vec::new();
         for ty in 0..height.div_ceil(TILE) {
             for tx in 0..width.div_ceil(TILE) {
-                let tile = self.working_tile(doc, TileId { level, tx, ty })?;
-                let pixels: &[f32] = match &stage {
-                    Some(stage) => {
-                        toned.resize(tile.len() / ch * out_ch, 0.0);
-                        match from_pass {
-                            true => {
-                                levelled.resize(tile.len(), 0.0);
-                                stage.apply_with_curves_input(&tile, &mut toned, &mut levelled);
-                            }
-                            false => stage.apply(&tile, &mut toned),
+                let cached = self.working_tile(doc, TileId { level, tx, ty })?;
+                // The conversion first (a raw negative's scanner values
+                // become the positive; any other scan's tile is as it is),
+                // then exactly what stage 2 did, on the converted values.
+                let tile: &[f32] = if !develop.is_converting() {
+                    &cached
+                } else {
+                    converted.resize(cached.len(), 0.0);
+                    develop.convert(&cached, &mut converted);
+                    &converted
+                };
+                let pixels: &[f32] = if develop.has_tone() {
+                    toned.resize(tile.len() / ch * out_ch, 0.0);
+                    match from_pass {
+                        true => {
+                            levelled.resize(tile.len(), 0.0);
+                            develop.apply_converted_with_curves_input(
+                                tile,
+                                &mut toned,
+                                &mut levelled,
+                            );
                         }
-                        &toned
+                        false => develop.apply_converted(tile, &mut toned),
                     }
-                    None => &tile,
+                    &toned
+                } else {
+                    tile
                 };
                 picture.count(pixels, out_ch);
                 if with_levels_input {
@@ -265,7 +280,7 @@ impl Renderer {
                         );
                         &balanced
                     } else {
-                        &tile
+                        tile
                     };
                     levels_input.count(before_levels, ch);
                     if from_pass {

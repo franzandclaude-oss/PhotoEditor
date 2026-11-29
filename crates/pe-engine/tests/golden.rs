@@ -26,9 +26,9 @@ mod common;
 use common::{MIB, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry, InputProfileChoice,
-    Levels, Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache, Tone, classify,
-    export, render_preview, resolve_input_profile,
+    Destination, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry,
+    InputProfileChoice, Levels, Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache,
+    Tone, classify, export, render_preview, resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
@@ -726,7 +726,14 @@ fn identity_outputs(
 
     // The stored preview, from the smallest level.
     let (input, _) = renderer.effective_input_profile(&doc).unwrap();
-    let (pw, ph, rgb) = render_preview(&scan.smallest_level(), &input, &doc, 256).unwrap();
+    let (pw, ph, rgb) = render_preview(
+        &scan.smallest_level(),
+        &input,
+        &doc,
+        &Develop::build(&doc, scan.smallest_level().channels),
+        256,
+    )
+    .unwrap();
     let mut preview = Vec::new();
     preview.extend_from_slice(&pw.to_le_bytes());
     preview.extend_from_slice(&ph.to_le_bytes());

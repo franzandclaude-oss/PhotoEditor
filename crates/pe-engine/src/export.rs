@@ -4,7 +4,7 @@
 use crate::error::name_of;
 use crate::install::{Left, NotPlaced, Placed, move_no_replace, put_in_place};
 use crate::source::{SourceStamp, stamp_at};
-use crate::{EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory, ToneStage};
+use crate::{Develop, EditDoc, EngineError, Progress, Renderer, Resizer, Scan, ScanMemory};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -289,9 +289,11 @@ pub fn resolve_output_profile(
         OutputProfile::Source => match &scan.meta.icc {
             // A toned grey scan (call C3).
             _ if scan_gray && !source_is_gray(scan, doc) => IccProfile::adobe_rgb(),
-            Some(bytes) => IccProfile::from_bytes(bytes)?,
-            None if scan_gray => IccProfile::gray_gamma22(),
-            None => IccProfile::adobe_rgb(),
+            // A raw negative has no profile of its own (stage 3): whatever
+            // is embedded is not read, so it cannot fail the export.
+            Some(bytes) if !doc.is_raw_negative() => IccProfile::from_bytes(bytes)?,
+            _ if scan_gray => IccProfile::gray_gamma22(),
+            _ => IccProfile::adobe_rgb(),
         },
         OutputProfile::Srgb => IccProfile::srgb(),
         OutputProfile::AdobeRgb => IccProfile::adobe_rgb(),
@@ -476,7 +478,7 @@ pub fn export_hooked(
     let (src_w, src_h) = doc.geometry.output_size(level.width, level.height);
     let resolved = check_export(spec, scan, doc)?;
     let profile = resolve_output_profile(spec, scan, doc)?;
-    let stage = renderer.tone_stage(&doc.tone);
+    let develop = renderer.develop(doc);
     // What is at `dest` now. It must be what the user agreed to when
     // choosing the name (S2-F1): an export may wait in a queue, and the
     // file there may have changed meanwhile. A file agreed to and since
@@ -520,7 +522,7 @@ pub fn export_hooked(
         ppi,
         file,
         (src_w, src_h, level.channels),
-        stage.as_deref(),
+        &develop,
         p,
     );
     match written {
@@ -782,8 +784,9 @@ fn random(attempt: u64) -> u64 {
 }
 
 /// Renders, tones, resizes, converts and writes every row into `file`,
-/// then flushes and syncs it. `stage` is the document's tone, `None` when
-/// it does nothing.
+/// then flushes and syncs it. `develop` is the document's conversion and
+/// tone: the rows the renderer gives are cached values, and it finishes
+/// them.
 #[allow(clippy::too_many_arguments)]
 fn write_pixels(
     renderer: &Renderer,
@@ -795,13 +798,13 @@ fn write_pixels(
     ppi: Option<f32>,
     file: std::fs::File,
     (src_w, src_h, scan_ch): (u32, u32, u8),
-    stage: Option<&ToneStage>,
+    develop: &Develop,
     p: &Progress,
 ) -> Result<(), EngineError> {
     let out_ch = resolved.out_channels;
     let (out_w, out_h) = (resolved.width, resolved.height);
-    // Channels after tone: what is resized and converted.
-    let src_ch = stage.map_or(scan_ch, ToneStage::out_channels);
+    // Channels after the develop: what is resized and converted.
+    let src_ch = develop.out_channels();
     let ch = |n: u8| if n == 1 { Ch::Gray } else { Ch::Rgb };
     let to_out = FromWorking::new(profile, ch(src_ch), ch(out_ch))?;
     let mut resizer = Resizer::new(src_w, src_h, out_w, out_h, src_ch)?;
@@ -847,14 +850,14 @@ fn write_pixels(
                 let mut band = buffer(rows as usize * working_len)?;
                 band.resize(rows as usize * working_len, 0.0);
                 renderer.working_rows(doc, y, rows, &mut band)?;
-                // Tone, in design order before the resize, in parallel
-                // (A10).
-                let Some(stage) = stage else {
+                // Conversion and tone, in design order before the resize,
+                // in parallel (A10).
+                if develop.is_identity() {
                     return Ok(band);
-                };
+                }
                 let mut toned = buffer(rows as usize * row_len)?;
                 toned.resize(rows as usize * row_len, 0.0);
-                stage.apply(&band, &mut toned);
+                develop.apply(&band, &mut toned);
                 Ok(toned)
             })
             .collect();

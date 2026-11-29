@@ -32,6 +32,11 @@ pub enum Notice {
 /// A profile that cannot be read, or that is not of the scan's kind (an RGB
 /// profile for a grey scan or the reverse), is an error; this includes the
 /// embedded one. Nothing is swapped in silently.
+///
+/// **A raw negative has no input profile** (stage 3, Task 5): its tiles are
+/// the scanner's own values, whatever profile is embedded or chosen, so
+/// nothing about the profile can fail it. It is given the linear profile of
+/// its kind, which nothing draws from; the notice is as before.
 pub fn resolve_input_profile(
     meta: &ScanMeta,
     channels: Channels,
@@ -46,10 +51,17 @@ pub fn resolve_input_profile(
         }
     };
 
+    if doc.film.scan_type == ScanType::RawNegative {
+        let notice = (meta.icc.is_none() && doc.input_profile == InputProfileChoice::Auto)
+            .then_some(Notice::RawNegativeNotConverted);
+        return Ok((linear(), notice));
+    }
+
     let (profile, notice) = match &doc.input_profile {
         InputProfileChoice::Auto => match (&meta.icc, doc.film.scan_type) {
             (Some(bytes), _) => (IccProfile::from_bytes(bytes)?, None),
-            (None, ScanType::RawNegative) => (linear(), Some(Notice::RawNegativeNotConverted)),
+            // Returned above.
+            (None, ScanType::RawNegative) => (linear(), None),
             (None, ScanType::RawPositive) => (linear(), Some(Notice::AssumedLinearAdobeRgb)),
             (None, ScanType::DevelopedPositive) if gray => {
                 (IccProfile::gray_gamma22(), Some(Notice::AssumedGrayGamma22))

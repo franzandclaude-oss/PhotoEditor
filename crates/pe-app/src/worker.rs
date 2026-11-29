@@ -45,9 +45,10 @@ use pe_color::IccProfile;
 use pe_engine::{
     Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, Histogram,
     InputProfileChoice, Linearizer, LoadHooks, Notice, Overlay, Progress, Renderer, Reservation,
-    Scan, ScanHeader, ScanMemory, ScreenPath, SourceFile, SourceStamp, TileCache, TileId,
-    ToneTrace, build_reduced, can_keep_old, destination_now, export, hash_source, load_scan_hooked,
-    reduced_bytes_needed, resolve_effective_input_profile, scan_bytes_needed,
+    SCANNER_LINEAR, Scan, ScanHeader, ScanMemory, ScanType, ScreenPath, SourceFile, SourceStamp,
+    TileCache, TileId, ToneTrace, build_reduced, can_keep_old, destination_now, export,
+    hash_source, load_scan_hooked, reduced_bytes_needed, resolve_effective_input_profile,
+    scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -922,7 +923,8 @@ impl Worker {
                 let cancel = replace_running(&self.shared.rebuild);
                 let shared = Arc::clone(&self.shared);
                 self.shared.jobs.spawn(move || {
-                    let result = rebuild(&shared, photo, &scan, &profile, &cancel);
+                    let raw_negative = key.1 == ScanType::RawNegative;
+                    let result = rebuild(&shared, photo, &scan, &profile, raw_negative, &cancel);
                     // Level 0 is let go before anything is reported.
                     drop(scan);
                     if !cancel.load(Ordering::SeqCst) {
@@ -1511,7 +1513,10 @@ fn run_load(
     // renderer applies the same rule, so what opens can also be drawn.
     let (profile, notice, _) =
         resolve_effective_input_profile(&header.meta, channels, state.doc()).map_err(text)?;
-    let lin = Linearizer::from_profile(&profile);
+    // A raw negative's levels are averaged as whole scanner steps, whatever
+    // profile is embedded or chosen: it has no input profile.
+    let raw_negative = state.doc().is_raw_negative();
+    let lin = linearizer_for(&profile, raw_negative);
 
     // Everything the load will allocate is granted here, before the first
     // buffer, so it can never be refused part-way through.
@@ -1538,7 +1543,7 @@ fn run_load(
         &mut src,
         opened,
         &lin,
-        profile.hash(),
+        built_for(&profile, raw_negative),
         grant,
         &progress,
         &hooks,
@@ -1697,12 +1702,33 @@ fn verify_scan(
     }
 }
 
+/// How the reduced levels are averaged: through the profile's curves, or
+/// for a raw negative (which has no input profile) as whole scanner steps.
+fn linearizer_for(profile: &IccProfile, raw_negative: bool) -> Linearizer {
+    if raw_negative {
+        Linearizer::identity()
+    } else {
+        Linearizer::from_profile(profile)
+    }
+}
+
+/// What the reduced levels are said to be built for: the profile's hash, or
+/// for a raw negative [`SCANNER_LINEAR`], the same whatever the profile.
+fn built_for(profile: &IccProfile, raw_negative: bool) -> u64 {
+    if raw_negative {
+        SCANNER_LINEAR
+    } else {
+        profile.hash()
+    }
+}
+
 /// New reduced levels for `scan`, from level 0 in memory.
 fn rebuild(
     shared: &Shared,
     photo: PhotoId,
     scan: &Scan,
     profile: &IccProfile,
+    raw_negative: bool,
     cancel: &AtomicBool,
 ) -> Result<Rebuilt, String> {
     shared.before_job(JobKind::Rebuild, photo)?;
@@ -1721,13 +1747,19 @@ fn rebuild(
         .mem
         .reserve(needed)
         .ok_or_else(|| too_large(needed))?;
-    let lin = Linearizer::from_profile(profile);
+    let lin = linearizer_for(profile, raw_negative);
     let progress = Progress {
         report: &|_| {},
         cancel,
     };
-    let reduced = build_reduced(level0, &lin, profile.hash(), grant, &progress)
-        .map_err(|err| err.to_string())?;
+    let reduced = build_reduced(
+        level0,
+        &lin,
+        built_for(profile, raw_negative),
+        grant,
+        &progress,
+    )
+    .map_err(|err| err.to_string())?;
     let scan = scan.with_reduced(reduced);
     let renderer = Arc::new(Renderer::new(scan.clone(), Arc::clone(&shared.cache)));
     Ok(Rebuilt { scan, renderer })
@@ -3252,6 +3284,37 @@ mod tests {
         assert_eq!(h.mem.used(), needed(&path) + reduced_bytes);
         drop(photo);
         assert_eq!(h.mem.used(), needed(&path));
+    }
+
+    /// A raw negative has no input profile: it is loaded, and its levels
+    /// rebuilt, as whole scanner steps (the identity linearizer) and said to
+    /// be built for the scanner's values, whatever profile is chosen.
+    #[test]
+    fn a_raw_negative_is_loaded_and_rebuilt_as_scanner_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neg.tif");
+        std::fs::write(&path, pe_testkit::hdri_raw(1100, 700)).unwrap();
+        let mut h = Harness::new(64 * MIB);
+        let photo = h.open(1, &path);
+        assert_eq!(photo.state.doc().film.scan_type, ScanType::RawNegative);
+        assert_eq!(photo.scan.reduced.built_for, SCANNER_LINEAR);
+        assert!(photo.scan.level_count() > 1);
+
+        h.worker
+            .submit(rebuild_job(&photo, 1, &IccProfile::adobe_rgb()));
+        let (_, result) = h.rebuilt();
+        let rebuilt = result.unwrap();
+        assert_eq!(rebuilt.scan.reduced.built_for, SCANNER_LINEAR);
+        // The same whole-step levels either way.
+        for (a, b) in photo
+            .scan
+            .reduced
+            .levels
+            .iter()
+            .zip(&rebuilt.scan.reduced.levels)
+        {
+            assert_eq!(a.samples, b.samples);
+        }
     }
 
     #[test]

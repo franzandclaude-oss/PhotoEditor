@@ -15,6 +15,7 @@ mod bounded;
 mod cache;
 mod classify;
 mod convert;
+mod develop;
 mod doc;
 mod error;
 mod export;
@@ -35,13 +36,14 @@ mod source;
 mod tone;
 
 pub use bounded::bounded;
-pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
+pub use cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use convert::{
     BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, ConversionPlan,
     ConversionTrace, DENSITY_MAX, HEADROOM, MIN_SPAN, RANGE, REACH_SLACK, RECIPE, U_MAX, U_MIN,
     V_FLOOR, reference_channel,
 };
+pub use develop::Develop;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
 pub use export::{
@@ -59,7 +61,9 @@ pub use linearize::Linearizer;
 pub use memory::{Reservation, ScanMemory, scan_budget};
 pub use pyramid::{Reduced, build_reduced, level_dims, reduced_bytes_needed, scan_bytes_needed};
 pub use raster::{Raster, ch_of, channel_count};
-pub use render::{DisplayTile, GUTTER, Overlay, RenderStats, Renderer, ScreenPath, render_preview};
+pub use render::{
+    DisplayTile, GUTTER, Overlay, RenderStats, Renderer, SampleProducts, ScreenPath, render_preview,
+};
 pub use resize::Resizer;
 pub use scan::{
     LoadHooks, Progress, Scan, level_for, load_scan, load_scan_hooked, peek_meta, quick_preview,

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 mod plan;
 mod reference;
 
+pub(crate) use plan::adobe_to_working;
 pub use plan::{ConversionPlan, ConversionTrace};
 pub use reference::{HEADROOM, RANGE, U_MAX, U_MIN, reference_channel};
 

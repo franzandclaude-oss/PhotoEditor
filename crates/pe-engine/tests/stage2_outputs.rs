@@ -16,9 +16,9 @@ mod common;
 use common::{MIB, bw_tone, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry, InputProfileChoice,
-    Levels, Linearizer, OutputProfile, Renderer, ScanMemory, TileCache, Tone, classify, export,
-    render_preview,
+    Destination, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry,
+    InputProfileChoice, Levels, Linearizer, OutputProfile, Renderer, ScanMemory, TileCache, Tone,
+    classify, export, render_preview,
 };
 use pe_engine::{FilmKind, FilmSetup, ScanType};
 use pe_io::Channels;
@@ -257,7 +257,14 @@ fn outputs(case: &Case, (width, height): (u32, u32)) -> Vec<(String, String)> {
 
     // The stored preview, from the smallest level.
     let (input, _) = renderer.effective_input_profile(&doc).unwrap();
-    let (pw, ph, rgb) = render_preview(&scan.smallest_level(), &input, &doc, 256).unwrap();
+    let (pw, ph, rgb) = render_preview(
+        &scan.smallest_level(),
+        &input,
+        &doc,
+        &Develop::build(&doc, scan.smallest_level().channels),
+        256,
+    )
+    .unwrap();
     let mut preview = Vec::new();
     preview.extend_from_slice(&pw.to_le_bytes());
     preview.extend_from_slice(&ph.to_le_bytes());

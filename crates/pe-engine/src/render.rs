@@ -3,20 +3,22 @@
 //!
 //! Float data exists only per tile or per row band, never for a whole image.
 
-use crate::cache::{CacheKey, TILE, TileCache, TileId};
+use crate::cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Geometry;
 use crate::histogram::clipped;
 use crate::input_profile::resolve_effective_input_profile;
-use crate::tone::encode::encode_f64;
-use crate::{EngineError, Raster, Scan, Tone, ToneStage, ToneTrace};
+use crate::{
+    Conversion, ConversionPlan, ConversionTrace, Develop, EngineError, Raster, Scan, Tone,
+    ToneStage, ToneTrace,
+};
 use pe_color::{Ch, FastDisplay, FromWorking, IccProfile, Refusal, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Rows of a display tile drawn together on one thread.
 const BAND_ROWS: usize = 32;
@@ -31,6 +33,13 @@ const REMEMBERED_PROFILES: usize = 4;
 /// (B2).
 const REMEMBERED_STAGES: usize = 2;
 
+/// How many finished conversion plans a renderer keeps: two, for before and
+/// after, as for tone stages.
+const REMEMBERED_PLANS: usize = 2;
+
+/// How many built develops a renderer keeps.
+const REMEMBERED_DEVELOPS: usize = 2;
+
 /// Counters for tests.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +50,9 @@ pub struct RenderStats {
     pub transforms_built: u64,
     /// Tone stages built.
     pub tone_stages_built: u64,
+    /// Conversion plans built (builds, not inserts: a plan built once for
+    /// many tiles counts once).
+    pub conversion_plans_built: u64,
 }
 
 /// Which way a display tile's colours go to the screen (Task 9).
@@ -88,6 +100,21 @@ const CLIPPED_SHADOW: [u8; 3] = [0, 0, 255];
 /// The largest radius [`Renderer::sample`] takes: a square of 65 × 65.
 pub const MAX_SAMPLE_RADIUS: u32 = 32;
 
+/// What one sample gives (see [`Renderer::sample_both`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SampleProducts {
+    /// The mean of the converted pixels of the square, traced through the
+    /// tone stage: for the Levels, Curves and Balance eyedroppers.
+    pub tone: ToneTrace,
+    /// The mean of the cached values over the square (the scanner's own,
+    /// for a raw negative; working values for any other scan), one value per
+    /// channel, the rest 0: for the base, black and white eyedroppers.
+    pub scanner: [f32; 3],
+    /// The conversion's working of `scanner`; `None` when there is no
+    /// conversion.
+    pub conversion: Option<ConversionTrace>,
+}
+
 /// A finished tile for the screen: RGBA, 8 bits, in the display profile.
 ///
 /// `width` × `height` is the tile's own area. `rgba` holds
@@ -122,6 +149,101 @@ struct BuiltStage {
     stage: Arc<ToneStage>,
 }
 
+/// A develop built for a document's conversion and tone, and the channels
+/// and kind of scan it was built for.
+#[derive(Debug)]
+struct BuiltDevelop {
+    raw_negative: bool,
+    conversion: Option<Conversion>,
+    tone: Tone,
+    channels: u8,
+    develop: Arc<Develop>,
+}
+
+/// What a plan is waiting for: the slot a plan is built into, filled
+/// once, by the thread that put the slot there. Holds `None` if the build
+/// gave nothing.
+type PlanSlot = Arc<OnceLock<Option<Arc<ConversionPlan>>>>;
+
+/// A conversion plan, finished or being built, under the conversion and
+/// channels it is for.
+#[derive(Debug)]
+struct PlanEntry {
+    conversion: Conversion,
+    channels: u8,
+    slot: PlanSlot,
+}
+
+impl PlanEntry {
+    fn finished(&self) -> bool {
+        self.slot.get().is_some()
+    }
+}
+
+/// Fills the slot of a plan being built when it goes out of scope, even if
+/// the build panicked: whoever waits on the slot is let go (with nothing)
+/// and the entry is taken out, so a failed build is built again by the next
+/// asker and nothing waits for ever.
+struct PlanBuild<'a> {
+    plans: &'a Mutex<Vec<PlanEntry>>,
+    slot: PlanSlot,
+}
+
+impl PlanBuild<'_> {
+    fn finish(self, built: Option<Arc<ConversionPlan>>) {
+        // Fill first, so waiters wake; a `None` is then taken out.
+        let _ = self.slot.set(built);
+    }
+}
+
+impl Drop for PlanBuild<'_> {
+    fn drop(&mut self) {
+        let _ = self.slot.set(None);
+        if matches!(self.slot.get(), Some(None)) {
+            lock(self.plans).retain(|entry| !Arc::ptr_eq(&entry.slot, &self.slot));
+        }
+    }
+}
+
+/// The values a tile is made from: what the cache holds for the scan.
+enum ToCached<'a> {
+    /// A raw negative's scanner values: `k as f32 / 65535.0`, no profile.
+    Scanner,
+    /// Working-space values through the input profile.
+    Profile(&'a ToWorking),
+}
+
+impl ToCached<'_> {
+    fn apply_u8(&self, src: &[u8], dst: &mut [f32]) {
+        match self {
+            ToCached::Scanner => {
+                for (s, d) in src.iter().zip(dst) {
+                    *d = (u32::from(*s) * 257) as f32 / 65535.0;
+                }
+            }
+            ToCached::Profile(to_working) => to_working.apply_u8(src, dst),
+        }
+    }
+
+    fn apply_u16(&self, src: &[u16], dst: &mut [f32]) {
+        match self {
+            ToCached::Scanner => {
+                for (s, d) in src.iter().zip(dst) {
+                    *d = f32::from(*s) / 65535.0;
+                }
+            }
+            ToCached::Profile(to_working) => to_working.apply_u16(src, dst),
+        }
+    }
+}
+
+/// How the cached values of a scan are made under a document.
+enum Input {
+    /// A raw negative: the scanner's values.
+    Scanner,
+    Profile(IccProfile),
+}
+
 /// Draws one scan. Shares the scan's buffers and the app-wide tile cache,
 /// and keeps its colour transforms: one per input profile and one per
 /// display profile and channel count, built on first use, never per tile;
@@ -137,11 +259,17 @@ pub struct Renderer {
     from_working: Mutex<HashMap<(u64, u8), Arc<FromWorking>>>,
     /// The tone stages used last, the most recent at the end.
     stages: Mutex<Vec<BuiltStage>>,
+    /// The develops used last, the most recent at the end.
+    develops: Mutex<Vec<BuiltDevelop>>,
+    /// The conversion plans, apart from tone: the last two finished, and
+    /// any being built. The most recent at the end.
+    plans: Mutex<Vec<PlanEntry>>,
     /// Whether display tiles may take the fast display path (Task 9).
     fast_display: AtomicBool,
     working_tiles_made: AtomicU64,
     transforms_built: AtomicU64,
     tone_stages_built: AtomicU64,
+    conversion_plans_built: AtomicU64,
 }
 
 impl fmt::Debug for Renderer {
@@ -184,10 +312,13 @@ impl Renderer {
             to_working: Mutex::new(HashMap::new()),
             from_working: Mutex::new(HashMap::new()),
             stages: Mutex::new(Vec::new()),
+            develops: Mutex::new(Vec::new()),
+            plans: Mutex::new(Vec::new()),
             fast_display: AtomicBool::new(true),
             working_tiles_made: AtomicU64::new(0),
             transforms_built: AtomicU64::new(0),
             tone_stages_built: AtomicU64::new(0),
+            conversion_plans_built: AtomicU64::new(0),
         }
     }
 
@@ -197,6 +328,7 @@ impl Renderer {
             working_tiles_made: self.working_tiles_made.load(Ordering::Relaxed),
             transforms_built: self.transforms_built.load(Ordering::Relaxed),
             tone_stages_built: self.tone_stages_built.load(Ordering::Relaxed),
+            conversion_plans_built: self.conversion_plans_built.load(Ordering::Relaxed),
         }
     }
 
@@ -357,21 +489,170 @@ impl Renderer {
         Some(stage)
     }
 
-    /// Working-space tile in *source* orientation: `id` addresses the grid
-    /// of the unturned level. Cached under the full [`CacheKey`] (scan,
-    /// input profile, reduced levels, tile).
-    pub fn working_tile(&self, doc: &EditDoc, id: TileId) -> Result<Arc<[f32]>, EngineError> {
-        let profile = self.input_profile(doc)?;
-        self.working_tile_in(&profile, id)
+    /// The develop for `doc` on this scan: the conversion (for a raw
+    /// negative, when it is set and on), then the tone. The last two are
+    /// kept, as tone stages are (B2). Every way a cached value becomes a
+    /// finished one goes through this: the screen's tiles, exports, the
+    /// histogram and the samples.
+    ///
+    /// A raw negative with no conversion, or with it off, is developed by
+    /// the Adobe RGB to working matrix alone, so it shows as the negative
+    /// stage 2 showed, with the tone still on. A scan that is not a raw
+    /// negative has no conversion or matrix at all: its develop is its tone
+    /// stage, and its output is stage 2's, bit for bit.
+    ///
+    /// Takes no lock while it builds or waits (see
+    /// [`Renderer::conversion_plan`]).
+    pub fn develop(&self, doc: &EditDoc) -> Arc<Develop> {
+        let channels = self.channels();
+        let raw_negative = doc.is_raw_negative();
+        // A conversion counts only on a raw negative, and only when on.
+        let conversion = doc
+            .conversion
+            .as_ref()
+            .filter(|conv| raw_negative && conv.on)
+            .cloned();
+        let same = |d: &BuiltDevelop| {
+            d.channels == channels
+                && d.raw_negative == raw_negative
+                && d.conversion == conversion
+                && d.tone == doc.tone
+        };
+        {
+            let mut develops = lock(&self.develops);
+            if let Some(at) = develops.iter().position(same) {
+                let used = develops.remove(at);
+                let develop = Arc::clone(&used.develop);
+                develops.push(used);
+                return develop;
+            }
+        }
+        // Built with no lock held: the plan may have to be waited for.
+        let plan = conversion
+            .as_ref()
+            .and_then(|conv| self.conversion_plan(conv, channels));
+        let tone = self.tone_stage(&doc.tone);
+        let matrix = Develop::matrix_for(doc, channels, plan.is_some());
+        let develop = Arc::new(Develop::new(plan, matrix, tone, channels));
+        let mut develops = lock(&self.develops);
+        // Another thread may have built the same develop meanwhile.
+        if let Some(at) = develops.iter().position(same) {
+            let used = develops.remove(at);
+            let develop = Arc::clone(&used.develop);
+            develops.push(used);
+            return develop;
+        }
+        if develops.len() >= REMEMBERED_DEVELOPS {
+            develops.remove(0);
+        }
+        develops.push(BuiltDevelop {
+            raw_negative,
+            conversion,
+            tone: doc.tone.clone(),
+            channels,
+            develop: Arc::clone(&develop),
+        });
+        develop
     }
 
-    fn working_tile_in(&self, profile: &IccProfile, id: TileId) -> Result<Arc<[f32]>, EngineError> {
+    /// The conversion plan for `conv` on a scan of `channels` channels,
+    /// cached on its own, apart from tone: the last two are kept, so a tone
+    /// edit never rebuilds a plan. `None` when the conversion is off.
+    ///
+    /// **Locks.** Nothing parallel runs, and nothing waits on parallel
+    /// work, while a lock is held: a tile thread waiting on rayon takes up
+    /// other tile jobs, one of which could want the same lock on the same
+    /// thread. The cache is looked in under its lock. On a miss the first
+    /// thread puts an in-flight slot in, releases the lock, builds the plan
+    /// on its own thread (sequentially, no rayon) and fills the slot. A
+    /// thread that wants the same plan meanwhile takes the slot, releases
+    /// the lock and waits on the slot, plainly, so it picks up no other job.
+    /// A plan is therefore built once, not once per thread drawing. A build
+    /// that gives nothing (or panics) takes its slot out, and the next
+    /// asker builds.
+    ///
+    /// `conv` must be valid (`Conversion::make_valid`), as the one in a
+    /// document is. Checked in debug builds.
+    fn conversion_plan(&self, conv: &Conversion, channels: u8) -> Option<Arc<ConversionPlan>> {
+        if !conv.on || !matches!(channels, 1 | 3) {
+            return None;
+        }
+        debug_assert!(conv.validate().is_ok(), "an invalid conversion: {conv:?}");
+        let (slot, mine) = {
+            let mut plans = lock(&self.plans);
+            if let Some(at) = plans
+                .iter()
+                .position(|p| p.channels == channels && p.conversion == *conv)
+            {
+                let entry = plans.remove(at);
+                let slot = Arc::clone(&entry.slot);
+                plans.push(entry);
+                (slot, false)
+            } else {
+                // Room for the new one: the finished plans kept are the
+                // last two, counting it; those being built stay.
+                while plans.iter().filter(|p| p.finished()).count() >= REMEMBERED_PLANS {
+                    if let Some(oldest) = plans.iter().position(PlanEntry::finished) {
+                        plans.remove(oldest);
+                    }
+                }
+                let slot: PlanSlot = Arc::new(OnceLock::new());
+                plans.push(PlanEntry {
+                    conversion: conv.clone(),
+                    channels,
+                    slot: Arc::clone(&slot),
+                });
+                (slot, true)
+            }
+        };
+        if !mine {
+            return slot.wait().clone();
+        }
+        let guard = PlanBuild {
+            plans: &self.plans,
+            slot,
+        };
+        let built = ConversionPlan::new(conv, channels);
+        self.conversion_plans_built.fetch_add(1, Ordering::Relaxed);
+        guard.finish(built.clone());
+        built
+    }
+
+    /// What the cached values of this scan are made through under `doc`: a
+    /// raw negative's own values, whatever profile is embedded or chosen
+    /// (so a bad profile never fails its tiles), or the input profile.
+    fn input(&self, doc: &EditDoc) -> Result<Input, EngineError> {
+        if doc.is_raw_negative() {
+            Ok(Input::Scanner)
+        } else {
+            self.input_profile(doc).map(Input::Profile)
+        }
+    }
+
+    /// The tile of cached values in *source* orientation: `id` addresses the
+    /// grid of the unturned level. Cached under the full [`CacheKey`] (scan,
+    /// input, reduced levels, tile).
+    ///
+    /// For most scans these are working-space values through the input
+    /// profile. For a raw negative they are the scanner's own values, `k as
+    /// f32 / 65535.0` for the 16-bit step `k` (`k × 257` for 8 bits), with
+    /// no colour transform, under [`SCANNER_LINEAR`]: only a [`Develop`]
+    /// turns them into working values.
+    pub fn working_tile(&self, doc: &EditDoc, id: TileId) -> Result<Arc<[f32]>, EngineError> {
+        let input = self.input(doc)?;
+        self.cached_tile_in(&input, id)
+    }
+
+    fn cached_tile_in(&self, input: &Input, id: TileId) -> Result<Arc<[f32]>, EngineError> {
         let level = self.level(id.level)?;
         let (x0, y0, w, h) =
             tile_rect(level.width, level.height, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
         let key = CacheKey {
             scan: self.scan.id,
-            input: profile.hash(),
+            input: match input {
+                Input::Scanner => SCANNER_LINEAR,
+                Input::Profile(profile) => profile.hash(),
+            },
             reduced: match id.level {
                 0 => 0,
                 _ => self.scan.reduced.built_for,
@@ -379,7 +660,14 @@ impl Renderer {
             id,
         };
         self.cache.get_or_insert(key, || {
-            let to_working = self.to_working(profile)?;
+            let transform = match input {
+                Input::Scanner => None,
+                Input::Profile(profile) => Some(self.to_working(profile)?),
+            };
+            let to_cached = match &transform {
+                Some(to_working) => ToCached::Profile(to_working),
+                None => ToCached::Scanner,
+            };
             self.working_tiles_made.fetch_add(1, Ordering::Relaxed);
             let ch = usize::from(level.channels);
             let row_len = w as usize * ch;
@@ -390,8 +678,8 @@ impl Renderer {
             };
             for (y, out) in tile.chunks_exact_mut(row_len).enumerate() {
                 match &level.samples {
-                    Samples::U8(s) => to_working.apply_u8(&s[source_row(y)], out),
-                    Samples::U16(s) => to_working.apply_u16(&s[source_row(y)], out),
+                    Samples::U8(s) => to_cached.apply_u8(&s[source_row(y)], out),
+                    Samples::U16(s) => to_cached.apply_u16(&s[source_row(y)], out),
                 }
             }
             Ok(Arc::from(tile))
@@ -457,11 +745,13 @@ impl Renderer {
     /// The average of a (2r+1)² square around (`x`, `y`) in output
     /// coordinates at `level`, traced through the tone stage (Task 12): the
     /// pixel's perceptual values at Levels' input, at Curves' input and at
-    /// the end. The linear working values are averaged first, then traced
-    /// once. Where the square runs off the picture it is the part that
-    /// exists; a point off the picture is taken as the nearest on it.
-    /// `radius` is at most [`MAX_SAMPLE_RADIUS`]. On one thread, from the
-    /// cached working tiles; nothing is made larger than a tile.
+    /// the end. This is [`Renderer::sample_both`]'s tone product: each pixel
+    /// of the square is converted (a raw negative's conversion, if it has
+    /// one), the converted values are averaged, and the mean is traced once.
+    /// Where the square runs off the picture it is the part that exists; a
+    /// point off the picture is taken as the nearest on it. `radius` is at
+    /// most [`MAX_SAMPLE_RADIUS`]. On one thread, from the cached tiles;
+    /// nothing is made larger than a tile.
     pub fn sample(
         &self,
         doc: &EditDoc,
@@ -470,6 +760,26 @@ impl Renderer {
         y: u32,
         radius: u32,
     ) -> Result<ToneTrace, EngineError> {
+        self.sample_both(doc, level, x, y, radius)
+            .map(|products| products.tone)
+    }
+
+    /// [`Renderer::sample`], and the scanner product too (stage 3, "Two
+    /// sample products"). Averaging scanner values and then converting is
+    /// not the average of the converted picture, so there are two:
+    ///
+    /// - for the base, black and white eyedroppers, the mean of the cached
+    ///   (scanner) values over the square, and its conversion trace;
+    /// - for the Levels, Curves and Balance eyedroppers, the mean of each
+    ///   pixel converted, traced through the tone stage.
+    pub fn sample_both(
+        &self,
+        doc: &EditDoc,
+        level: u8,
+        x: u32,
+        y: u32,
+        radius: u32,
+    ) -> Result<SampleProducts, EngineError> {
         let raster = self.level(level)?;
         let (src_w, src_h) = (raster.width, raster.height);
         let geometry = &doc.geometry;
@@ -481,11 +791,13 @@ impl Renderer {
         let (x, y) = (x.min(out_w - 1), y.min(out_h - 1));
         let (x0, x1) = (x.saturating_sub(radius), (x + radius).min(out_w - 1));
         let (y0, y1) = (y.saturating_sub(radius), (y + radius).min(out_h - 1));
-        let profile = self.input_profile(doc)?;
+        let input = self.input(doc)?;
+        let develop = self.develop(doc);
         let ch = usize::from(raster.channels);
-        let mut sum = [0.0f64; 3];
+        let mut scanner_sum = [0.0f64; 3];
+        let mut working_sum = [0.0f64; 3];
         let mut count = 0u32;
-        // The working tile last read: a square mostly lies in one.
+        // The cached tile last read: a square mostly lies in one.
         let mut held: Option<(u32, u32, Arc<[f32]>)> = None;
         for oy in y0..=y1 {
             for ox in x0..=x1 {
@@ -494,43 +806,34 @@ impl Renderer {
                 let tile = match &held {
                     Some((hx, hy, tile)) if (*hx, *hy) == (tx, ty) => Arc::clone(tile),
                     _ => {
-                        let tile = self.working_tile_in(&profile, TileId { level, tx, ty })?;
+                        let tile = self.cached_tile_in(&input, TileId { level, tx, ty })?;
                         held = Some((tx, ty, Arc::clone(&tile)));
                         tile
                     }
                 };
                 let tile_w = TILE.min(src_w - tx * TILE);
                 let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
-                for (total, value) in sum.iter_mut().zip(&tile[at..at + ch]) {
-                    *total += f64::from(*value);
+                let cached = &tile[at..at + ch];
+                let mut converted = [0.0f32; 3];
+                develop.convert(cached, &mut converted[..ch]);
+                for c in 0..ch {
+                    scanner_sum[c] += f64::from(cached[c]);
+                    working_sum[c] += f64::from(converted[c]);
                 }
                 count += 1;
             }
         }
-        let mut average = [0.0f32; 3];
-        for (a, total) in average.iter_mut().zip(sum).take(ch) {
-            *a = (total / f64::from(count.max(1))) as f32;
+        let n = f64::from(count.max(1));
+        let mut scanner = [0.0f32; 3];
+        let mut working = [0.0f32; 3];
+        for c in 0..ch {
+            scanner[c] = (scanner_sum[c] / n) as f32;
+            working[c] = (working_sum[c] / n) as f32;
         }
-        Ok(match self.tone_stage(&doc.tone) {
-            Some(stage) => stage.trace(&average[..ch]),
-            // Nothing counts: what is seen is the pixel encoded.
-            None => {
-                let mut seen = average.map(|v| encode_f64(f64::from(v)) as f32);
-                if ch == 1 {
-                    seen = [seen[0]; 3];
-                }
-                let mut exact = average.map(|v| encode_f64(f64::from(v)));
-                if ch == 1 {
-                    exact = [exact[0]; 3];
-                }
-                ToneTrace {
-                    levels_in: seen,
-                    levels_in_exact: exact,
-                    curves_in: seen,
-                    curves_in_exact: exact,
-                    out: seen,
-                }
-            }
+        Ok(SampleProducts {
+            tone: develop.trace(&working[..ch]),
+            scanner,
+            conversion: develop.trace_scanner(&scanner[..ch]),
         })
     }
 
@@ -560,10 +863,10 @@ impl Renderer {
         let (out_w, out_h) = geometry.output_size(src_w, src_h);
         let (x0, y0, w, h) =
             tile_rect(out_w, out_h, id.tx, id.ty).ok_or(EngineError::OutOfRange)?;
-        let profile = self.input_profile(doc)?;
-        let stage = self.tone_stage(&doc.tone);
+        let input = self.input(doc)?;
+        let develop = self.develop(doc);
         let ch = usize::from(level.channels);
-        let toned_ch = stage.as_ref().map_or(ch, |s| usize::from(s.out_channels()));
+        let toned_ch = usize::from(develop.out_channels());
         let screen = self.screen(display, toned_ch as u8)?;
 
         // The tile and those of its neighbours' pixels that exist.
@@ -583,11 +886,12 @@ impl Renderer {
         for ty in ty_lo..=ty_hi {
             for tx in tx_lo..=tx_hi {
                 let level = id.level;
-                tiles.push(self.working_tile_in(&profile, TileId { level, tx, ty })?);
+                tiles.push(self.cached_tile_in(&input, TileId { level, tx, ty })?);
             }
         }
 
-        // Each row: gather, tone, convert, dither by position in the output.
+        // Each row: gather, develop (convert, tone), convert to the screen,
+        // dither by position in the output.
         // The rows go in bands, drawn on as many threads as are free (so
         // the last tiles of a redraw don't leave cores idle); each band has
         // its own row buffers. Every row is worked out on its own, and the
@@ -597,7 +901,14 @@ impl Renderer {
         let band_len = rw * 3 * BAND_ROWS;
         let draw_band = |(band, rows): (usize, &mut [u8])| {
             let mut working = vec![0.0f32; rw * ch];
-            let mut toned = vec![0.0f32; if stage.is_some() { rw * toned_ch } else { 0 }];
+            let mut toned = vec![
+                0.0f32;
+                if develop.is_identity() {
+                    0
+                } else {
+                    rw * toned_ch
+                }
+            ];
             let mut encoded = vec![0.0f32; rw * 3];
             let first = ry0 + (band * BAND_ROWS) as u32;
             for (oy, rgb) in (first..ry1).zip(rows.chunks_exact_mut(rw * 3)) {
@@ -609,12 +920,11 @@ impl Renderer {
                     let at = ((sy % TILE) * tile_w + sx % TILE) as usize * ch;
                     px.copy_from_slice(&tile[at..at + ch]);
                 }
-                let ready = match &stage {
-                    Some(stage) => {
-                        stage.apply(&working, &mut toned);
-                        &toned
-                    }
-                    None => &working,
+                let ready = if develop.is_identity() {
+                    &working
+                } else {
+                    develop.apply(&working, &mut toned);
+                    &toned
                 };
                 screen.apply(ready, &mut encoded);
                 quantize_u8(&encoded, rgb, rx0, oy, 3);
@@ -662,9 +972,11 @@ impl Renderer {
         Ok((tile, path))
     }
 
-    /// One band of working-space rows in output orientation at level 0, for
-    /// export: rows `y0` to `y0 + rows` of the turned image.
-    /// `out.len() == rows × out_w × channels`.
+    /// One band of rows of cached values in output orientation at level 0,
+    /// for export: rows `y0` to `y0 + rows` of the turned image. Working
+    /// values through the input profile, or for a raw negative the scanner's
+    /// own values, exactly as the cached tiles hold them; a [`Develop`]
+    /// finishes them. `out.len() == rows × out_w × channels`.
     ///
     /// Reads the source directly and does not touch the tile cache, so an
     /// export never evicts the viewer's tiles.
@@ -682,9 +994,15 @@ impl Renderer {
         if !in_range || (rows as usize).checked_mul(row_len) != Some(out.len()) {
             return Err(EngineError::OutOfRange);
         }
-        let profile = self.input_profile(doc)?;
-        let to_working = self.to_working(&profile)?;
-        turned_rows(level, &doc.geometry, &to_working, y0, out);
+        let transform = match self.input(doc)? {
+            Input::Scanner => None,
+            Input::Profile(profile) => Some(self.to_working(&profile)?),
+        };
+        let to_cached = match &transform {
+            Some(to_working) => ToCached::Profile(to_working),
+            None => ToCached::Scanner,
+        };
+        turned_rows(level, &doc.geometry, &to_cached, y0, out);
         Ok(())
     }
 }
@@ -695,16 +1013,16 @@ impl Renderer {
 fn turned_rows(
     level: &Raster,
     geometry: &Geometry,
-    to_working: &ToWorking,
+    to_cached: &ToCached<'_>,
     y0: u32,
     out: &mut [f32],
 ) {
     match &level.samples {
         Samples::U8(s) => turn(s, level, geometry, y0, out, |src, dst| {
-            to_working.apply_u8(src, dst);
+            to_cached.apply_u8(src, dst);
         }),
         Samples::U16(s) => turn(s, level, geometry, y0, out, |src, dst| {
-            to_working.apply_u16(src, dst);
+            to_cached.apply_u16(src, dst);
         }),
     }
 }
@@ -743,24 +1061,35 @@ fn turn<T: Copy + Default>(
 
 /// The small sRGB picture stored in the sidecar, made from one small level.
 /// Needs no `Renderer`, no tile cache and no scan: only the level, the
-/// profile its samples are read with, and the document.
+/// profile its samples are read with, the document and its [`Develop`]
+/// (made with [`Develop::build`], or taken from a `Renderer`).
+///
+/// A raw negative's level is read as the scanner's own values, whatever
+/// `input` is (it is not looked at), as its tiles are.
 ///
 /// Returns width, height and RGB8 in output orientation. The picture is the
-/// turned level with the document's tone, made smaller (never larger) so
-/// that neither side is longer than `max_edge`; pixels are averaged in
-/// linear light, after tone, as an export resizes after tone.
+/// turned level, developed (conversion, then tone), made smaller (never
+/// larger) so that neither side is longer than `max_edge`; pixels are
+/// averaged in linear light, after the develop, as an export resizes after
+/// it.
 pub fn render_preview(
     level: &Raster,
     input: &IccProfile,
     doc: &EditDoc,
+    develop: &Develop,
     max_edge: u32,
 ) -> Result<(u32, u32, Vec<u8>), EngineError> {
     let scan_ch = usize::from(level.channels);
-    let to_working = ToWorking::new(input, ch_of_count(level.channels))?;
-    let stage = ToneStage::new(&doc.tone, level.channels);
-    let ch = stage
-        .as_ref()
-        .map_or(scan_ch, |s| usize::from(s.out_channels()));
+    let transform = if doc.is_raw_negative() {
+        None
+    } else {
+        Some(ToWorking::new(input, ch_of_count(level.channels))?)
+    };
+    let to_cached = match &transform {
+        Some(to_working) => ToCached::Profile(to_working),
+        None => ToCached::Scanner,
+    };
+    let ch = usize::from(develop.out_channels());
     let to_srgb = FromWorking::new(&IccProfile::srgb(), ch_of_count(ch as u8), Ch::Rgb)?;
 
     let geometry = &doc.geometry;
@@ -792,10 +1121,10 @@ pub fn render_preview(
     let mut full_row = vec![0.0f32; full_w as usize * scan_ch];
     let mut toned_row = vec![
         0.0f32;
-        if stage.is_some() {
-            full_w as usize * ch
-        } else {
+        if develop.is_identity() {
             0
+        } else {
+            full_w as usize * ch
         }
     ];
     let mut sum = vec![0.0f32; w as usize * ch];
@@ -806,13 +1135,12 @@ pub fn render_preview(
         // across. One row of floats at a time.
         sum.fill(0.0);
         for (row, row_weight) in rows.pieces() {
-            turned_rows(level, geometry, &to_working, row, &mut full_row);
-            let row_after_tone = match &stage {
-                Some(stage) => {
-                    stage.apply(&full_row, &mut toned_row);
-                    &toned_row
-                }
-                None => &full_row,
+            turned_rows(level, geometry, &to_cached, row, &mut full_row);
+            let row_after_tone = if develop.is_identity() {
+                &full_row
+            } else {
+                develop.apply(&full_row, &mut toned_row);
+                &toned_row
             };
             for (px, columns) in sum.chunks_exact_mut(ch).zip(&across) {
                 for (column, weight) in columns.pieces() {

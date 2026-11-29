@@ -28,12 +28,24 @@ pub fn cache_budget(total_ram_bytes: u64) -> u64 {
     (total_ram_bytes / 8).clamp(256 * MIB, 4096 * MIB)
 }
 
+/// The `input` of a raw negative's tiles: the scanner's own values, `k as
+/// f32 / 65535.0` for the 16-bit step `k` (`k × 257` likewise for 8 bits),
+/// with no colour transform and so no profile (stage 3, Task 5).
+///
+/// A profile's hash is `IccProfile::hash`, a 64-bit FNV-1a of the profile's
+/// bytes; this is "SCANNER" and a zero byte in ASCII, a value no profile
+/// that anyone has hands in has as its hash (the chance for a given file is
+/// 2^-64). Reduced levels built for a raw negative carry it as their
+/// `Reduced::built_for` too: whatever profile is chosen, they are the same.
+pub const SCANNER_LINEAR: u64 = 0x5343_414e_4e45_5200;
+
 /// Everything a cached working tile depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     /// `Scan::id`: these exact pixels, not the heuristic fingerprint.
     pub scan: u64,
-    /// `IccProfile::hash` of the input profile.
+    /// `IccProfile::hash` of the input profile; [`SCANNER_LINEAR`] for a
+    /// raw negative's scanner values.
     pub input: u64,
     /// `Reduced::built_for` of the levels the tile was read from; 0 for
     /// level 0.
