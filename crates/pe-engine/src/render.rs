@@ -345,6 +345,14 @@ impl Renderer {
         }
     }
 
+    /// The size of `level` of the scan as it is, before any trim or turn;
+    /// `None` for a level the scan does not have.
+    pub fn level_size(&self, level: u8) -> Option<(u32, u32)> {
+        self.level(level)
+            .ok()
+            .map(|raster| (raster.width, raster.height))
+    }
+
     /// The geometry of `doc` as it lies at `level`: the trim at that level,
     /// then the turn. Fails for a level the scan does not have.
     pub fn placed(&self, doc: &EditDoc, level: u8) -> Result<Placed, EngineError> {

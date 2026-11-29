@@ -459,7 +459,12 @@ fn run(
     let (toned_redraw, plain_redraw) = (median(toned_times), median(plain_times));
 
     // The stage alone over the same pixels, on one core.
-    let stage = ToneStage::new(&base, channels).ok_or("the tone is identity")?;
+    // Through the develop the app draws with (one path, decision 201), so
+    // a trimmed photo is measured as the app draws it.
+    let develop = photo.renderer.develop(&toned);
+    if !develop.has_tone() {
+        return Err("the tone is identity".into());
+    }
     let mut stage_best = Duration::MAX;
     for _ in 0..3 {
         let begun = Instant::now();
@@ -468,9 +473,9 @@ fn run(
                 .renderer
                 .working_tile(&toned, *id)
                 .map_err(|e| e.to_string())?;
-            let out_ch = usize::from(stage.out_channels());
+            let out_ch = usize::from(develop.out_channels());
             let mut out = vec![0.0f32; tile.len() / usize::from(channels) * out_ch];
-            stage.apply(&tile, &mut out);
+            develop.apply(&tile, &mut out);
             std::hint::black_box(&out);
         }
         stage_best = stage_best.min(begun.elapsed());

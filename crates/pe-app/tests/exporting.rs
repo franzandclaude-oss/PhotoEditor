@@ -714,6 +714,33 @@ fn a_changed_name_found_after_the_photo_closed_is_not_asked_about() {
     assert_eq!(not_exported(&w), None);
 }
 
+/// The export window's size line shows the part that is kept, turned as it
+/// will be exported (Task 6).
+#[test]
+fn export_window_shows_the_trimmed_and_turned_size() {
+    let mut w = World::new();
+    let scan = w.scan("frame.tif", 300, 200);
+    w.open(&scan);
+    let size = |w: &World| {
+        let view = w.session.view();
+        ExportPhoto::of(view.photo.as_ref().unwrap()).image()
+    };
+    assert_eq!(size(&w), (300, 200, 3));
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.geometry.trim = Some(pe_engine::Trim {
+            x0: 20,
+            y0: 30,
+            x1: 270,
+            y1: 150,
+        });
+    })));
+    assert_eq!(size(&w), (250, 120, 3));
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.geometry.quarter_turns = 1;
+    })));
+    assert_eq!(size(&w), (120, 250, 3));
+}
+
 /// A black-and-white colour photo is one channel from the export window to
 /// the file: the window offers Gray Gamma 2.2, its size line and Export
 /// button accept it, and the session's check before queueing lets it go

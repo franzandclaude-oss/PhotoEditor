@@ -851,6 +851,7 @@ impl PhotoState {
             Resolution::KeepEdits => {
                 if keepable || self.scan_match == Unconfirmed(CarriedOver) {
                     self.scan_match = Trusted;
+                    self.fit_trims_to_the_scan();
                     // The next save records a baseline for the file as it
                     // is now.
                     self.baseline = self.actual_hash.clone();
@@ -888,6 +889,7 @@ impl PhotoState {
                         _ => None,
                     };
                     self.histories = histories_of(&orphan);
+                    self.fit_trims_to_the_scan();
                     // Nothing was saved under the fresh edits (they were
                     // in doubt), so only the orphan's count matters; the
                     // change below puts the next save above it.
@@ -903,6 +905,22 @@ impl PhotoState {
                     self.base_match = Trusted;
                 }
             }
+        }
+    }
+
+    /// Makes every trim, in every version and in everything undo and redo
+    /// can bring back, fit the loaded scan ([`Trim::make_valid`]), so the
+    /// fingerprint this state saves under and the trims it saves always
+    /// agree. Edits kept for a scan of another size need it: the file's
+    /// check refuses a trim outside the scan, and every save would fail.
+    fn fit_trims_to_the_scan(&mut self) {
+        let (width, height) = (self.fingerprint.width, self.fingerprint.height);
+        for history in &mut self.histories {
+            history.fix_all(|doc| {
+                let mut fitted = doc.clone();
+                fitted.geometry.trim = Trim::make_valid(doc.geometry.trim, width, height);
+                fitted
+            });
         }
     }
 
@@ -1127,14 +1145,18 @@ mod tests {
     }
 
     fn scanned() -> Scanned {
+        scanned_sized(64, 48)
+    }
+
+    fn scanned_sized(width: u32, height: u32) -> Scanned {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scan.tif");
-        let page = PageSpec::new(64, 48, Depth::U8, Chan::Rgb);
+        let page = PageSpec::new(width, height, Depth::U8, Chan::Rgb);
         std::fs::write(&path, write_tiff(&[page], Endian::Little)).unwrap();
         let mut src = SourceFile::open(&path).unwrap();
         let stamp = src.stamp().unwrap();
         let header = src.header().unwrap();
-        let fingerprint = src.fingerprint(64, 48).unwrap();
+        let fingerprint = src.fingerprint(width, height).unwrap();
         Scanned {
             dir,
             path,
@@ -1870,6 +1892,141 @@ mod tests {
         state.discard_unsaved();
         assert_eq!(turns(&state), 3);
         assert_eq!(state.scan_match, ScanMatch::Unconfirmed(Doubt::NoBaseline));
+    }
+
+    // ------------------------------- a trim that no longer fits (C1, Task 6)
+
+    /// Edits made for a bigger scan (400 × 300): two versions, each with a
+    /// trim that lies outside a 120 × 90 one.
+    fn edits_for_a_bigger_scan(s: &Scanned) -> Sidecar {
+        let mut sidecar = s.stored();
+        sidecar.fingerprint.width = 400;
+        sidecar.fingerprint.height = 300;
+        sidecar.fingerprint.sample_hash = "the bigger scan".into();
+        sidecar.versions[0].doc.geometry.trim = Some(pe_engine::Trim {
+            x0: 300,
+            y0: 200,
+            x1: 390,
+            y1: 290,
+        });
+        sidecar.add_version("Second");
+        sidecar.versions[1].doc.geometry.trim = Some(pe_engine::Trim {
+            x0: 10,
+            y0: 10,
+            x1: 380,
+            y1: 280,
+        });
+        sidecar
+    }
+
+    /// Every document the state holds, in every version's history (what
+    /// undo and redo can bring back), has a trim that fits the loaded scan,
+    /// and what would be saved is accepted.
+    fn assert_every_trim_fits(state: &PhotoState, scan: (u32, u32)) {
+        assert_eq!(state.histories.len(), 2);
+        for history in &state.histories {
+            for doc in history.steps() {
+                assert_eq!(
+                    doc.geometry.trim,
+                    pe_engine::Trim::make_valid(doc.geometry.trim, scan.0, scan.1)
+                );
+            }
+        }
+        let request = state.snapshot(None, Path::new("f"));
+        assert!(request.sidecar.validate().is_ok());
+    }
+
+    /// Edits kept for a scan of another size are fitted to it in the same
+    /// step, in every version and in what undo holds, so the file stays
+    /// saveable (C1). Before the answer, a trim that doesn't fit is only
+    /// clamped when drawn.
+    #[test]
+    fn keeping_edits_for_a_resized_scan_keeps_the_file_saveable() {
+        let s = scanned_sized(120, 90);
+        let (mut state, outcome) = s.open_stored(&edits_for_a_bigger_scan(&s));
+        assert_eq!(outcome, OpenOutcome::Loaded);
+        assert_eq!(
+            state.scan_match,
+            ScanMatch::Unconfirmed(Doubt::FingerprintDiffers)
+        );
+        // Worked on before the answer: undo holds the old trim too.
+        state.switch_version(0);
+        state.edit(rotate);
+        state.switch_version(1);
+        state.edit(rotate);
+        state.switch_version(0);
+
+        state.resolve(Resolution::KeepEdits);
+        assert_eq!(state.scan_match, ScanMatch::Trusted);
+        assert_every_trim_fits(&state, (120, 90));
+        let request = state.snapshot(None, Path::new("f"));
+        let trims: Vec<_> = request
+            .sidecar
+            .versions
+            .iter()
+            .map(|v| v.doc.geometry.trim)
+            .collect();
+        assert!(trims.iter().all(Option::is_some), "kept, not dropped");
+        // Undo and redo bring back fitted trims, not the old ones.
+        assert_eq!(state.undo(), Ok(true));
+        assert_eq!(turns(&state), 0);
+        assert_every_trim_fits(&state, (120, 90));
+        assert!(state.doc().geometry.trim.is_some_and(|t| t.x1 <= 120));
+        assert_eq!(state.redo(), Ok(true));
+        assert_every_trim_fits(&state, (120, 90));
+        state.switch_version(1);
+        assert_eq!(state.undo(), Ok(true));
+        assert!(state.doc().geometry.trim.is_some_and(|t| t.x1 <= 120));
+    }
+
+    /// Carried-over edits (a reload that found another size) are fitted the
+    /// same way when kept.
+    #[test]
+    fn carried_edits_for_a_resized_scan_are_fitted_when_kept() {
+        let s = scanned_sized(120, 90);
+        let on_disk = s.stored();
+        let mut carried = edits_for_a_bigger_scan(&s);
+        carried.fingerprint = s.fingerprint.clone();
+        carried.fingerprint.width = 400;
+        carried.fingerprint.height = 300;
+        let store = FakeStore::default();
+        store.put(&s.beside(), &on_disk);
+        let unsaved = Unsaved {
+            sidecar: carried,
+            carried: true,
+            over: None,
+        };
+        let (mut state, outcome) = s.open_with(&store, Some(unsaved));
+        assert_eq!(outcome, OpenOutcome::Carried);
+        assert_eq!(state.scan_match, ScanMatch::Unconfirmed(Doubt::CarriedOver));
+        state.edit(rotate);
+        state.resolve(Resolution::KeepEdits);
+        assert_eq!(state.scan_match, ScanMatch::Trusted);
+        assert_every_trim_fits(&state, (120, 90));
+        assert_eq!(state.undo(), Ok(true));
+        assert_every_trim_fits(&state, (120, 90));
+    }
+
+    /// Edits found under another name, made for a scan of another size, are
+    /// fitted when used.
+    #[test]
+    fn orphan_edits_for_a_resized_scan_are_fitted_when_used() {
+        let s = scanned_sized(120, 90);
+        let orphan = edits_for_a_bigger_scan(&s);
+        let orphan_path = s.dir.path().join("old name.tif.pedit");
+        let store = FakeStore {
+            orphan: Some(orphan_path.clone()),
+            ..FakeStore::default()
+        };
+        store.put(&orphan_path, &orphan);
+        let (mut state, outcome) = s.open_with(&store, None);
+        assert!(matches!(outcome, OpenOutcome::OrphanFound { .. }));
+        state.resolve(Resolution::UseOrphan);
+        assert_every_trim_fits(&state, (120, 90));
+        // Its fingerprint differs, so it asks again; keeping saves.
+        state.resolve(Resolution::KeepEdits);
+        assert_eq!(state.scan_match, ScanMatch::Trusted);
+        assert_every_trim_fits(&state, (120, 90));
     }
 
     #[test]

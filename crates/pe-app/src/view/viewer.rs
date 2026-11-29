@@ -15,7 +15,9 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Stroke, pos2, vec2,
 };
 use pe_color::IccProfile;
-use pe_engine::{DisplayTile, EditDoc, GUTTER, Geometry, Renderer, TILE, TileId, level_for};
+use pe_engine::{
+    DisplayTile, EditDoc, GUTTER, Geometry, Placed, Renderer, TILE, TileId, level_for,
+};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -66,24 +68,101 @@ pub fn wheel_factor(points: f32) -> f32 {
 }
 
 /// The part of `level` (whose size is `level_size`) that covers the image
-/// rectangle `image_rect` (level 0 pixels, `[x0, y0, x1, y1)`).
-pub fn level_rect(image_rect: [u32; 4], level: u8, level_size: [u32; 2]) -> [u32; 4] {
-    let scale = 1u32 << level;
+/// rectangle `image_rect` (level 0 pixels, `[x0, y0, x1, y1)`). `origin` is
+/// the level's shift (see [`level_origin`]): level pixel `i` spans image
+/// pixels from `i × 2ⁿ + origin` for `2ⁿ`.
+pub fn level_rect(
+    image_rect: [u32; 4],
+    level: u8,
+    level_size: [u32; 2],
+    origin: [i64; 2],
+) -> [u32; 4] {
+    let scale = 1i64 << level;
     let [x0, y0, x1, y1] = image_rect;
+    let first = |v: u32, o: i64, size: u32| {
+        (i64::from(v) - o)
+            .div_euclid(scale)
+            .clamp(0, i64::from(size)) as u32
+    };
+    let end = |v: u32, o: i64, size: u32| {
+        // Rounded up.
+        (-(o - i64::from(v)).div_euclid(scale)).clamp(0, i64::from(size)) as u32
+    };
     [
-        (x0 / scale).min(level_size[0]),
-        (y0 / scale).min(level_size[1]),
-        x1.div_ceil(scale).min(level_size[0]),
-        y1.div_ceil(scale).min(level_size[1]),
+        first(x0, origin[0], level_size[0]),
+        first(y0, origin[1], level_size[1]),
+        end(x1, origin[0], level_size[0]),
+        end(y1, origin[1], level_size[1]),
     ]
 }
 
+/// How far, in level 0 pixels, the first pixel of `level` (in the picture's
+/// own turned orientation) starts from the corner of the picture, on each
+/// axis, so a reduced level lines up with level 0 when the trim does not
+/// fall on the level's pixel grid (A17). `placed0` and `placed` are the
+/// geometry at level 0 and at `level` (whose size is `level_size`).
+///
+/// [`Placed::origin_offset`] is this shift before the turn; the picture's
+/// corner is a different corner of the kept part for each turn, so this
+/// works it out from where the level's first output pixel really is: the
+/// scan pixels it holds, found by [`Placed::source_of`], and where level 0
+/// puts them. A level that keeps the whole of its pixels (no trim) has no
+/// shift, as before.
+pub fn level_origin(
+    geometry: &Geometry,
+    placed0: &Placed,
+    placed: &Placed,
+    level: u8,
+    level_size: [u32; 2],
+) -> [i64; 2] {
+    let (kx0, ky0, kx1, ky1) = placed.kept();
+    if (kx0, ky0, kx1, ky1) == (0, 0, level_size[0], level_size[1]) {
+        return [0, 0];
+    }
+    let (x0, y0, x1, y1) = placed0.kept();
+    let (w2, h2) = (2 * i64::from(x1 - x0), 2 * i64::from(y1 - y0));
+    // Everything doubled, so a pixel's centre is a whole number.
+    let (sx, sy) = placed.source_of(0, 0);
+    let (cx, cy) = (
+        ((2 * i64::from(sx) + 1) << level) - 2 * i64::from(x0),
+        ((2 * i64::from(sy) + 1) << level) - 2 * i64::from(y0),
+    );
+    let (ox, oy) = match geometry.quarter_turns % 4 {
+        0 => (cx, cy),
+        1 => (h2 - cy, cx),
+        2 => (w2 - cx, h2 - cy),
+        _ => (cy, w2 - cx),
+    };
+    let half = 1i64 << level;
+    [(ox - half) / 2, (oy - half) / 2]
+}
+
+/// The shift of `level` of the photo in `renderer` under `doc`; none for a
+/// level the scan does not have.
+fn level_origin_of(renderer: &Renderer, doc: &EditDoc, level: u8) -> [i64; 2] {
+    match (
+        renderer.placed(doc, 0),
+        renderer.placed(doc, level),
+        renderer.level_size(level),
+    ) {
+        (Ok(p0), Ok(placed), Some((w, h))) => {
+            level_origin(&doc.geometry, &p0, &placed, level, [w, h])
+        }
+        _ => [0, 0],
+    }
+}
+
 /// Sorts tiles so that those nearest the middle of the viewport come first:
-/// they are drawn first.
-pub fn nearest_centre_first(ids: &mut [TileId], t: &ViewTransform, viewport: [f32; 2]) {
+/// they are drawn first. `origin` is the shift of their level.
+pub fn nearest_centre_first(
+    ids: &mut [TileId],
+    t: &ViewTransform,
+    origin: [i64; 2],
+    viewport: [f32; 2],
+) {
     let middle = [viewport[0] / 2.0, viewport[1] / 2.0];
     let distance = |id: &TileId| {
-        let [l, top, r, b] = t.tile_screen_rect(id.level, id.tx, id.ty, TILE, TILE, false);
+        let [l, top, r, b] = t.tile_screen_rect(id.level, origin, id.tx, id.ty, TILE, TILE, false);
         let (dx, dy) = ((l + r) / 2.0 - middle[0], (top + b) / 2.0 - middle[1]);
         dx * dx + dy * dy
     };
@@ -125,9 +204,11 @@ pub fn visible_tiles(
 ) -> Vec<TileId> {
     let (w, h) = renderer.output_size(doc, 0);
     let (lw, lh) = renderer.output_size(doc, level);
-    let [x0, y0, x1, y1] = level_rect(t.visible_image_rect(viewport, [w, h]), level, [lw, lh]);
+    let origin = level_origin_of(renderer, doc, level);
+    let rect = t.visible_image_rect(viewport, [w, h]);
+    let [x0, y0, x1, y1] = level_rect(rect, level, [lw, lh], origin);
     let mut ids = renderer.tiles_in(doc, level, x0, y0, x1, y1);
-    nearest_centre_first(&mut ids, t, viewport);
+    nearest_centre_first(&mut ids, t, origin, viewport);
     ids
 }
 
@@ -142,33 +223,47 @@ pub struct ImageClick {
 }
 
 /// The pixel of `level` under `screen` (physical pixels of the viewport),
-/// for an image of `image` pixels at level 0 in output orientation; none
-/// when the press is not on the image.
+/// for a scan of `scan` pixels at level 0 shown under `geometry` (the kept
+/// part, turned); none when the press is not on the picture. The pixel is
+/// in the level's own trimmed, turned picture.
 pub fn click_on_image(
     t: &ViewTransform,
     screen: [f32; 2],
-    image: [u32; 2],
+    scan: [u32; 2],
     geometry: &Geometry,
     level: u8,
 ) -> Option<ImageClick> {
+    let scan = (scan[0], scan[1]);
+    let placed0 = geometry.placed(scan, 0, scan);
+    let (image_w, image_h) = placed0.output_size();
     let [x, y] = t.image_at(screen);
     // Pixel edges are whole numbers: the pixel under a point is the whole
     // number at or below it, and a point at or past the far edge is off the
     // photo. (NaN is off it too.)
     let inside = |v: f32, size: u32| v >= 0.0 && v < size as f32;
-    if !inside(x, image[0]) || !inside(y, image[1]) {
+    if !inside(x, image_w) || !inside(y, image_h) {
         return None;
     }
     // The levels are made from the photo as scanned, each the size before
     // it halved and rounded up, and a sample is placed in the level's own
-    // turned picture. So find the level-0 scanned pixel pressed, take the
-    // level pixel that holds it, and turn that pixel as the level is turned.
-    // Shifting the turned coordinate instead can pick a neighbour when the
-    // size is not a multiple of the level's step.
-    let (src_w, src_h) = geometry.output_size(image[0], image[1]);
-    let (sx, sy) = geometry.source_of(x as u32, y as u32, src_w, src_h);
-    let (level_w, level_h) = (src_w.div_ceil(1 << level), src_h.div_ceil(1 << level));
-    let (ax, ay) = geometry.output_of(sx >> level, sy >> level, level_w, level_h);
+    // trimmed, turned picture. So find the level-0 scanned pixel pressed,
+    // take the level pixel that holds it, and place that pixel as the level
+    // is placed. Shifting the turned coordinate instead can pick a
+    // neighbour when the size is not a multiple of the level's step. A
+    // level that rounds the trim inward has no pixel for a sliver of the
+    // picture's edge: the nearest kept pixel stands for it.
+    let (sx, sy) = placed0.source_of(x as u32, y as u32);
+    let level_size = (
+        scan.0.div_ceil(1 << level.min(31)),
+        scan.1.div_ceil(1 << level.min(31)),
+    );
+    let placed = geometry.placed(scan, level, level_size);
+    let (kx0, ky0, kx1, ky1) = placed.kept();
+    let held = (
+        (sx >> level.min(31)).clamp(kx0, kx1.saturating_sub(1).max(kx0)),
+        (sy >> level.min(31)).clamp(ky0, ky1.saturating_sub(1).max(ky0)),
+    );
+    let (ax, ay) = placed.output_of(held.0, held.1)?;
     Some(ImageClick {
         level,
         at: [ax, ay],
@@ -597,7 +692,8 @@ impl Viewer {
         };
         let draw = |painter: &egui::Painter, id: TileId, handle: &egui::TextureHandle| {
             let [tw, th] = tile_size(id, level_size(id.level));
-            let screen = t.tile_screen_rect(id.level, id.tx, id.ty, tw, th, false);
+            let origin = level_origin_of(renderer, doc, id.level);
+            let screen = t.tile_screen_rect(id.level, origin, id.tx, id.ty, tw, th, false);
             let [u0, v0, u1, v1] = ViewTransform::tile_uv_rect(tw, th);
             painter.image(
                 handle.id(),
@@ -695,7 +791,8 @@ impl Viewer {
         };
         if !space && let Some(at) = response.hover_pos().filter(|at| on_after(*at)) {
             let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
-            let under = click_on_image(&t, screen, image, &doc.geometry, level_for(t.zoom, levels));
+            let scan = [photo.scan.level0.width, photo.scan.level0.height];
+            let under = click_on_image(&t, screen, scan, &doc.geometry, level_for(t.zoom, levels));
             if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
@@ -814,17 +911,20 @@ mod tests {
     fn level_rect_covers_the_image_rect() {
         // Level 2 of a 4500 × 3000 image is 1125 × 750.
         assert_eq!(
-            level_rect([0, 0, 4500, 3000], 2, [1125, 750]),
+            level_rect([0, 0, 4500, 3000], 2, [1125, 750], [0, 0]),
             [0, 0, 1125, 750]
         );
         // A part pixel at either end is included.
-        assert_eq!(level_rect([5, 6, 11, 13], 2, [1125, 750]), [1, 1, 3, 4]);
+        assert_eq!(
+            level_rect([5, 6, 11, 13], 2, [1125, 750], [0, 0]),
+            [1, 1, 3, 4]
+        );
         // Never past the level's own size (levels round odd sizes up).
         assert_eq!(
-            level_rect([0, 0, 4501, 3001], 1, [2251, 1501]),
+            level_rect([0, 0, 4501, 3001], 1, [2251, 1501], [0, 0]),
             [0, 0, 2251, 1501]
         );
-        assert_eq!(level_rect([0, 0, 0, 0], 3, [10, 10]), [0, 0, 0, 0]);
+        assert_eq!(level_rect([0, 0, 0, 0], 3, [10, 10], [0, 0]), [0, 0, 0, 0]);
     }
 
     #[test]
@@ -842,7 +942,7 @@ mod tests {
             id(0, 0, 1),
             id(0, 2, 1),
         ];
-        nearest_centre_first(&mut ids, &t, [1500.0, 1100.0]);
+        nearest_centre_first(&mut ids, &t, [0, 0], [1500.0, 1100.0]);
         assert_eq!(ids[0], id(0, 1, 1));
         assert_eq!(ids.len(), 5);
     }
@@ -970,7 +1070,7 @@ mod tests {
                         for x in 0..ow {
                             let screen =
                                 [t.offset[0] + x as f32 + 0.5, t.offset[1] + y as f32 + 0.5];
-                            let got = click_on_image(&t, screen, [ow, oh], &geometry, level)
+                            let got = click_on_image(&t, screen, [src_w, src_h], &geometry, level)
                                 .unwrap()
                                 .at;
                             let (sx, sy) = geometry.source_of(x, y, src_w, src_h);
@@ -989,6 +1089,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A press with a trim, at every turn and level: the level pixel that
+    /// holds the clicked scan pixel (the nearest kept one where the level
+    /// rounds the trim inward), in the level's own trimmed picture; and
+    /// nothing outside the trimmed picture, though still on the scan.
+    #[test]
+    fn a_press_with_a_trim_gives_the_level_pixel_inside_the_trimmed_picture() {
+        let scan = (137u32, 111u32);
+        let trim = pe_engine::Trim {
+            x0: 3,
+            y0: 5,
+            x1: 131,
+            y1: 107,
+        };
+        for turns in 0..4u8 {
+            let geometry = Geometry {
+                quarter_turns: turns,
+                trim: Some(trim),
+            };
+            let p0 = geometry.placed(scan, 0, scan);
+            let (ow, oh) = p0.output_size();
+            assert_eq!(
+                (ow, oh),
+                if turns % 2 == 1 {
+                    (102, 128)
+                } else {
+                    (128, 102)
+                }
+            );
+            let t = ViewTransform::actual_pixels([ow, oh], [300.0, 300.0]);
+            for level in 0..=2u8 {
+                let size = (scan.0.div_ceil(1 << level), scan.1.div_ceil(1 << level));
+                let pn = geometry.placed(scan, level, size);
+                let (low, loh) = pn.output_size();
+                let (kx0, ky0, kx1, ky1) = pn.kept();
+                for y in 0..oh {
+                    for x in 0..ow {
+                        let screen = [t.offset[0] + x as f32 + 0.5, t.offset[1] + y as f32 + 0.5];
+                        let got = click_on_image(&t, screen, [scan.0, scan.1], &geometry, level)
+                            .unwrap()
+                            .at;
+                        let (sx, sy) = p0.source_of(x, y);
+                        let held = (
+                            (sx >> level).clamp(kx0, kx1 - 1),
+                            (sy >> level).clamp(ky0, ky1 - 1),
+                        );
+                        let want = (0..low)
+                            .flat_map(|lx| (0..loh).map(move |ly| (lx, ly)))
+                            .find(|&(lx, ly)| pn.source_of(lx, ly) == held)
+                            .unwrap();
+                        assert_eq!(
+                            (got[0], got[1]),
+                            want,
+                            "{turns} turns, level {level}, click {x},{y}"
+                        );
+                        assert!(got[0] < low && got[1] < loh);
+                    }
+                }
+                // On the scan but past the trimmed picture: not on the photo.
+                let past = [t.offset[0] + ow as f32 + 0.5, t.offset[1] + 3.0];
+                assert_eq!(
+                    click_on_image(&t, past, [scan.0, scan.1], &geometry, level),
+                    None
+                );
+                let before = [t.offset[0] - 0.5, t.offset[1] + 3.0];
+                assert_eq!(
+                    click_on_image(&t, before, [scan.0, scan.1], &geometry, level),
+                    None
+                );
+            }
+        }
+    }
+
+    /// With an off-grid trim, a level drawn from the fit and the sharp level
+    /// that follows put a feature at the same place on screen (A17): at
+    /// every level, at the zoom where its pixels are one screen pixel, the
+    /// centre of each level pixel is where the centre of the scan pixels it
+    /// holds is at level 0.
+    #[test]
+    fn the_viewer_lines_up_levels_with_a_trim() {
+        let scan = (3001u32, 2003u32);
+        let trim = pe_engine::Trim {
+            x0: 37,
+            y0: 53,
+            x1: 2890,
+            y1: 1951,
+        };
+        for turns in 0..4u8 {
+            let geometry = Geometry {
+                quarter_turns: turns,
+                trim: Some(trim),
+            };
+            let p0 = geometry.placed(scan, 0, scan);
+            let (ow, oh) = p0.output_size();
+            for level in 1..=5u8 {
+                let step = 1u32 << level;
+                let size = (scan.0.div_ceil(step), scan.1.div_ceil(step));
+                let pn = geometry.placed(scan, level, size);
+                let origin = level_origin(&geometry, &p0, &pn, level, [size.0, size.1]);
+                let (lw, lh) = pn.output_size();
+                let t = ViewTransform {
+                    zoom: 1.0 / step as f32,
+                    offset: [13.37, 7.5],
+                };
+                // The screen position of the top-left corner of level pixel (x, y).
+                let corner = |x: u32, y: u32| {
+                    let r = t.tile_screen_rect(level, origin, 0, 0, x, y, false);
+                    [r[2], r[3]]
+                };
+                for oy in [0, 1, lh / 2, lh - 1] {
+                    for ox in [0, 1, lw / 2, lw - 1] {
+                        let (a, b) = (corner(ox, oy), corner(ox + 1, oy + 1));
+                        let level_centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                        // The same scan pixels at level 0: their mean centre.
+                        let (sx, sy) = pn.source_of(ox, oy);
+                        let (mut cx, mut cy, mut n) = (0.0f64, 0.0f64, 0.0f64);
+                        for y in sy * step..(sy + 1) * step {
+                            for x in sx * step..(sx + 1) * step {
+                                let (px, py) = p0.output_of(x, y).expect("held in the trim");
+                                cx += px as f64 + 0.5;
+                                cy += py as f64 + 0.5;
+                                n += 1.0;
+                            }
+                        }
+                        let base = [
+                            t.offset[0] + (cx / n) as f32 * t.zoom,
+                            t.offset[1] + (cy / n) as f32 * t.zoom,
+                        ];
+                        assert!(
+                            (level_centre[0] - base[0]).abs() <= 0.5
+                                && (level_centre[1] - base[1]).abs() <= 0.5,
+                            "{turns} turns, level {level}, pixel {ox},{oy}: \
+                             {level_centre:?} against {base:?}"
+                        );
+                    }
+                }
+                assert!(ow > 0 && oh > 0);
+            }
+        }
+    }
+
+    /// With no trim the levels sit as they always did.
+    #[test]
+    fn a_level_without_a_trim_has_no_origin_shift() {
+        let scan = (3001u32, 2003u32);
+        for turns in 0..4u8 {
+            let geometry = Geometry {
+                quarter_turns: turns,
+                ..Default::default()
+            };
+            let p0 = geometry.placed(scan, 0, scan);
+            let size = (scan.0.div_ceil(4), scan.1.div_ceil(4));
+            let pn = geometry.placed(scan, 2, size);
+            assert_eq!(
+                level_origin(&geometry, &p0, &pn, 2, [size.0, size.1]),
+                [0, 0]
+            );
+        }
+    }
+
+    /// The visible part of a level is found from where its pixels sit, so a
+    /// shifted level still covers what is on screen.
+    #[test]
+    fn level_rect_follows_the_origin_shift() {
+        // Level 2 pixel i spans image pixels 4i + 3 up to 4i + 7.
+        assert_eq!(
+            level_rect([10, 0, 20, 4], 2, [1125, 750], [3, 3]),
+            [1, 0, 5, 1]
+        );
+        // A deep level that starts before the corner is held to the level.
+        assert_eq!(
+            level_rect([0, 0, 4, 4], 2, [10, 10], [-3, -3]),
+            [0, 0, 2, 2]
+        );
     }
 
     #[test]

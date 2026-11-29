@@ -94,27 +94,33 @@ impl ViewTransform {
     }
 
     /// The screen position of an edge `at` level pixels from the level's
-    /// origin, along axis `i`. The one expression every tile edge goes
-    /// through.
-    fn edge(&self, i: usize, level: u8, at: u32, snap: bool) -> f32 {
-        let image_px = (u64::from(at) << level) as f32;
+    /// first pixel, along axis `i`. `origin` is how far (in level 0 pixels)
+    /// the level's first pixel starts from the picture's own corner: not 0
+    /// when a trim falls between the level's pixels. The one expression
+    /// every tile edge goes through.
+    fn edge(&self, i: usize, level: u8, origin: i64, at: u32, snap: bool) -> f32 {
+        let image_px = ((u64::from(at) << level) as i64 + origin) as f32;
         let edge = self.offset[i] + image_px * self.zoom;
         if snap { edge.round() } else { edge }
     }
 
     /// Screen rectangle `[left, top, right, bottom]` of the inner area of
     /// tile (`tx`, `ty`) of `level`, which is `tile_w` × `tile_h` level
-    /// pixels.
+    /// pixels. `origin` is the level's shift on each axis (see
+    /// [`level_origin`](crate::view::viewer::level_origin)); `[0, 0]` for a
+    /// level 0 or an untrimmed picture.
     ///
     /// Every edge is computed from its position in level pixels by one
-    /// expression, `offset + (position × 2^level) × zoom`, so an edge shared
-    /// by two neighbouring tiles is bit-identical in both and the tiles
-    /// neither gap nor overlap. `snap` rounds edges to whole physical pixels
-    /// (used with nearest filtering at zoom ≥ 1); rounding equal values
-    /// gives equal values, so shared edges stay shared.
+    /// expression, `offset + (position × 2^level + origin) × zoom`, so an
+    /// edge shared by two neighbouring tiles is bit-identical in both and
+    /// the tiles neither gap nor overlap. `snap` rounds edges to whole
+    /// physical pixels (used with nearest filtering at zoom ≥ 1); rounding
+    /// equal values gives equal values, so shared edges stay shared.
+    #[allow(clippy::too_many_arguments)]
     pub fn tile_screen_rect(
         &self,
         level: u8,
+        origin: [i64; 2],
         tx: u32,
         ty: u32,
         tile_w: u32,
@@ -123,10 +129,10 @@ impl ViewTransform {
     ) -> [f32; 4] {
         let (x0, y0) = (tx * TILE, ty * TILE);
         [
-            self.edge(0, level, x0, snap),
-            self.edge(1, level, y0, snap),
-            self.edge(0, level, x0 + tile_w, snap),
-            self.edge(1, level, y0 + tile_h, snap),
+            self.edge(0, level, origin[0], x0, snap),
+            self.edge(1, level, origin[1], y0, snap),
+            self.edge(0, level, origin[0], x0 + tile_w, snap),
+            self.edge(1, level, origin[1], y0 + tile_h, snap),
         ]
     }
 
@@ -285,13 +291,13 @@ mod tests {
                         zoom,
                         offset: [13.37, -7.25],
                     };
-                    let a = t.tile_screen_rect(level, 0, 0, TILE, TILE, snap);
-                    let right = t.tile_screen_rect(level, 1, 0, TILE, TILE, snap);
-                    let below = t.tile_screen_rect(level, 0, 1, TILE, TILE, snap);
+                    let a = t.tile_screen_rect(level, [0, 0], 0, 0, TILE, TILE, snap);
+                    let right = t.tile_screen_rect(level, [0, 0], 1, 0, TILE, TILE, snap);
+                    let below = t.tile_screen_rect(level, [0, 0], 0, 1, TILE, TILE, snap);
                     assert_eq!(a[2].to_bits(), right[0].to_bits(), "{zoom} {snap} {level}");
                     assert_eq!(a[3].to_bits(), below[1].to_bits(), "{zoom} {snap} {level}");
                     // A partial tile at the edge ends where its pixels end.
-                    let edge = t.tile_screen_rect(level, 1, 0, 76, TILE, snap);
+                    let edge = t.tile_screen_rect(level, [0, 0], 1, 0, 76, TILE, snap);
                     let expected = 13.37 + ((TILE + 76) as f32 * 2f32.powi(level.into())) * zoom;
                     let expected = if snap { expected.round() } else { expected };
                     assert_eq!(edge[2], expected);
@@ -379,7 +385,15 @@ mod tests {
             for tx in 0..cols {
                 let (x0, y0) = (tx * tile, ty * tile);
                 let (tw, th) = (tile.min(w - x0), tile.min(h - y0));
-                let rect = t.tile_screen_rect(0, tx as u32, ty as u32, tw as u32, th as u32, false);
+                let rect = t.tile_screen_rect(
+                    0,
+                    [0, 0],
+                    tx as u32,
+                    ty as u32,
+                    tw as u32,
+                    th as u32,
+                    false,
+                );
                 let uv = if gutter {
                     ViewTransform::tile_uv_rect(tw as u32, th as u32)
                 } else {

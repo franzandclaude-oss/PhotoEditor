@@ -98,6 +98,20 @@ impl<T: Clone + PartialEq> History<T> {
         true
     }
 
+    /// Replaces every state held, the current one and those that can be
+    /// undone or redone, by `fix` of it: for a change that must hold in all
+    /// of them (a trim fitted to a scan of another size), so no undo or
+    /// redo brings back the old value. States `fix` leaves equal keep their
+    /// shared allocation. The cursor, and so what can be undone, stay.
+    pub fn fix_all(&mut self, mut fix: impl FnMut(&T) -> T) {
+        for step in &mut self.steps {
+            let fixed = fix(step);
+            if fixed != **step {
+                *step = Arc::new(fixed);
+            }
+        }
+    }
+
     /// Every state held, current or not: for measuring what the history
     /// keeps in memory.
     #[doc(hidden)]
@@ -132,6 +146,21 @@ impl<T: Clone + PartialEq> History<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fix_all_changes_every_state_and_keeps_the_cursor() {
+        let mut history = History::new(1);
+        history.commit(20);
+        history.commit(30);
+        assert!(history.undo());
+        history.fix_all(|n| (*n).min(25));
+        assert_eq!(**history.current(), 20);
+        assert!(history.can_undo() && history.can_redo());
+        assert!(history.redo());
+        assert_eq!(**history.current(), 25);
+        assert!(history.undo() && history.undo());
+        assert_eq!(**history.current(), 1);
+    }
 
     #[test]
     fn commit_then_undo_redo() {

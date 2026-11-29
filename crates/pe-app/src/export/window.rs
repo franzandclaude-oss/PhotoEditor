@@ -134,12 +134,13 @@ impl<'a> ExportPhoto<'a> {
         }
     }
 
-    /// Its width and height as exported (turned), and its channels after
+    /// Its width and height as exported (the kept part, turned), and its channels after
     /// tone (A2): a colour photo made black-and-white has one, a toned
     /// grey scan three.
     pub fn image(&self) -> (u32, u32, u8) {
         let level = &self.scan.level0;
-        let (w, h) = self.doc.geometry.output_size(level.width, level.height);
+        let scan = (level.width, level.height);
+        let (w, h) = self.doc.geometry.placed(scan, 0, scan).output_size();
         (w, h, self.doc.tone.output_channels(level.channels))
     }
 
