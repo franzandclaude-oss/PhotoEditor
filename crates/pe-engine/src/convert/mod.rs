@@ -12,6 +12,12 @@
 
 use serde::{Deserialize, Serialize};
 
+mod plan;
+mod reference;
+
+pub use plan::{ConversionPlan, ConversionTrace};
+pub use reference::{HEADROOM, RANGE, U_MAX, U_MIN, reference_channel};
+
 /// Which curve and constants a conversion was set with. A conversion with a
 /// higher recipe than this was made by a newer version of the program.
 pub const RECIPE: u8 = 1;

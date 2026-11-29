@@ -155,6 +155,55 @@ impl ToWorking {
         Ok(Self { inner })
     }
 
+    /// The 3x3 matrix this transform applies to an RGB profile's values, as
+    /// `[row][column]` on values in 0..=1: working = matrix x source. Read off
+    /// the transform from the three unit inputs, so the coefficients are as
+    /// exact as Little CMS gives them, held in f64. `None` unless `profile` is
+    /// a linear RGB matrix profile: its black must stay black and a few
+    /// probes (half-scale and mixed values) must come out as the matrix
+    /// predicts, which a curved profile such as sRGB does not.
+    pub fn matrix_of(profile: &IccProfile) -> Option<[[f64; 3]; 3]> {
+        let to = ToWorking::new(profile, Ch::Rgb).ok()?;
+        let probe = |code: [u16; 3]| {
+            let mut out = [0.0_f32; 3];
+            to.apply_u16(&code, &mut out);
+            out.map(f64::from)
+        };
+        let unit = f64::from(u16::MAX);
+        let mut m = [[0.0_f64; 3]; 3];
+        for col in 0..3 {
+            let mut code = [0_u16; 3];
+            code[col] = u16::MAX;
+            let out = probe(code);
+            for row in 0..3 {
+                m[row][col] = out[row];
+            }
+        }
+        let predicted = |code: [u16; 3]| {
+            let mut out = [0.0_f64; 3];
+            for (row, o) in out.iter_mut().enumerate() {
+                *o = (0..3).map(|c| m[row][c] * f64::from(code[c]) / unit).sum();
+            }
+            out
+        };
+        let probes: [[u16; 3]; 6] = [
+            [0, 0, 0],
+            [32768, 0, 0],
+            [0, 16384, 0],
+            [0, 0, 49152],
+            [65535, 65535, 65535],
+            [20000, 40000, 60000],
+        ];
+        for code in probes {
+            let got = probe(code);
+            let want = predicted(code);
+            if got.iter().zip(&want).any(|(g, w)| (g - w).abs() > 2.0e-4) {
+                return None;
+            }
+        }
+        Some(m)
+    }
+
     /// # Panics
     /// If the slices differ in length, or RGB data is not a multiple of 3.
     pub fn apply_u8(&self, src: &[u8], dst: &mut [f32]) {

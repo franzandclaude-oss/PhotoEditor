@@ -38,8 +38,9 @@ pub use bounded::bounded;
 pub use cache::{CacheKey, TILE, TileCache, TileId, cache_budget};
 pub use classify::classify;
 pub use convert::{
-    BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, DENSITY_MAX, MIN_SPAN,
-    REACH_SLACK, RECIPE, V_FLOOR,
+    BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, ConversionPlan,
+    ConversionTrace, DENSITY_MAX, HEADROOM, MIN_SPAN, RANGE, REACH_SLACK, RECIPE, U_MAX, U_MIN,
+    V_FLOOR, reference_channel,
 };
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};
 pub use error::EngineError;
