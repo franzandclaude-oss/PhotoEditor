@@ -234,6 +234,18 @@ fn resolve_table() {
             IccProfile::linear_gray(),
             Some(Notice::RawNegativeNotConverted),
         ),
+        // A SilverFast raw POSITIVE (Gamma=1, Negative=No) marked "Raw
+        // negative" by hand: it lacks the raw negative markers, so it gets
+        // the not-marked notice. This pins today's behaviour; it is a known
+        // slight false alarm (the scan is linear), left for Ste to decide.
+        (
+            meta(None, Some(silverfast(Some(false), Some(1.0), Some(true)))),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotMarked),
+        ),
         // Marked raw negative by hand, no markers in the file (decision 201).
         (
             none.clone(),
@@ -913,6 +925,7 @@ fn what_goes_into_levels_and_curves_depends_on_conversion_and_trim() {
         ..base.clone()
     };
     assert!(!converted.same_levels_input(&other));
+    assert!(!converted.same_curves_input(&other));
     let trimmed = EditDoc {
         geometry: Geometry {
             trim: Some(Trim {

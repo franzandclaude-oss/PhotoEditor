@@ -8,13 +8,14 @@
 
 mod common;
 
+use base64::Engine as _;
 use common::{MIB, colour_tone, load, progress, write_file};
 use pe_color::{Ch, IccProfile, ToWorking};
 use pe_engine::{
     CacheKey, Conversion, ConversionPlan, Destination, Develop, EditDoc, ExportFormat, ExportSize,
     ExportSpec, FilmKind, FilmSetup, GUTTER, InputProfileChoice, Linearizer, Notice, OutputProfile,
-    Raster, Renderer, SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE, TileCache, TileId, Tone,
-    ToneStage, encode::encode_f64, export, plain_bin, reference_channel, render_preview,
+    Raster, Renderer, Resizer, SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE, TileCache, TileId,
+    Tone, ToneStage, encode::encode_f64, export, plain_bin, reference_channel, render_preview,
     resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
@@ -955,6 +956,186 @@ fn blocks(range: std::ops::RangeInclusive<usize>, out: usize) -> std::ops::Range
     (range.start() / 16 * 16)..=((range.end() / 16 * 16 + 15).min(out - 1))
 }
 
+/// The impulse response of the half-size resize (128 × 96 to 64 × 48): what
+/// one source pixel of weight 1 becomes, as (sum of positive weights, sum of
+/// negative weights' magnitudes). Worked with the stage 1 `Resizer` on a
+/// single lit pixel, one channel.
+fn half_size_lobes() -> (f64, f64) {
+    let (w, h) = (128usize, 96usize);
+    let mut resizer = Resizer::new(128, 96, 64, 48, 1).unwrap();
+    let (mut positive, mut negative) = (0.0f64, 0.0f64);
+    let mut add = |row: &[f32]| {
+        for &v in row {
+            if v > 0.0 {
+                positive += f64::from(v);
+            } else {
+                negative -= f64::from(v);
+            }
+        }
+    };
+    for y in 0..h {
+        let mut row = vec![0.0f32; w];
+        if y == 47 {
+            row[63] = 1.0;
+        }
+        resizer.push_row(&row, &mut add);
+    }
+    resizer.finish(&mut add);
+    (positive, negative)
+}
+
+/// The speck's effect on a linear 16-bit export, summed (tone neutral only:
+/// the output is then linear in the converted values, and a sum of
+/// differences carries through the ProPhoto to Adobe RGB matrix).
+///
+/// Written in linear Adobe RGB. One source pixel of value `d` (speck minus
+/// background, in the output's own channel: `d = [M (v_s - v_b)]_c`) becomes
+/// `w * d` over the output, where the weights `w` add up to 1/4 (the area
+/// ratio of a half-size resize), `W+` of them positive and `W-` (the
+/// Lanczos negative lobes) negative. Before clipping, the picture is
+/// `b + w d` over a flat background `b`; clipping to 0..=1 moves each value
+/// toward `b` (which is inside 0..=1) and never past it, so each pixel's
+/// difference keeps its sign and shrinks in size. Hence, per channel, over the reach:
+///
+/// - the sum of the rises is at most `(1 + e) |d| W+` (`W-` when `d < 0`):
+///   a white block, or any value the filter cannot make, fails this;
+/// - the sum of the falls (the dark ring) is at most `(1 + e) |d| W-`
+///   (`W+` when `d < 0`), the Lanczos negative lobes' share, which is
+///   about 0.15 of the speck's own height (the handover's -0.15 bound);
+/// - where nothing is clipped, the signed sum is `d / 4`, within `e`.
+///
+/// Sixteen-bit rounding adds at most half a step per pixel, so the sums
+/// carry `ROUNDING` (half a step over the 17 x 17 pixels of the reach,
+/// as a share of full scale) besides; the reach is at most that large.
+fn speck_sum_bound(doc: &EditDoc, background: u16, label: &str) {
+    const W: u32 = 128;
+    const H: u32 = 96;
+    // Measured on the first run, over all six cases and three channels:
+    // where nothing is clipped the rises, falls and signed sum agree with
+    // the bounds to within 0.07% (0.06004 against 0.06000 at worst, and
+    // never past the bound by more than 0.00005), which is the 16-bit
+    // rounding. e = 2% leaves a margin of about 30 times that.
+    const EPSILON: f64 = 0.02;
+    let speck_at = (63usize, 47usize);
+    let rounding = 0.5 * 17.0 * 17.0 / 65535.0;
+    let dir = tempfile::tempdir().unwrap();
+    let linear = OutputProfile::Custom {
+        name: "linear Adobe RGB".to_string(),
+        icc_base64: base64::engine::general_purpose::STANDARD
+            .encode(IccProfile::linear_adobe_rgb().bytes()),
+    };
+    let make = |speck: bool| {
+        let scan = scan_with(W, H, |x, y| {
+            let code = if speck && (x as usize, y as usize) == speck_at {
+                0
+            } else {
+                background
+            };
+            [code; 3]
+        });
+        let r = Renderer::new(scan.clone(), cache());
+        let dest = dir.path().join(format!("linear-{speck}.tif"));
+        let spec = ExportSpec {
+            format: TIFF16,
+            size: ExportSize::LongEdgePx(W / 2),
+            profile: linear.clone(),
+        };
+        export_to(&r, &scan, doc, &spec, &dest);
+        let Samples::U16(v) = read_tiff(&dest) else {
+            panic!("not 16-bit")
+        };
+        v
+    };
+    let (with, without) = (make(true), make(false));
+    let (ow, oh) = ((W / 2) as usize, (H / 2) as usize);
+    let (xs, ys) = (
+        reach(ow, W as usize, speck_at.0),
+        reach(oh, H as usize, speck_at.1),
+    );
+
+    // The two pixels' converted (linear working) values, and d per channel.
+    let plan = ConversionPlan::new(doc.conversion.as_ref().unwrap(), 3).unwrap();
+    let converted_of = |code: u16| {
+        let mut out = [0.0f32; 3];
+        plan.apply(&[grid_of(code); 3], &mut out);
+        out.map(f64::from)
+    };
+    let (vs, vb) = (converted_of(0), converted_of(background));
+    let adobe = ToWorking::matrix_of(&IccProfile::linear_adobe_rgb()).unwrap();
+    let m = invert(&adobe);
+    let d: Vec<f64> = (0..3)
+        .map(|c| (0..3).map(|k| m[c][k] * (vs[k] - vb[k])).sum())
+        .collect();
+    let b: Vec<f64> = (0..3)
+        .map(|c| (0..3).map(|k| m[c][k] * vb[k]).sum())
+        .collect();
+
+    let (w_pos, w_neg) = half_size_lobes();
+    assert!(
+        ((w_pos - w_neg) - 0.25).abs() < 1e-4,
+        "{label}: the weights add up to {}",
+        w_pos - w_neg
+    );
+    for c in 0..3 {
+        let (mut rises, mut falls, mut signed) = (0.0f64, 0.0f64, 0.0f64);
+        for y in ys.clone() {
+            for x in xs.clone() {
+                let i = (y * ow + x) * 3 + c;
+                let e = (f64::from(with[i]) - f64::from(without[i])) / 65535.0;
+                signed += e;
+                if e > 0.0 {
+                    rises += e;
+                } else {
+                    falls -= e;
+                }
+            }
+        }
+        let (up, down) = if d[c] >= 0.0 {
+            (w_pos, w_neg)
+        } else {
+            (w_neg, w_pos)
+        };
+        let size = d[c].abs();
+        assert!(
+            rises <= (1.0 + EPSILON) * size * up + rounding,
+            "{label}: channel {c}: the rises sum to {rises}, at most {}",
+            size * up
+        );
+        assert!(
+            falls <= (1.0 + EPSILON) * size * down + rounding,
+            "{label}: channel {c}: the falls sum to {falls}, at most {}",
+            size * down
+        );
+        // Unclipped: b stays inside 0..=1 for the most the filter can add
+        // or take away (its largest weight is 1/4 x 1.2 in each direction,
+        // so 0.5 |d| is safe).
+        if b[c] > 0.5 * size && b[c] + 0.5 * size < 1.0 {
+            let want = d[c] / 4.0;
+            assert!(
+                (signed - want).abs() <= EPSILON * want.abs() + rounding,
+                "{label}: channel {c}: the signed sum is {signed}, expected {want}"
+            );
+        }
+    }
+}
+
+/// The inverse of a 3 x 3 matrix (by the adjugate).
+fn invert(m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let cof = |r: usize, c: usize| {
+        let (r1, r2) = ((r + 1) % 3, (r + 2) % 3);
+        let (c1, c2) = ((c + 1) % 3, (c + 2) % 3);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let det = m[0][0] * cof(0, 0) + m[0][1] * cof(0, 1) + m[0][2] * cof(0, 2);
+    let mut out = [[0.0; 3]; 3];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = cof(c, r) / det;
+        }
+    }
+    out
+}
+
 /// A speck is a raw scanner value 0 in a flat frame (an opaque pixel), and
 /// the converted picture has a bounded excursion around it (S3-P8, M2).
 #[test]
@@ -1017,6 +1198,14 @@ fn a_speck_in_an_export_and_preview_stays_bounded() {
                     assert_eq!((pw, ph), (W / 4, H / 4));
                     (tiff, jpeg, preview)
                 };
+                if with_tone {
+                    // The sum bound below needs a linear output, which a tone
+                    // curve (non-linear: Levels gamma, Curves, saturation)
+                    // is not: a sum of differences does not carry through
+                    // it. The checks here stand for the toned cases.
+                } else {
+                    speck_sum_bound(&doc, background, &label);
+                }
                 let (tiff_with, jpeg_with, preview_with) = make(true);
                 let (tiff_without, jpeg_without, preview_without) = make(false);
                 let (ow, oh) = ((W / 2) as usize, (H / 2) as usize);
@@ -1444,9 +1633,11 @@ fn a_grey_raw_negative_with_the_conversion_off_is_as_before() {
     }
 }
 
-/// A develop whose conversion was wanted but whose plan did not come is not
-/// kept; and `render_preview` takes the develop's word on what the scan's
-/// values are only when it agrees with the document's.
+/// A develop says whether it was made for a raw negative (its input is the
+/// scanner's own values): `Develop::build` and `Renderer::develop` set it
+/// from the document, and `render_preview` checks it against its document.
+/// (That an incomplete develop is not cached is not tested: a plan build
+/// fails only by panic.)
 #[test]
 fn a_develop_says_whether_it_reads_scanner_values() {
     let doc = converted(0.0);
