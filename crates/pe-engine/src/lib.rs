@@ -39,9 +39,10 @@ pub use bounded::bounded;
 pub use cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId, cache_budget};
 pub use classify::{classify, has_raw_negative_markers};
 pub use convert::{
-    BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, ConversionPlan,
-    ConversionTrace, DENSITY_MAX, HEADROOM, MIN_SPAN, RANGE, REACH_SLACK, RECIPE, U_MAX, U_MIN,
-    V_FLOOR, reference_channel,
+    AUTO_SHORT_SIDE, AutoMode, AutoResult, BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion,
+    ConversionError, ConversionPlan, ConversionTrace, DENSITY_MAX, EDGE_RUN, EDGE_STEP, HEADROOM,
+    LINE_BIN, MIN_PIXELS, MIN_SPAN, OPAQUE_STEP, RANGE, REACH_SLACK, REBATE_BAND, RECIPE, Rect,
+    U_MAX, U_MIN, V_FLOOR, auto_level, auto_line_stats_bytes, reference_channel,
 };
 pub use develop::Develop;
 pub use doc::{EditDoc, FilmKind, FilmSetup, InputProfileChoice, ScanType};

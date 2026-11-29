@@ -12,8 +12,15 @@
 
 use serde::{Deserialize, Serialize};
 
+mod auto;
 mod plan;
 mod reference;
+
+pub use auto::{
+    AUTO_SHORT_SIDE, AutoMode, AutoResult, EDGE_RUN, EDGE_STEP, LINE_BIN, MIN_PIXELS, OPAQUE_STEP,
+    REBATE_BAND, Rect, auto_level, auto_line_stats_bytes,
+};
+pub(crate) use auto::{AutoInput, auto};
 
 pub(crate) use plan::adobe_to_working;
 pub use plan::{ConversionPlan, ConversionTrace};

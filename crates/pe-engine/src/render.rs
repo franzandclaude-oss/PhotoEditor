@@ -4,13 +4,14 @@
 //! Float data exists only per tile or per row band, never for a whole image.
 
 use crate::cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId};
+use crate::convert::{AutoInput, auto};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Placed;
 use crate::histogram::clipped;
 use crate::input_profile::resolve_effective_input_profile;
 use crate::{
-    Conversion, ConversionPlan, ConversionTrace, Develop, EngineError, Raster, Scan, Tone,
-    ToneStage, ToneTrace,
+    AutoMode, AutoResult, Conversion, ConversionPlan, ConversionTrace, Develop, EngineError,
+    Raster, Rect, Scan, Tone, ToneStage, ToneTrace, auto_level,
 };
 use pe_color::{Ch, FastDisplay, FromWorking, IccProfile, Refusal, ToWorking, quantize_u8};
 use pe_io::{Channels, Samples};
@@ -708,6 +709,68 @@ impl Renderer {
                 }
             }
             Ok(Arc::from(tile))
+        })
+    }
+
+    /// Auto (stage 3, Task 7): the film base and the black and white
+    /// points of this raw negative under `doc`, worked out from the
+    /// scanner's own values at the level [`auto_level`] picks. Colour only:
+    /// nothing found is stored but the conversion. On the worker; takes no
+    /// lock of the renderer or the cache.
+    ///
+    /// `roll_base`: the roll setting's base, if one is set for this folder
+    /// (call C6). `align`: false for souped, redscaled or cross-processed
+    /// film: the base only, the rest neutral (call C6). `current`: the
+    /// photo's conversion, needed by [`AutoMode::Again`] and
+    /// [`AutoMode::DetectBase`] (call C11); without it they act as `Start`
+    /// and as a neutral conversion on the base found.
+    ///
+    /// [`auto_level`]: crate::auto_level
+    pub fn auto_conversion(
+        &self,
+        doc: &EditDoc,
+        mode: AutoMode,
+        roll_base: Option<[f32; 3]>,
+        align: bool,
+        current: Option<&Conversion>,
+    ) -> Result<AutoResult, EngineError> {
+        let dims: Vec<(u32, u32)> = (0..self.scan.level_count())
+            .map(|l| {
+                let raster = self.scan.level(l);
+                (raster.width, raster.height)
+            })
+            .collect();
+        let level_number = auto_level(&dims);
+        let level = self.level(level_number)?;
+        let scan = (self.scan.level0.width, self.scan.level0.height);
+        let trim = match doc.geometry.trim {
+            Some(t) => {
+                let cut = Rect {
+                    x0: t.x0.min(scan.0),
+                    y0: t.y0.min(scan.1),
+                    x1: t.x1.min(scan.0),
+                    y1: t.y1.min(scan.1),
+                };
+                if cut.x0 < cut.x1 && cut.y0 < cut.y1 {
+                    let (x0, y0, x1, y1) = self.placed(doc, level_number)?.kept();
+                    Some((Rect { x0, y0, x1, y1 }, cut))
+                } else {
+                    // Nothing of the trim is in the scan: as no trim, as
+                    // the renderer draws it.
+                    None
+                }
+            }
+            None => None,
+        };
+        auto(&AutoInput {
+            level,
+            level_number,
+            scan,
+            trim,
+            mode,
+            roll_base,
+            align,
+            current,
         })
     }
 

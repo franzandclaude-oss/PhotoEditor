@@ -15,10 +15,10 @@ mod common;
 use common::{MIB, colour_tone, load, progress, toned_tone};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec, InputProfileChoice,
-    Linearizer, Notice, OutputProfile, Renderer, ScanMemory, ScanType, SourceFile, TileCache,
-    TileId, Tone, classify, destination_now, export, level_dims, output_pixels, peek_meta,
-    resolve_input_profile, scan_bytes_needed,
+    AutoMode, Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec,
+    InputProfileChoice, Linearizer, Notice, OutputProfile, Renderer, ScanMemory, ScanType,
+    SourceFile, TileCache, TileId, Tone, classify, destination_now, export, level_dims,
+    output_pixels, peek_meta, resolve_input_profile, scan_bytes_needed,
 };
 use pe_io::{Channels, PageRole, SampleDepth, Samples, TiffSource};
 use std::fs::{self, File};
@@ -386,4 +386,57 @@ fn every_sample_opens_and_is_left_untouched() {
     for shown in uncovered {
         println!("note: {shown} is not in the expected table; it was only loaded");
     }
+}
+
+/// Auto (stage 3, Task 7) on the raw negative sample: a valid result. The
+/// sample's border is thin and uneven, so nothing is expected of the base:
+/// how it was got and what was measured are written out for Billy to look
+/// at.
+#[test]
+fn auto_on_the_raw_negative_sample() {
+    let Some(dir) = samples_dir() else {
+        println!("skipped: there is no samples/ folder here and PE_SAMPLES names none");
+        return;
+    };
+    let path = dir.join("35mm-colour").join("64_Bit_HDRi_RAW.tif");
+    if !path.is_file() {
+        println!("skipped: {} is not here", path.display());
+        return;
+    }
+    let before = whole_file_hash(&path);
+    let mem = ScanMemory::new(2 << 30);
+    let scan = load(&path, &mem, &Linearizer::identity()).unwrap();
+    let (width, height) = (scan.level0.width, scan.level0.height);
+    let doc = EditDoc {
+        film: classify(&scan.meta, Channels::Rgb, None),
+        ..EditDoc::default()
+    };
+    assert_eq!(doc.film.scan_type, ScanType::RawNegative);
+    let renderer = Renderer::new(scan, Arc::new(TileCache::new(64 * MIB)));
+    let start = std::time::Instant::now();
+    let result = renderer
+        .auto_conversion(&doc, AutoMode::Start, None, true, None)
+        .unwrap();
+    let took = start.elapsed();
+    result.conversion.validate().unwrap();
+    let m = result.measured;
+    assert!(m.x0 < m.x1 && m.x1 <= width && m.y0 < m.y1 && m.y1 <= height);
+    println!(
+        "64_Bit_HDRi_RAW.tif ({width} × {height}): Auto in {:.0} ms; base {:?} from {:?}; \
+         measured x {}..{}, y {}..{} ({:.0} % of the scan); black {:?}, white {:?}; \
+         median transmission {:?}",
+        took.as_secs_f64() * 1000.0,
+        result.conversion.base,
+        result.conversion.base_from,
+        m.x0,
+        m.x1,
+        m.y0,
+        m.y1,
+        f64::from(m.x1 - m.x0) * f64::from(m.y1 - m.y0) / (f64::from(width) * f64::from(height))
+            * 100.0,
+        result.conversion.shadows,
+        result.conversion.highlights,
+        result.median_transmission,
+    );
+    assert_eq!(whole_file_hash(&path), before, "the sample was changed");
 }
