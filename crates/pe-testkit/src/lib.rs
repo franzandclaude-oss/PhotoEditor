@@ -13,6 +13,9 @@
 //! This is test support code: it panics on impossible requests (a zero-sized
 //! page, a file over 4 GiB) instead of returning errors.
 
+mod negative;
+pub use negative::*;
+
 /// Bits per sample of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Depth {
