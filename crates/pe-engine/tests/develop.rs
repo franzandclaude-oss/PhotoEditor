@@ -11,14 +11,18 @@ mod common;
 use common::{MIB, colour_tone, load, progress, write_file};
 use pe_color::{Ch, IccProfile, ToWorking};
 use pe_engine::{
-    CacheKey, Conversion, Destination, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec,
-    FilmKind, FilmSetup, InputProfileChoice, Linearizer, Notice, OutputProfile, Renderer,
-    SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE, TileCache, TileId, Tone, ToneStage, export,
+    CacheKey, Conversion, ConversionPlan, Destination, Develop, EditDoc, ExportFormat, ExportSize,
+    ExportSpec, FilmKind, FilmSetup, GUTTER, InputProfileChoice, Linearizer, Notice, OutputProfile,
+    Raster, Renderer, SCANNER_LINEAR, Scan, ScanMemory, ScanType, TILE, TileCache, TileId, Tone,
+    ToneStage, encode::encode_f64, export, plain_bin, reference_channel, render_preview,
     resolve_input_profile,
 };
-use pe_io::{Channels, Samples};
+use pe_io::{Channels, SampleDepth, Samples, TiffSource};
 use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
 use rayon::prelude::*;
+use std::fs;
+use std::io::BufReader;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
@@ -644,4 +648,798 @@ fn two_conversions_are_each_built_once() {
         r.develop(&b);
     }
     assert_eq!(r.stats().conversion_plans_built, 2);
+}
+
+// ------------------------------------------- screen, export, chain, speck
+
+/// A 16-bit RGB scan of `width` × `height` whose pixels are `pixel(x, y)`,
+/// loaded as a raw negative is (level 0 only).
+fn scan_with(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u16; 3]) -> Scan {
+    let base = scan_of(width, height, Depth::U16, None).level0_only();
+    let mem = ScanMemory::new(64 * MIB);
+    let mut grant = mem
+        .reserve(u64::from(width) * u64::from(height) * 6)
+        .unwrap();
+    let mut raster = Raster::alloc(width, height, 3, SampleDepth::U16, &mut grant).unwrap();
+    let Samples::U16(samples) = &mut raster.samples else {
+        panic!("not 16-bit")
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y as usize * width as usize + x as usize) * 3;
+            samples[at..at + 3].copy_from_slice(&pixel(x, y));
+        }
+    }
+    Scan {
+        level0: Arc::new(raster),
+        ..base
+    }
+}
+
+fn export_to(r: &Renderer, scan: &Scan, doc: &EditDoc, spec: &ExportSpec, dest: &Path) {
+    let cancel = AtomicBool::new(false);
+    export(
+        r,
+        scan,
+        doc,
+        spec,
+        None,
+        dest,
+        Destination::Absent,
+        &ScanMemory::new(256 * MIB),
+        &progress(&cancel),
+    )
+    .unwrap();
+}
+
+const TIFF8: ExportFormat = ExportFormat::Tiff {
+    sixteen_bit: false,
+    lzw: true,
+};
+const TIFF16: ExportFormat = ExportFormat::Tiff {
+    sixteen_bit: true,
+    lzw: true,
+};
+
+fn export_spec(format: ExportFormat, size: ExportSize) -> ExportSpec {
+    ExportSpec {
+        format,
+        size,
+        profile: OutputProfile::Srgb,
+    }
+}
+
+fn read_tiff(path: &Path) -> Samples {
+    let mut tiff = TiffSource::open(BufReader::new(fs::File::open(path).unwrap())).unwrap();
+    let page = tiff.image_page().clone();
+    tiff.read_rows(page.index, 0, page.height).unwrap()
+}
+
+fn read_jpeg(path: &Path) -> (usize, usize, Vec<u8>) {
+    let bytes = fs::read(path).unwrap();
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&bytes));
+    let pixels = decoder.decode().unwrap();
+    let (w, h) = decoder.dimensions().unwrap();
+    (w, h, pixels)
+}
+
+/// The Little CMS screen path's level-0 tile of `doc`, as RGB (the gutter
+/// left off).
+fn screen_rgb(r: &Renderer, doc: &EditDoc) -> (usize, usize, Vec<u8>) {
+    r.use_fast_display(false);
+    let id = TileId {
+        level: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let tile = r.display_tile(doc, id, &srgb()).unwrap();
+    let (w, h) = (tile.width as usize, tile.height as usize);
+    let stride = w + 2 * GUTTER as usize;
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y + GUTTER as usize) * stride + x + GUTTER as usize) * 4;
+            rgb.extend_from_slice(&tile.rgba[at..at + 3]);
+        }
+    }
+    (w, h, rgb)
+}
+
+/// The same pixel of a converted raw negative comes out exactly the same
+/// through a display tile (the Little CMS path, S2-M5) and through an 8-bit
+/// export: same size, sRGB, no resize (review focus 7).
+#[test]
+fn screen_and_export_agree_with_a_conversion() {
+    let scan = scan_of(300, 200, Depth::U16, None).level0_only();
+    let r = Renderer::new(scan.clone(), cache());
+    let mut toned = converted(0.5);
+    toned.tone = colour_tone();
+    let mut off = toned.clone();
+    off.conversion.as_mut().unwrap().on = false;
+    let mut turned = toned.clone();
+    turned.geometry.quarter_turns = 1;
+    let cases = [
+        ("conversion and tone", toned),
+        ("conversion only", converted(-0.5)),
+        ("conversion off, tone", off),
+        ("conversion, tone, turned", turned),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (name, doc) in cases {
+        let dest = dir
+            .path()
+            .join(format!("{}.tif", name.replace([' ', ','], "_")));
+        let spec = export_spec(TIFF8, ExportSize::Original);
+        export_to(&r, &scan, &doc, &spec, &dest);
+        let Samples::U8(file) = read_tiff(&dest) else {
+            panic!("not 8-bit")
+        };
+        let (w, h, screen) = screen_rgb(&r, &doc);
+        assert_eq!(file.len(), w * h * 3, "{name}");
+        assert!(file == screen, "{name}: the screen and the file differ");
+        // The picture is not flat: this compares something.
+        assert!(file.iter().any(|v| *v != file[0]), "{name}: flat");
+    }
+    // The conversion changes the picture: not the same as with it off.
+    let mut with = converted(0.5);
+    with.tone = colour_tone();
+    let mut without = with.clone();
+    without.conversion = None;
+    assert!(screen_rgb(&r, &with).2 != screen_rgb(&r, &without).2);
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// The value the cache holds for step `k`.
+fn grid(k: u16) -> f32 {
+    f32::from(k) / 65535.0
+}
+
+/// The f64 chain for one pixel, worked here and not by `ConversionPlan`: the
+/// reference per channel, the Adobe RGB matrix summed left to right, rounded
+/// once.
+fn chain(conv: &Conversion, codes: [u16; 3], m: &[[f64; 3]; 3]) -> [f32; 3] {
+    let l: Vec<f64> = (0..3)
+        .map(|c| reference_channel(conv, c, f64::from(grid(codes[c]))))
+        .collect();
+    let mut out = [0.0f32; 3];
+    for (o, row) in out.iter_mut().zip(m) {
+        *o = (row[0] * l[0] + row[1] * l[1] + row[2] * l[2]) as f32;
+    }
+    out
+}
+
+/// Task 4's codes and triples (the reviewer's `[25164, 24815, 57679]`, then
+/// 10,000 mixed ones near the base, at the ends and anywhere), through
+/// stage 2's tone stage with the reviewer's strong master Levels (black
+/// 0.0028569675050675869, gamma 9.99), with a non-identity tone and with
+/// none: `Develop`'s output is the tone stage on the once-rounded
+/// conversion, bit for bit (S3-P1).
+#[test]
+fn develop_then_strong_levels_matches_the_f64_chain() {
+    let m = ToWorking::matrix_of(&IccProfile::linear_adobe_rgb()).unwrap();
+    let mut other = Conversion {
+        base: [0.6, 0.55, 0.4],
+        shadows: [0.1; 3],
+        highlights: [2.0; 3],
+        contrast: 30.0,
+        exposure: 0.5,
+        ..Conversion::default()
+    };
+    other.make_valid();
+    assert_eq!(other.validate(), Ok(()));
+
+    let strong = |tone: &mut Tone| {
+        tone.levels.master.in_black = 0.002_856_967_5; // the reviewer's 0.0028569675050675869, as the f32 it is
+        tone.levels.master.gamma = 9.99;
+    };
+    let mut levels_only = Tone::default();
+    strong(&mut levels_only);
+    let mut busy = colour_tone();
+    strong(&mut busy);
+    for tone in [&levels_only, &busy] {
+        assert_eq!(tone.validate(), Ok(()));
+    }
+    let tones = [None, Some(levels_only), Some(busy)];
+
+    for conv in [Conversion::default(), other] {
+        let base_codes: Vec<u16> = conv
+            .base
+            .iter()
+            .map(|b| (b * 65535.0).round() as u16)
+            .collect();
+        let mut triples = vec![[25164u16, 24815, 57679]];
+        let mut rng = Lcg(42);
+        for _ in 0..10_000 {
+            let mode = rng.below(4);
+            let mut codes = [0u16; 3];
+            for (c, code) in codes.iter_mut().enumerate() {
+                *code = match (mode, rng.below(4)) {
+                    (0, _) => rng.below(65536) as u16,
+                    // Near the base, where the matrix sums nearly cancel.
+                    (1, _) => (u64::from(base_codes[c]) + rng.below(41) - 20) as u16,
+                    (_, 0) => 0,
+                    (_, 1) => base_codes[c],
+                    (_, 2) => 65535,
+                    _ => rng.below(65536) as u16,
+                };
+            }
+            triples.push(codes);
+        }
+        let cached: Vec<f32> = triples.iter().flatten().map(|&k| grid(k)).collect();
+        let converted_once: Vec<f32> = triples
+            .iter()
+            .flat_map(|&codes| chain(&conv, codes, &m))
+            .collect();
+
+        for tone in &tones {
+            let doc = EditDoc {
+                film: raw_negative(),
+                conversion: Some(conv.clone()),
+                tone: tone.clone().unwrap_or_default(),
+                ..EditDoc::default()
+            };
+            let develop = Develop::build(&doc, 3);
+            let stage = tone.as_ref().map(|t| ToneStage::new(t, 3).unwrap());
+            let mut want = vec![0.0f32; cached.len() / 3 * usize::from(develop.out_channels())];
+            match &stage {
+                Some(stage) => stage.apply(&converted_once, &mut want),
+                None => want.copy_from_slice(&converted_once),
+            }
+            let mut got = vec![0.0f32; want.len()];
+            develop.apply(&cached, &mut got);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "tone {} value {i}",
+                    stage.is_some()
+                );
+            }
+            // The Curves-input product's final picture is the same bits.
+            let mut again = vec![0.0f32; want.len()];
+            let mut curves_in = vec![0.0f32; cached.len()];
+            develop.apply_with_curves_input(&cached, &mut again, &mut curves_in);
+            assert!(
+                again
+                    .iter()
+                    .zip(&want)
+                    .all(|(g, w)| g.to_bits() == w.to_bits())
+            );
+            // And convert, then the tone alone, is apply.
+            let mut working = vec![0.0f32; cached.len()];
+            develop.convert(&cached, &mut working);
+            assert!(
+                working
+                    .iter()
+                    .zip(&converted_once)
+                    .all(|(g, w)| g.to_bits() == w.to_bits())
+            );
+            let mut third = vec![0.0f32; want.len()];
+            develop.apply_converted(&working, &mut third);
+            assert!(
+                third
+                    .iter()
+                    .zip(&want)
+                    .all(|(g, w)| g.to_bits() == w.to_bits())
+            );
+        }
+    }
+}
+
+/// Reach, in output pixels, of a source pixel `at` under a resize of
+/// `src` to `out` pixels: Lanczos 3 reaches three lobes of the source
+/// scale either side; two more source pixels are slack.
+fn reach(out: usize, src: usize, at: usize) -> std::ops::RangeInclusive<usize> {
+    let scale = src as f64 / out as f64;
+    let reach = 3.0 * scale.max(1.0) + 2.0;
+    let inside: Vec<usize> = (0..out)
+        .filter(|&j| (((j as f64) + 0.5) * scale - (at as f64 + 0.5)).abs() <= reach)
+        .collect();
+    inside[0]..=inside[inside.len() - 1]
+}
+
+/// `reach`, widened to whole 16-pixel blocks (JPEG's DCT and chroma blocks).
+fn blocks(range: std::ops::RangeInclusive<usize>, out: usize) -> std::ops::RangeInclusive<usize> {
+    (range.start() / 16 * 16)..=((range.end() / 16 * 16 + 15).min(out - 1))
+}
+
+/// A speck is a raw scanner value 0 in a flat frame (an opaque pixel), and
+/// the converted picture has a bounded excursion around it (S3-P8, M2).
+#[test]
+fn a_speck_in_an_export_and_preview_stays_bounded() {
+    const W: u32 = 128;
+    const H: u32 = 96;
+    let speck_at = (63usize, 47usize);
+    let stage = ToneStage::new(&colour_tone(), 3).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for background in [6554u16, 65535] {
+        for exposure in [-3.0f32, 0.0, 3.0] {
+            for with_tone in [false, true] {
+                let mut doc = converted(exposure);
+                if with_tone {
+                    doc.tone = colour_tone();
+                }
+                // Linear working values: the bound of Task 4's speck test.
+                let scale = f64::from(exposure).exp2();
+                let (lo, hi) = if with_tone {
+                    (-0.07, 1.07)
+                } else {
+                    (-0.15 * scale, 2.1 * scale)
+                };
+                let bound16 = |v: f64| (encode_f64(v).clamp(0.0, 1.0) * 65535.0).round() as u32;
+                let bound8 = |v: f64| (encode_f64(v).clamp(0.0, 1.0) * 255.0).round() as u32;
+                let label = format!("background {background} exposure {exposure} tone {with_tone}");
+
+                let make = |speck: bool| {
+                    let scan = scan_with(W, H, |x, y| {
+                        let code = if speck && (x as usize, y as usize) == speck_at {
+                            0
+                        } else {
+                            background
+                        };
+                        [code; 3]
+                    });
+                    let r = Renderer::new(scan.clone(), cache());
+                    let half = ExportSize::LongEdgePx(W / 2);
+                    let (tiff, jpeg) = (
+                        dir.path()
+                            .join(format!("{label}-{speck}.tif").replace(' ', "_")),
+                        dir.path()
+                            .join(format!("{label}-{speck}.jpg").replace(' ', "_")),
+                    );
+                    export_to(&r, &scan, &doc, &export_spec(TIFF16, half.clone()), &tiff);
+                    export_to(
+                        &r,
+                        &scan,
+                        &doc,
+                        &export_spec(ExportFormat::Jpeg { quality: 90 }, half),
+                        &jpeg,
+                    );
+                    let Samples::U16(tiff) = read_tiff(&tiff) else {
+                        panic!("not 16-bit")
+                    };
+                    let (_, _, jpeg) = read_jpeg(&jpeg);
+                    let develop = Develop::build(&doc, 3);
+                    let (pw, ph, preview) =
+                        render_preview(&scan.level0, &srgb(), &doc, &develop, W / 4).unwrap();
+                    assert_eq!((pw, ph), (W / 4, H / 4));
+                    (tiff, jpeg, preview)
+                };
+                let (tiff_with, jpeg_with, preview_with) = make(true);
+                let (tiff_without, jpeg_without, preview_without) = make(false);
+                let (ow, oh) = ((W / 2) as usize, (H / 2) as usize);
+                assert_eq!(tiff_with.len(), ow * oh * 3, "{label}");
+                assert_eq!(jpeg_with.len(), ow * oh * 3, "{label}");
+
+                // A 16-bit TIFF at half size: outside the filter's reach every
+                // value is the speck-free one exactly; inside, within the
+                // bound's 16-bit value.
+                let (xs, ys) = (
+                    reach(ow, W as usize, speck_at.0),
+                    reach(oh, H as usize, speck_at.1),
+                );
+                let mut outside = 0;
+                let mut moved = false;
+                for y in 0..oh {
+                    for x in 0..ow {
+                        for c in 0..3 {
+                            let i = (y * ow + x) * 3 + c;
+                            if xs.contains(&x) && ys.contains(&y) {
+                                moved |= tiff_with[i] != tiff_without[i];
+                                assert!(
+                                    u32::from(tiff_with[i]) <= bound16(hi)
+                                        && u32::from(tiff_with[i]) >= bound16(lo),
+                                    "{label}: TIFF ({x}, {y}) is {}",
+                                    tiff_with[i]
+                                );
+                            } else {
+                                outside += 1;
+                                assert_eq!(
+                                    tiff_with[i], tiff_without[i],
+                                    "{label}: TIFF ({x}, {y})"
+                                );
+                            }
+                        }
+                    }
+                }
+                assert!(outside > ow * oh, "{label}: the reach covers too much");
+                // The speck is felt near itself unless, once toned and
+                // limited to 0..1, it and the background are the same value.
+                let seen = |code: u16| {
+                    let plan = ConversionPlan::new(doc.conversion.as_ref().unwrap(), 3).unwrap();
+                    let mut linear = [0.0f32; 3];
+                    plan.apply(&[grid(code); 3], &mut linear);
+                    let mut toned = [0.0f32; 3];
+                    if with_tone {
+                        stage.apply(&linear, &mut toned);
+                    } else {
+                        toned = linear;
+                    }
+                    toned.map(|v| bound16(f64::from(v)))
+                };
+                if seen(0) != seen(background) {
+                    assert!(moved, "{label}: the speck is not felt");
+                }
+
+                // The JPEG: the reach widened to whole 16 × 16 blocks may move;
+                // everywhere else within 2 levels; inside, not past the bound.
+                let (bx, by) = (blocks(xs.clone(), ow), blocks(ys.clone(), oh));
+                for y in 0..oh {
+                    for x in 0..ow {
+                        for c in 0..3 {
+                            let i = (y * ow + x) * 3 + c;
+                            let (a, b) = (jpeg_with[i], jpeg_without[i]);
+                            if bx.contains(&x) && by.contains(&y) {
+                                assert!(
+                                    u32::from(a) <= bound8(hi) && u32::from(a) >= bound8(lo),
+                                    "{label}: JPEG ({x}, {y}) is {a}"
+                                );
+                            } else {
+                                assert!(a.abs_diff(b) <= 2, "{label}: JPEG ({x}, {y}): {a} vs {b}");
+                            }
+                        }
+                    }
+                }
+
+                // The stored preview (a quarter size): the reach, then within 2.
+                let (pw, ph) = ((W / 4) as usize, (H / 4) as usize);
+                let (px, py) = (
+                    blocks(reach(pw, W as usize, speck_at.0), pw),
+                    blocks(reach(ph, H as usize, speck_at.1), ph),
+                );
+                for y in 0..ph {
+                    for x in 0..pw {
+                        for c in 0..3 {
+                            let i = (y * pw + x) * 3 + c;
+                            let (a, b) = (preview_with[i], preview_without[i]);
+                            if px.contains(&x) && py.contains(&y) {
+                                assert!(
+                                    u32::from(a) <= bound8(hi) && u32::from(a) >= bound8(lo),
+                                    "{label}: preview ({x}, {y}) is {a}"
+                                );
+                            } else {
+                                assert!(
+                                    a.abs_diff(b) <= 2,
+                                    "{label}: preview ({x}, {y}): {a} vs {b}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------ the graphs, eyedroppers
+
+/// Bins of one channel of interleaved three-channel values, worked here
+/// with `plain_bin` (not by the histogram's own counting).
+fn bins_of(values: &[f32]) -> [[u32; 256]; 3] {
+    let mut bins = [[0u32; 256]; 3];
+    for px in values.as_chunks::<3>().0 {
+        for c in 0..3 {
+            bins[c][plain_bin(px[c])] += 1;
+        }
+    }
+    bins
+}
+
+/// On a converted raw negative, the Levels graph is the histogram of the
+/// converted, balanced values and the Curves graph that of
+/// `apply_with_curves_input`'s product, not of the negative (A2, S3-P3).
+#[test]
+fn the_levels_and_curves_graphs_count_the_positive() {
+    let scan = scan_of(300, 200, Depth::U16, None).level0_only();
+    let r = Renderer::new(scan, cache());
+    let mut balance_only = Tone::default();
+    balance_only.balance.temperature = 30.0;
+    balance_only.balance.tint = -15.0;
+    let mut levels_only = Tone::default();
+    levels_only.levels.master.in_black = 0.05;
+    levels_only.levels.master.gamma = 1.4;
+    for (name, tone) in [
+        ("no tone", Tone::default()),
+        ("balance only", balance_only),
+        ("levels only", levels_only),
+        ("everything", colour_tone()),
+    ] {
+        let doc = EditDoc {
+            tone: tone.clone(),
+            ..converted(0.5)
+        };
+        let id = TileId {
+            level: 0,
+            tx: 0,
+            ty: 0,
+        };
+        // The scanner's values, and their conversion worked here from the
+        // plan alone.
+        let cached = r.working_tile(&doc, id).unwrap();
+        let plan = ConversionPlan::new(doc.conversion.as_ref().unwrap(), 3).unwrap();
+        let mut converted_values = vec![0.0f32; cached.len()];
+        plan.apply(&cached, &mut converted_values);
+        let gains = tone.gains_before_levels(3);
+        let balanced: Vec<f32> = converted_values
+            .iter()
+            .zip(gains.iter().cycle())
+            .map(|(&v, &g)| v * g)
+            .collect();
+        let want_levels = bins_of(&balanced);
+        // Curves' input: the stage's product after balance and Levels.
+        let want_curves = match ToneStage::new(&tone, 3) {
+            Some(stage) => {
+                let mut out = vec![0.0f32; cached.len()];
+                let mut mid = vec![0.0f32; cached.len()];
+                stage.apply_with_curves_input(&converted_values, &mut out, &mut mid);
+                bins_of(&mid)
+            }
+            None => bins_of(&converted_values),
+        };
+
+        let got = r.histograms(&doc, 0).unwrap();
+        let pixels = 300 * 200;
+        assert_eq!(got.levels_input.pixels, pixels, "{name}");
+        assert_eq!(got.curves_input.pixels, pixels, "{name}");
+        assert_eq!(
+            [
+                got.levels_input.red,
+                got.levels_input.green,
+                got.levels_input.blue
+            ],
+            want_levels,
+            "{name}: Levels graph"
+        );
+        assert_eq!(
+            [
+                got.curves_input.red,
+                got.curves_input.green,
+                got.curves_input.blue
+            ],
+            want_curves,
+            "{name}: Curves graph"
+        );
+        // Not the negative's: the scanner's own values bin differently.
+        let negative = bins_of(&cached);
+        assert!(
+            negative != want_levels,
+            "{name}: the converted picture bins like the negative"
+        );
+    }
+}
+
+/// The mean of the converted pixels of the 25 at `(x, y)` radius 2, and the
+/// mean of the scanner values, worked by hand from the plan.
+fn patch_means(scan: &Scan, conv: &Conversion, (cx, cy): (u32, u32)) -> ([f32; 3], [f32; 3]) {
+    let plan = ConversionPlan::new(conv, 3).unwrap();
+    let Samples::U16(samples) = &scan.level0.samples else {
+        panic!("not 16-bit")
+    };
+    let w = scan.level0.width as usize;
+    let (mut raw, mut positive) = ([0.0f64; 3], [0.0f64; 3]);
+    for y in cy - 2..=cy + 2 {
+        for x in cx - 2..=cx + 2 {
+            let at = (y as usize * w + x as usize) * 3;
+            let px: Vec<f32> = samples[at..at + 3].iter().map(|&k| grid_of(k)).collect();
+            let mut out = [0.0f32; 3];
+            plan.apply(&px, &mut out);
+            for c in 0..3 {
+                raw[c] += f64::from(px[c]);
+                positive[c] += f64::from(out[c]);
+            }
+        }
+    }
+    (
+        raw.map(|v| (v / 25.0) as f32),
+        positive.map(|v| (v / 25.0) as f32),
+    )
+}
+
+fn grid_of(k: u16) -> f32 {
+    f32::from(k) / 65535.0
+}
+
+/// A tone eyedropper averages the converted pixels, not the scanner's
+/// (the reviewer's 5 × 5 patch: 12 pixels at 52056, 13 at 655, where the
+/// average of the negative converts to 0.0115 and the average of the
+/// positive is 0.520). The base eyedropper's own product is the mean of
+/// the scanner values (S3-P3).
+#[test]
+fn a_tone_eyedropper_averages_the_positive() {
+    const CODES: ([u16; 3], [u16; 3]) = ([52056, 46850, 41645], [655, 590, 524]);
+    // A 5 × 5 patch centred on each of these (source pixels), on 30000.
+    let centres = [(200u32, 100u32), (511, 100), (200, 250)];
+    let scan = scan_with(700, 300, |x, y| {
+        for (cx, cy) in centres {
+            if x.abs_diff(cx) <= 2 && y.abs_diff(cy) <= 2 {
+                let k = ((y + 2 - cy) * 5 + (x + 2 - cx)) as usize;
+                return if k % 2 == 1 { CODES.0 } else { CODES.1 };
+            }
+        }
+        [30000; 3]
+    });
+    let r = Renderer::new(scan.clone(), cache());
+    let encode3 = |v: [f32; 3]| v.map(|x| encode_f64(f64::from(x)));
+
+    for (what, centre, turns, exposure) in [
+        ("middle", (200u32, 100u32), 0u8, 0.0f32),
+        ("tile edge", (511, 100), 0, 0.0),
+        ("turned", (200, 250), 1, 0.0),
+        ("after a conversion change", (200, 100), 0, 1.5),
+    ] {
+        let mut doc = converted(exposure);
+        doc.geometry.quarter_turns = turns;
+        // The sample point in output coordinates: a quarter turn clockwise
+        // takes source (sx, sy) to (last_row - sy, sx).
+        let (ox, oy) = match turns {
+            0 => centre,
+            _ => (299 - centre.1, centre.0),
+        };
+        let conv = doc.conversion.clone().unwrap();
+        let (raw_mean, positive_mean) = patch_means(&scan, &conv, centre);
+        let got = r.sample_both(&doc, 0, ox, oy, 2).unwrap();
+
+        // The Levels sample's working mean is the mean of the 25 converted
+        // pixels (no tone: what is seen is the pixel encoded).
+        let want = encode3(positive_mean);
+        for (c, (g, w)) in got.tone.levels_in_exact.iter().zip(want).enumerate() {
+            assert!((g - w).abs() < 1e-6, "{what}: channel {c}: {g} vs {w}");
+        }
+        // The base sample's scanner mean is the mean of the 25 scanner values.
+        for (c, (g, w)) in got.scanner.iter().zip(raw_mean).enumerate() {
+            assert!((g - w).abs() < 1e-6, "{what}: scanner {c}");
+        }
+        // And that is not what converting the average would give.
+        let plan = ConversionPlan::new(&conv, 3).unwrap();
+        let of_the_mean = plan.trace(&raw_mean).out;
+        assert!(
+            (0..3).any(|c| (of_the_mean[c] - positive_mean[c]).abs() > 0.05),
+            "{what}: the patch cannot tell the two means apart: {of_the_mean:?} vs {positive_mean:?}"
+        );
+        assert!(got.conversion.is_some(), "{what}");
+    }
+}
+
+// ------------------------------------------- the negative view, more cases
+
+fn level0_tile(r: &Renderer, doc: &EditDoc) -> Arc<[f32]> {
+    r.working_tile(
+        doc,
+        TileId {
+            level: 0,
+            tx: 0,
+            ty: 0,
+        },
+    )
+    .unwrap()
+}
+
+/// A raw negative's embedded profile is ignored ON PURPOSE (plan A4, C12):
+/// its scanner values are read as linear, whatever the file embeds. This
+/// DEPARTS from stage 2, which honoured an embedded profile on a raw
+/// negative. Ste's real HDRi RAW embeds none, so it is unaffected. The
+/// conversion-off view of a scan with an embedded gamma Adobe RGB profile
+/// is exactly the view of the same pixels with no profile.
+#[test]
+fn a_raw_negatives_embedded_profile_is_ignored_on_purpose() {
+    let with_profile = scan_of(
+        300,
+        200,
+        Depth::U16,
+        Some(IccProfile::adobe_rgb().bytes().to_vec()),
+    );
+    let without = scan_of(300, 200, Depth::U16, None);
+    let (a, b) = (
+        Renderer::new(with_profile, cache()),
+        Renderer::new(without, cache()),
+    );
+    let off = Conversion {
+        on: false,
+        ..Conversion::default()
+    };
+    for (conversion, tone) in [(None, Tone::default()), (Some(off), colour_tone())] {
+        let doc = EditDoc {
+            film: raw_negative(),
+            conversion,
+            tone,
+            ..EditDoc::default()
+        };
+        let (ta, tb) = (level0_tile(&a, &doc), level0_tile(&b, &doc));
+        assert!(ta == tb, "the embedded profile changed the cached values");
+        let (da, db) = (a.develop(&doc), b.develop(&doc));
+        let (mut oa, mut ob) = (vec![0.0f32; ta.len()], vec![0.0f32; tb.len()]);
+        da.apply(&ta, &mut oa);
+        db.apply(&tb, &mut ob);
+        assert!(oa == ob, "the view differs");
+        let id = TileId {
+            level: 0,
+            tx: 0,
+            ty: 0,
+        };
+        assert_eq!(
+            a.display_tile(&doc, id, &srgb()).unwrap().rgba,
+            b.display_tile(&doc, id, &srgb()).unwrap().rgba
+        );
+    }
+}
+
+/// A grey (one-channel) raw negative with the conversion off or unset is
+/// the negative as stage 2 showed it: one channel, the scanner's values
+/// read as linear grey, no matrix.
+#[test]
+fn a_grey_raw_negative_with_the_conversion_off_is_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = PageSpec {
+        strips: Strips::Rows(64),
+        ..PageSpec::new(300, 200, Depth::U16, Chan::Gray)
+    };
+    let path = write_file(dir.path(), "grey.tif", &write_tiff(&[spec], Endian::Little));
+    let scan = load(&path, &ScanMemory::new(64 * MIB), &Linearizer::identity()).unwrap();
+    let r = Renderer::new(scan.clone(), cache());
+    let Samples::U16(samples) = &scan.level0.samples else {
+        panic!("16 bit")
+    };
+    let off = Conversion {
+        on: false,
+        ..Conversion::default()
+    };
+    for conversion in [None, Some(off)] {
+        let negative = EditDoc {
+            film: FilmSetup {
+                scan_type: ScanType::RawNegative,
+                film: FilmKind::BwNegative,
+                ..FilmSetup::default()
+            },
+            conversion,
+            ..EditDoc::default()
+        };
+        let develop = r.develop(&negative);
+        assert!(!develop.has_conversion() && develop.is_identity());
+        assert_eq!(develop.out_channels(), 1);
+        let tile = level0_tile(&r, &negative);
+        // The scanner's values on the grid, and the develop gives them back.
+        assert_eq!(tile.len(), samples.len());
+        for (x, &k) in tile.iter().zip(samples.iter()) {
+            assert_eq!(x.to_bits(), grid_of(k).to_bits());
+        }
+        let mut out = vec![0.0f32; tile.len()];
+        develop.apply(&tile, &mut out);
+        assert!(out == tile.to_vec());
+        // The screen, as stage 2's grey raw scan (read as linear grey).
+        let stage_2 = EditDoc {
+            film: FilmSetup {
+                scan_type: ScanType::RawPositive,
+                film: FilmKind::Slide,
+                ..FilmSetup::default()
+            },
+            ..EditDoc::default()
+        };
+        let id = TileId {
+            level: 0,
+            tx: 0,
+            ty: 0,
+        };
+        let a = r.display_tile(&negative, id, &srgb()).unwrap();
+        let b = r.display_tile(&stage_2, id, &srgb()).unwrap();
+        let worst = a
+            .rgba
+            .iter()
+            .zip(&b.rgba)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "screen differs by {worst} levels");
+    }
 }
