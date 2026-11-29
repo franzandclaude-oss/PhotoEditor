@@ -4,6 +4,16 @@
 use crate::doc::{FilmKind, FilmSetup, ScanType};
 use pe_io::{Channels, ScanMeta};
 
+/// Whether the file carries SilverFast's raw negative markers: `Negative=Yes`
+/// and `Gamma=1`. The classifier calls a scan a raw negative on these and
+/// nothing else; a scan the user marks "Raw negative" by hand may lack them
+/// (stage 3, decision 201).
+pub fn has_raw_negative_markers(meta: &ScanMeta) -> bool {
+    let info = meta.silverfast.as_ref();
+    info.and_then(|info| info.negative) == Some(true)
+        && info.and_then(|info| info.gamma) == Some(1.0)
+}
+
 /// The film setup a newly opened scan starts with.
 ///
 /// The scan type comes from the file alone. `folder_default` is the setup

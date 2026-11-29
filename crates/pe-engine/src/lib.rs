@@ -37,7 +37,7 @@ mod tone;
 
 pub use bounded::bounded;
 pub use cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId, cache_budget};
-pub use classify::classify;
+pub use classify::{classify, has_raw_negative_markers};
 pub use convert::{
     BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, ConversionPlan,
     ConversionTrace, DENSITY_MAX, HEADROOM, MIN_SPAN, RANGE, REACH_SLACK, RECIPE, U_MAX, U_MIN,

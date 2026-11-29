@@ -31,6 +31,11 @@ fn silverfast(negative: Option<bool>, gamma: Option<f32>, hdr: Option<bool>) -> 
     }
 }
 
+/// What SilverFast writes into a raw negative: `Negative=Yes`, `Gamma=1`.
+fn marked(icc: Option<&IccProfile>) -> ScanMeta {
+    meta(icc, Some(silverfast(Some(true), Some(1.0), Some(true))))
+}
+
 fn setup(scan_type: ScanType, film: FilmKind, souped: bool) -> FilmSetup {
     FilmSetup {
         scan_type,
@@ -163,14 +168,46 @@ fn resolve_table() {
             IccProfile::prophoto(),
             None,
         ),
-        // (Except a raw negative: it has no input profile, stage 3.)
+        // (Except a raw negative: it has no input profile, stage 3. SilverFast's
+        // own raw scan says nothing about it; a scan the user marked "Raw
+        // negative" by hand, with no raw markers, says it is not marked,
+        // decision 201: its Adobe RGB is not read either.)
+        (
+            marked(Some(&IccProfile::adobe_rgb())),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            None,
+        ),
         (
             meta(Some(&IccProfile::adobe_rgb()), None),
             Rgb,
             RawNegative,
             Choice::Auto,
             IccProfile::linear_adobe_rgb(),
-            None,
+            Some(Notice::RawNegativeNotMarked),
+        ),
+        // A developed scan (SilverFast's gamma 2.2, no negative marker) marked
+        // raw negative by hand: the same.
+        (
+            meta(None, Some(silverfast(Some(true), Some(2.2), Some(false)))),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotMarked),
+        ),
+        (
+            meta(
+                Some(&IccProfile::srgb()),
+                Some(silverfast(Some(false), Some(2.2), Some(false))),
+            ),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotMarked),
         ),
         (
             meta(Some(&IccProfile::linear_gray()), None),
@@ -182,7 +219,7 @@ fn resolve_table() {
         ),
         // Auto, no profile: raw negative.
         (
-            none.clone(),
+            marked(None),
             Rgb,
             RawNegative,
             Choice::Auto,
@@ -190,12 +227,29 @@ fn resolve_table() {
             Some(Notice::RawNegativeNotConverted),
         ),
         (
-            none.clone(),
+            marked(None),
             Gray,
             RawNegative,
             Choice::Auto,
             IccProfile::linear_gray(),
             Some(Notice::RawNegativeNotConverted),
+        ),
+        // Marked raw negative by hand, no markers in the file (decision 201).
+        (
+            none.clone(),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotMarked),
+        ),
+        (
+            none.clone(),
+            Gray,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_gray(),
+            Some(Notice::RawNegativeNotMarked),
         ),
         // Auto, no profile: raw positive.
         (
@@ -285,12 +339,20 @@ fn resolve_table() {
         // scanner's own values, so whatever is chosen, the profile handed
         // back is the linear one nothing draws from, and nothing fails.
         (
-            none.clone(),
+            marked(None),
             Rgb,
             RawNegative,
             Choice::AdobeRgb,
             IccProfile::linear_adobe_rgb(),
             None,
+        ),
+        (
+            none.clone(),
+            Rgb,
+            RawNegative,
+            Choice::AdobeRgb,
+            IccProfile::linear_adobe_rgb(),
+            Some(Notice::RawNegativeNotMarked),
         ),
         (
             none.clone(),

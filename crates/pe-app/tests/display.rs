@@ -71,12 +71,45 @@ fn the_notice_follows_the_choices_made() {
         doc.input_profile = InputProfileChoice::Auto;
         doc.film.scan_type = ScanType::RawNegative;
     })));
-    assert_eq!(notice(&w), Some(Notice::RawNegativeNotConverted));
+    // The test scan carries no SilverFast markers: marked raw by hand.
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotMarked));
 
     w.act(Action::Undo);
     assert_eq!(notice(&w), None);
     w.act(Action::Undo);
     assert_eq!(notice(&w), Some(Notice::AssumedSrgb));
+}
+
+/// Decision 201: a scan the user marks "Raw negative" that lacks SilverFast's
+/// raw markers says so; SilverFast's own raw scan (which carries them)
+/// doesn't.
+#[test]
+fn a_scan_marked_raw_by_hand_says_so() {
+    let mut w = World::new();
+    // A developed scan, marked raw negative by hand.
+    let developed = w.scan("developed.tif", 300, 200);
+    w.open(&developed);
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.film.scan_type = ScanType::RawNegative;
+    })));
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotMarked));
+    // Whatever profile is chosen: a raw negative's is not read.
+    w.act(Action::Edit(Box::new(|doc| {
+        doc.input_profile = InputProfileChoice::Srgb;
+    })));
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotMarked));
+
+    // SilverFast's raw negative: opened as a raw negative by its markers,
+    // and the notice is the old one.
+    let raw = w.scans().join("raw.tif");
+    std::fs::write(&raw, pe_testkit::hdri_raw(300, 210)).unwrap();
+    w.open(&raw);
+    assert_eq!(
+        w.state().doc().film.scan_type,
+        ScanType::RawNegative,
+        "the SilverFast sample is a raw negative"
+    );
+    assert_eq!(notice(&w), Some(Notice::RawNegativeNotConverted));
 }
 
 fn armed(w: &World) -> bool {

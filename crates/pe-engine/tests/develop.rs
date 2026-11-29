@@ -177,16 +177,11 @@ fn a_raw_negative_ignores_its_profile() {
             input_profile: choice.clone(),
             ..EditDoc::default()
         };
-        // The profile resolves, whatever it is, with the notice as before.
+        // The profile resolves, whatever it is. A generated scan has no
+        // SilverFast markers, so it is a scan marked raw by hand: that
+        // notice, whatever the profile (decision 201).
         let (_, notice) = resolve_input_profile(&scan.meta, Channels::Rgb, &doc).unwrap();
-        assert_eq!(
-            notice.is_some(),
-            scan.meta.icc.is_none() && choice == InputProfileChoice::Auto
-        );
-        assert!(
-            notice.is_none() || notice == Some(Notice::RawNegativeNotConverted),
-            "the notice is the one it always was"
-        );
+        assert_eq!(notice, Some(Notice::RawNegativeNotMarked));
         for (id, want) in all_tiles(&r, &doc, 0).into_iter().zip(&reference) {
             assert_eq!(&*r.working_tile(&doc, id).unwrap(), &**want);
         }

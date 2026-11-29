@@ -66,6 +66,12 @@ pub(super) fn notices_id() -> egui::Id {
     egui::Id::unique("top_bar_notices")
 }
 
+/// Where the words of the notices are kept, for the tests.
+#[cfg(test)]
+pub(super) fn notice_texts_id() -> egui::Id {
+    egui::Id::unique("top_bar_notice_texts")
+}
+
 /// Where the rectangles the tests look at are kept: the right side's, and
 /// the notices badge's.
 #[cfg(test)]
@@ -388,6 +394,7 @@ impl PhotoEditorApp {
             ui.ctx().data_mut(|d| {
                 d.insert_temp(height_id(), height);
                 d.insert_temp(notices_id(), notices.len());
+                d.insert_temp(notice_texts_id(), notices.clone());
             });
         }
         #[cfg(not(test))]

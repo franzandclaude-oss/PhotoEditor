@@ -4,6 +4,10 @@ use crate::display_profile::FallbackReason;
 use crate::worker::TileFailure;
 use pe_engine::{FilmSetup, Notice};
 
+/// The top bar's line for a scan the user marked "Raw negative" that lacks
+/// SilverFast's raw markers (decision 201).
+pub const RAW_NOT_MARKED_TEXT: &str = "This scan isn't marked as a linear raw scan: the conversion treats it as one, so colours may be off";
+
 /// The line for a notice: why the scan is shown the way it is. A file with
 /// no colour profile that is read as plain sRGB or plain greyscale (the
 /// usual case) says nothing: it isn't news (Ste, 21 November).
@@ -19,6 +23,8 @@ pub fn notice_text(n: Notice) -> Option<&'static str> {
             "This is a raw negative. Converting negatives arrives in a later version; \
              for now it is shown as scanned."
         }
+        // Decision 201.
+        Notice::RawNegativeNotMarked => RAW_NOT_MARKED_TEXT,
     })
 }
 
@@ -111,6 +117,14 @@ mod tests {
             let text = notice_text(n).expect("a notice that has a line");
             assert!(text.ends_with('.'), "{n:?}: {text}");
         }
+        // Decision 201: these words exactly, and no full stop.
+        assert_eq!(
+            notice_text(Notice::RawNegativeNotMarked),
+            Some(
+                "This scan isn't marked as a linear raw scan: the conversion treats it as one, \
+                 so colours may be off"
+            )
+        );
         // Not news: no line in the top bar.
         assert_eq!(notice_text(Notice::AssumedSrgb), None);
         assert_eq!(notice_text(Notice::AssumedGrayGamma22), None);

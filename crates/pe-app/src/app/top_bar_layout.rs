@@ -25,6 +25,13 @@ fn notices(w: &Window) -> usize {
         .unwrap()
 }
 
+/// The words the top bar's notices say.
+fn notice_texts(w: &Window) -> Vec<String> {
+    w.ctx
+        .data(|d| d.get_temp::<Vec<String>>(top_bar::notice_texts_id()))
+        .unwrap()
+}
+
 fn edit(w: &mut Window, f: impl Fn(&mut EditDoc) + 'static) {
     w.app.session.act(Action::Edit(Box::new(f)), Instant::now());
     w.run(Vec::new());
@@ -187,6 +194,32 @@ fn a_raw_negative_with_redscale_shows_two_notices_in_one_row() {
     });
     assert_one_row("profile notice and colour kept", &mut w, row);
     assert_eq!(notices(&w), 2);
+}
+
+/// Decision 201: a scan the user marks "Raw negative" that lacks
+/// SilverFast's raw markers says so in the top bar, in these words.
+#[test]
+fn a_scan_marked_raw_by_hand_says_so_in_the_top_bar() {
+    let mut w = Window::new();
+    assert!(notice_texts(&w).is_empty(), "{:?}", notice_texts(&w));
+    edit(&mut w, |d| {
+        d.film.scan_type = pe_engine::ScanType::RawNegative
+    });
+    let texts = notice_texts(&w);
+    assert!(
+        texts.contains(
+            &"This scan isn't marked as a linear raw scan: the conversion treats it as one, \
+              so colours may be off"
+                .to_string()
+        ),
+        "{texts:?}"
+    );
+    // Not the "arrives in a later version" line: the one notice is shown.
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.starts_with("This is a raw negative"))
+    );
 }
 
 #[test]

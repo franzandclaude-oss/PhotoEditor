@@ -1,5 +1,6 @@
 //! Which colour profile a scan's samples are read with.
 
+use crate::classify::has_raw_negative_markers;
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::error::EngineError;
 use crate::raster::ch_of;
@@ -20,6 +21,11 @@ pub enum Notice {
     AssumedLinearAdobeRgb,
     /// A raw negative, shown as the scanner recorded it: not yet inverted.
     RawNegativeNotConverted,
+    /// A scan marked "Raw negative" without SilverFast's raw markers
+    /// (`Negative=Yes`, `Gamma=1`): the conversion takes it as linear
+    /// scanner data all the same (decision 201), so its colours may be off.
+    /// Shown instead of [`Notice::RawNegativeNotConverted`].
+    RawNegativeNotMarked,
 }
 
 /// The profile the scan's samples are read with, and what to tell the user
@@ -36,7 +42,9 @@ pub enum Notice {
 /// **A raw negative has no input profile** (stage 3, Task 5): its tiles are
 /// the scanner's own values, whatever profile is embedded or chosen, so
 /// nothing about the profile can fail it. It is given the linear profile of
-/// its kind, which nothing draws from; the notice is as before.
+/// its kind, which nothing draws from. The notice is as before, except that
+/// a scan that lacks SilverFast's raw markers (the user marked it raw by
+/// hand, decision 201) says so instead, whatever profile it carries.
 pub fn resolve_input_profile(
     meta: &ScanMeta,
     channels: Channels,
@@ -52,8 +60,12 @@ pub fn resolve_input_profile(
     };
 
     if doc.film.scan_type == ScanType::RawNegative {
-        let notice = (meta.icc.is_none() && doc.input_profile == InputProfileChoice::Auto)
-            .then_some(Notice::RawNegativeNotConverted);
+        let notice = if !has_raw_negative_markers(meta) {
+            Some(Notice::RawNegativeNotMarked)
+        } else {
+            (meta.icc.is_none() && doc.input_profile == InputProfileChoice::Auto)
+                .then_some(Notice::RawNegativeNotConverted)
+        };
         return Ok((linear(), notice));
     }
 
