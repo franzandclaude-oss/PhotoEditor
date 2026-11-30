@@ -249,3 +249,5 @@ The sampled working set (every 20 ms) and Windows' own high-water mark (`PeakWor
 - **Split view** changes little, except one 120-frame drag (38.2) that stayed sharp for longer.
 - **Peak memory: under 0.8 GB for both strips**, against the 2.5 GB limit, with the laptop's smaller budgets.
 - **Plan build: median about 3.8 ms, four times the Mac's 0.95.** The longest went over Task 4's 10 ms three times in 36 drags (10.4, 10.3 and 13.6 ms). The builds are timed off the frame thread while tiles are drawing, so they share the cores with tile work.
+
+**PC step 36** (the Task 9 test change, decision 214; run on the laptop on 30 November at `1457be9`): `many_tiles_during_a_conversion_drag_on_a_small_pool` **passed**, 24.18 s (the handover expected about 35 to 40 s; it failed at 30 s before, so it now has headroom). `cargo test --workspace --no-fail-fast`: **1264 passed, 0 failed, 8 ignored** (73 test-result lines), as expected.
