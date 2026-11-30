@@ -33,8 +33,21 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
   - a photo whose edits file belonged to another scan couldn't be left after Auto had run; now it can, as with any other photo (211);
   - exporting while Auto worked saved the orange negative; now export waits too (212).
   The Mac passes 1,280 tests (none fail; 14 skipped on purpose). **Remember:** opening a raw negative with this version writes its edits file, so keep using copies of your scans.
+- **Job 9 is mostly done on the Mac** (30 November): Billy measured how fast the picture keeps up while a conversion setting is dragged, on your two raw scans and three made-up ones (a 120 frame, a three-frame 120 strip and a six-frame 35 mm strip). There's no panel yet, so a test program does the dragging, the same way a panel will. In short:
+  - **Opening a raw negative to a sharp positive takes under half a second on the Mac** (the laptop's target is 6 seconds).
+  - **Memory stays under 0.8 GB even for the long strips** (the limit is 2.5 GB).
+  - **With no other edits, dragging keeps up at the screen's limit:** 30 updates a second on a normal 60 Hz screen, and 43 to 60 on the Mac's faster 120 Hz screen.
+  - **With Levels, Curves and colour edits set as well**, the app shows the drag at a slightly lower sharpness while you move (as in stage 2) and keeps about 29 to 38 updates a second. Your 35 mm scan is just under 30 (28.6 to 29). That cost is stage 2's tone edits, which you accepted at 28.6 (decision 199); the conversion itself is quick.
+  - Nothing in the app needed changing. One Opus check asked for changes to the test program, which are done and checked again.
+  - **Still to do:** the same numbers on the laptop (PC step 35), then your milestone check, then the outside review.
+- **Test counts after job 9's test program:** the Mac passes 1,282 tests (none fail; 14 skipped on purpose).
 - **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose). The laptop passes 1,103 (none fail; 4 skipped), which is its old 1,075 plus the 28 new tests.
 - **Test counts after job 7:** the Mac passes 1,241 tests (none fail; 14 skipped on purpose). The laptop reruns at the job 9 milestone.
+
+## A question for you (job 9)
+
+**What "30 a second on the Mac" should mean.** The window sends at most 8 picture tiles to the screen per refresh, a stage 2 rule that keeps the window smooth. A typical photo at full-window size is 12 to 16 tiles, so each update takes two refreshes: **on a 60 Hz screen that caps any drag at exactly 30 a second**, however fast the drawing is. The conversion reaches that cap every time.
+**Billy recommends:** count "30" as "at the screen's cap". Keep the small shortfall with tone edits set (28.6 to 29 on your 35 mm scan) as already accepted in stage 2. The alternative is to raise the 8-tile rule, which could make the window less smooth; it isn't in this plan.
 
 ## Your decisions of 28 November, in one place
 
@@ -64,5 +77,7 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 **Done on the laptop (28 November).** It's on the stage 3 version and all four checks pass: 1,103 tests passed, none failed, 4 skipped. The reference pictures are unchanged. From now on the laptop saves edits in the new layout, so use copies of scans for hand checks. More steps get added here as the jobs need them, mostly at the milestones: the end of job 9, then the end of the stage.
 
 **Now (PC step 34, for job 5): record the laptop's "before" snapshot.** Job 5 changes how every picture is drawn. To prove nothing changes for ordinary scans, Billy takes a fingerprint of every output the old stage 2 version makes, on both computers, before the new code goes up. The Mac's is done. Close the app, then ask Billy on the laptop to "do PC step 34 in the stage 3 handover". It runs the old version in a separate folder for a few minutes, saves the fingerprints, pushes them, and tidies up. Nothing about your photos or the app changes.
+
+**Next (PC step 35, for job 9): the laptop's speed numbers.** Plug the laptop in, close the app, then ask Billy on the laptop to "do PC step 35 in the stage 3 handover". It runs the checks, makes the three test scans (about 1.3 GB, deleted afterwards), times dragging and opening on each, and writes the numbers down. Part of it needs a restart of the laptop, to time a first open from the disk. It takes about half an hour. Nothing about your photos changes.
 
 **Done on the laptop (29 November).** The laptop's fingerprints are recorded and pushed: 309 lines, the same as the Mac's. Both ways of building gave the same fingerprints, and they also match the Mac's exactly. The separate folder is removed. Job 5's code can now go up.

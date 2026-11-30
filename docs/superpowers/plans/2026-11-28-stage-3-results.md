@@ -156,3 +156,54 @@ Ste chose to stop at measurement (28 November): no code change, Steps 4 and 5 no
 - fmt, clippy (`-D warnings`) and licences pass.
 - `cargo test --workspace --no-fail-fast`: **1103 passed, 0 failed, 4 ignored**, first run (PC 1075/0/4 before stage 3, plus the 28 tests Tasks 1 and 2 added). Mac at the same code: 1121/0/10.
 - Golden images: `git diff --exit-code crates/pe-engine/tests/golden/` gives no output.
+
+## Task 9: conversion redraw on the real drag path (Mac, step 2)
+
+30 November. Bench code `9b5aa11`, `f741e83`, `d831199` (one Opus check: CHANGES NEEDED, fixed, re-checked, approved; three small follow-ups taken). Release build. Raw output: `.../scratchpad/t9/out-<scan>-<setup>.txt` (session scratchpad, not kept).
+
+**Machine:** Apple M1 Pro, 10 cores, 34.4 GB of RAM (tile cache budget 4,295 MB, scans and levels 8,590 MB), built-in Liquid Retina XDR screen (ProMotion, up to 120 Hz). **Power: on battery** for all twenty runs (93 % at the start). Task 1 found no difference between battery and mains on this Mac.
+
+**How it was run.** `redraw_bench --raw <scan> [--with-tone | --split | --hz 120]`. The bench opens the scan **through a `Session`** (a hard link in a temporary folder, so nothing is written beside the scan), waits for Auto, and draws at fit in a 1920 × 1080 view with the app's own tile logic (`TileView`), at 60 frames a second (or `--hz`), uploading at most 8 tiles a frame, as the window does. Each drag is 5 s of `StartDrag` / one `EditDrag` a frame / `EndDrag`, the panel's path: **exposure** −3 → 3 over 100 steps and back; **contrast** −60 ↔ 60; **the red channel's black point** (`shadow_balance[0]`) −100 ↔ 100. Saves are settled before each drag. Histograms are asked for as the viewer asks for them (only when the drawn document is still the current one). The plan's build time (`Develop::build`) is timed for the same step values after each drag, off the frame thread. "Tone set" is the stage 2 bench's five-tool tone (balance, Levels, a master curve, saturation, vibrance) on top of the conversion. Generated scans are written by `make_raw` (Task 9's own example; fixed seed).
+
+**Scans.** `64_Bit_HDRi_RAW.tif` (35 mm, Ste's, 4,569 × 3,018); `64BitRAW_Task7_negative.tif` (120, Ste's, 7,913 × 7,143); generated: a 120 frame 5,500 × 6,800 (224 MB), a three-frame 120 strip 5,500 × 16,500 (545 MB), a six-frame 35 mm strip with sprocket holes 29,000 × 3,000 (522 MB).
+
+### The view's ceiling (found by the check)
+
+A drag can't be drawn faster than the window can upload its tiles: **frames a second ÷ (visible tiles ÷ 8, rounded up)**. At 60 Hz a view of 9 to 16 tiles needs two frames per edit, so **its ceiling is 30 edits a second, however fast the drawing is**. Both 120 scans and the 35 mm frame fit at 12 to 16 tiles, so at 60 Hz "30 on the Mac" is the ceiling with no margin; the bench now prints the ceiling, and the rate from the first edit's start to the last drawn (30.0 when at the ceiling; `drawn ÷ seconds` reads 29.8). The strips fit at 3 or 4 tiles (level 4), so their ceiling is 60 (120 at 120 Hz). This Mac's screen runs at up to 120 Hz, where the ceiling for 12 to 16 tiles is 60. The same ceiling applied to stage 2's tone drags (Lots: 15 tiles); it is the window's 8-uploads-a-frame rule (stage 2), not the conversion.
+
+### Results
+
+Edits drawn a second for the three drags (exposure / contrast / red black point); "coarser" counts edits the app drew one level down (decision 65: two sharp redraws in a row over 42 ms send the rest of the drag one level coarser).
+
+| Scan | Fit (level, tiles) | No tone, 60 Hz | Tone set, 60 Hz (coarser) | Split view, 60 Hz | No tone, 120 Hz | Single redraw, tone / none |
+|---|---|---|---|---|---|---|
+| 35 mm raw (Ste's) | 1, 15 | 58.6* / 29.8 / 29.8 | 28.6 / 29.0 / 28.6 (almost all coarser) | 29.8 / 29.8 / 29.8 | 54.8 / 56.2 / 56.4 | 122 / 27.5 ms |
+| 120 raw (Ste's) | 2, 16 | 29.8 / 29.8 / 29.8 | 31.2 / 30.0 / 30.8 (all coarser) | 29.8 / 29.8 / 29.8 | 43.2 / 44.8 / 43.0 | 88 / 23 ms |
+| 120 frame (generated) | 2, 12 | 29.8 / 29.8 / 29.8 | 37.0 / 33.0 / 37.8 (all coarser) | 29.8 / 34.0* / 54.8* | 59.2 / 59.6 / 58.4 | 78 / 16 ms |
+| 120 three-frame strip | 4, 3 | 59.8 / 58.2 / 58.8 | 59.2 / 58.4 / 59.2 | 58.8 / 57.4 / 57.8 | 103.8 / 99.0 / 98.2 | 35 / 15 ms |
+| 35 mm six-frame strip | 4, 4 | 50.4 / 58.0 / 56.6 | 58.6 / 59.0 / 58.8 | 58.6 / 58.4 / 59.4 | 100.8 / 105.0 / 102.6 | 34 / 14 ms |
+
+\* The drag fell to the coarser level by chance (two slow sharp redraws in a row), which raises the rate; the other drags of the same run stayed sharp at the ceiling. No edit in any run was drawn with a part missing.
+
+| Scan | Open to first sharp converted view (loaded, Auto done, sharp) | Peak memory after open → at end (system high-water mark) | Plan build, median (longest) |
+|---|---|---|---|
+| 35 mm raw | 0.12–0.17 s (0.09, 0.12, 0.17) | 261 → 298 MB | 0.93–0.95 ms (4.7) |
+| 120 raw | 0.22–0.25 s (0.17, 0.20, 0.25) | 698 → 720 MB | 0.95 ms (1.6) |
+| 120 frame | 0.13–0.20 s | 411 → 435 MB | 0.95 ms (1.9) |
+| 120 three-frame strip | 0.25–0.36 s | 794 → 803 MB | 0.94 ms (5.8) |
+| 35 mm six-frame strip | 0.28–0.40 s | 788 → 795 MB | 0.93 ms (8.1) |
+
+The sampled resident memory (every 20 ms) and the system's high-water mark (`getrusage`) agreed in every run. The open-to-sharp times are with the scan already in the computer's file cache (each scan had just been written or opened before); a first open after a restart reads the file from disk and is slower.
+
+### Reading it
+
+- **No tone set: the conversion drag is at the view's ceiling in every case**: 30 a second at 60 Hz for the frames (the ceiling), 57 to 60 for the strips, and 43 to 60 at 120 Hz (Ste's 120 frame, 16 tiles, reaches 43 to 45 of its 60: there the drawing, about 23 ms a redraw, is the limit). The conversion itself is cheap: a whole redraw of a conversion change with no tone is 14 to 28 ms.
+- **Tone set: the stage 2 tone stage is the cost**, as the plan expected (A18): a whole sharp redraw takes 78 to 127 ms, so the app draws the drag one level coarser and keeps 29 to 38 edits a second (the 35 mm frame 28.6 to 29.0, just under 30). This is the same tone stage cost Task 1 measured and decision 199 accepted (28.6 on Lots); the conversion adds 14 to 28 ms of the redraw. **Step 3: no code change** — the time is in the tone stage (Task 1's profile: `pow` in Levels, saturation and the encode), not the conversion, and the conversion's plan is built in about 1 ms.
+- **Split view** changes nothing measurable (the before side holds still during a conversion drag, as the plan says). Note for Task 14: the before side of a raw negative is still the unconverted negative (`before_doc` doesn't carry the conversion yet); B5 is Task 14's.
+- **Open to sharp: 0.1 to 0.4 s on the Mac**, against the laptop's target of 6 s (step 4 measures the laptop).
+- **Peak memory: under 0.8 GB for both strips**, against the 2.5 GB limit, with this Mac's large budgets (the laptop's are smaller, which caps its caches lower; step 4 measures it).
+- **Plan build: about 0.95 ms median**, longest 8.1 ms, under Task 4's 10 ms.
+
+### Step 3
+
+Nothing changed. Every drag with no tone set is at its view's ceiling; with tone set the time is the stage 2 tone stage (Task 1, decision 199). Numbers reported, target not relaxed: **with tone set, the 35 mm frame's conversion drag is 28.6 to 29.0 a second on this Mac at 60 Hz (drawn one level coarser)**.
