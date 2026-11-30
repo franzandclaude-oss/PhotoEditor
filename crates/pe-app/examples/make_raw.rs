@@ -1,7 +1,7 @@
 //! Writes a generated 64 Bit HDRi RAW negative for `redraw_bench --raw`
 //! (stage 3, Task 9). The same kind always makes the same bytes (a fixed
-//! seed). An `out` that already exists is refused. The file is written a row at a time, so memory use stays small
-//! however big the scan is.
+//! seed). An `out` that already exists is refused. The file is written a row
+//! at a time, so memory use stays small however big the scan is.
 //!
 //! ```text
 //! cargo run --release -p pe-app --example make_raw -- <kind> <out.tif>

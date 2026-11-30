@@ -68,16 +68,18 @@
 //!    high-water mark. The RAM and the two budgets are printed first.
 //!
 //! `--hz N` (60 unless told; a 120 Hz screen is 120) is the frame rate of the
-//! drags, tone and raw. Every drag prints the view's ceiling,
+//! drags, tone and raw. Every drag prints the fit level's ceiling,
 //! `hz / ceil(tiles / 8)` edits a second (8 uploads a frame), beside the rate
-//! measured from the first edit's start to the last one drawn; a raw run also
+//! measured from the first edit's start to the last one drawn (and the
+//! coarser level's ceiling too, when edits went coarser); a raw run also
 //! times single redraws (a conversion change drawn whole, with and without
-//! tone). Histograms are asked for as the viewer does, after an edit drawn
-//! whole that is still the current document.
+//! tone). On raw drags only, histograms are asked for as the viewer does,
+//! after an edit drawn whole that is still the current document; the tone
+//! path keeps its own histogram thread.
 //!
 //! `make_raw` writes generated scans to try it on.
 
-use pe_app::before_after::BeforeUse;
+use pe_app::before_after::{BeforeUse, Stream};
 use pe_app::debug::{SharpTimer, shows_conversion};
 use pe_app::dirs::AppDirs;
 use pe_app::disk_writer::DiskWriter;
@@ -290,6 +292,8 @@ struct Fit {
     level: u8,
     levels: u8,
     ids: Vec<TileId>,
+    /// How many tiles the next coarser level shows (none at the last).
+    coarse_tiles: Option<usize>,
 }
 
 impl Fit {
@@ -307,12 +311,15 @@ impl Fit {
         let t = ViewTransform::fit([w, h], viewport);
         let level = level_for(t.zoom, levels);
         let ids = visible_tiles(renderer, doc, &t, viewport, level);
+        let coarse_tiles = (level + 1 < levels)
+            .then(|| visible_tiles(renderer, doc, &t, viewport, level + 1).len());
         Fit {
             viewport,
             t,
             level,
             levels,
             ids,
+            coarse_tiles,
         }
     }
 }
@@ -504,7 +511,7 @@ impl DragStats {
 
     /// The rate from the first edit's start to the last one drawn (not
     /// the drag's whole length, which the first and last frames pad).
-    fn measured_line(&self, pace: Pace, tiles: usize) -> String {
+    fn measured_line(&self, pace: Pace, tiles: usize, coarse_tiles: Option<usize>) -> String {
         let span = match (self.first_edit, self.last_drawn) {
             (Some(first), Some(last)) => last.saturating_duration_since(first).as_secs_f64(),
             _ => 0.0,
@@ -514,8 +521,15 @@ impl DragStats {
         } else {
             "-".to_string()
         };
+        let coarser = match coarse_tiles.filter(|_| self.coarse > 0) {
+            Some(n) => format!(
+                "; the coarser level's ceiling is {:.1} ({n} tiles)",
+                pace.ceiling(n)
+            ),
+            None => String::new(),
+        };
         format!(
-            "{rate} edits a second from the first edit's start to the last drawn; the view's ceiling is {:.1} ({} Hz, {tiles} tiles, {UPLOADS_PER_FRAME} uploads a frame)",
+            "{rate} edits a second from the first edit's start to the last drawn; the fit level's ceiling is {:.1} ({} Hz, {tiles} tiles, {UPLOADS_PER_FRAME} uploads a frame){coarser}",
             pace.ceiling(tiles),
             pace.hz
         )
@@ -722,7 +736,10 @@ fn run(
     println!();
     println!("drag          {drawn_line}");
     println!("              {took_line}");
-    println!("              {}", stats.measured_line(pace, fit.ids.len()));
+    println!(
+        "              {}",
+        stats.measured_line(pace, fit.ids.len(), fit.coarse_tiles)
+    );
     println!(
         "              histogram{}: {made} made, {:.1} ms each",
         if with_histogram { "" } else { " (left out)" },
@@ -1108,6 +1125,9 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         return Ok(());
     }
 
+    if o.split {
+        viewing.before = BeforeUse::Shown;
+    }
     // 2. Single redraws: a conversion change drawn whole before the next,
     // with frames as fast as they come (so the time is the worker's), with
     // the tone and with none.
@@ -1168,7 +1188,23 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         Action::Edit(Box::new(move |doc: &mut EditDoc| *doc = begin))
     };
     if o.split {
-        viewing.before = BeforeUse::Shown;
+        // The before side holds every fit tile before the first drag, so
+        // that drag isn't slowed by tiles still being uploaded.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut next = Instant::now();
+        while !fit
+            .ids
+            .iter()
+            .all(|id| viewing.view.holds(Stream::Before, *id))
+        {
+            let now = live(&session).ok_or("the photo closed")?;
+            viewing.follow(&now);
+            viewing.frame(session.worker(), &now.doc, Instant::now());
+            if Instant::now() > deadline {
+                return Err("the before side wasn't drawn within two minutes".into());
+            }
+            tick(&mut session, &mut next, pace);
+        }
     }
     let drags: [(&str, SetStep); 3] = [
         ("exposure −3 → 3 over 100 steps", |doc, step| {
@@ -1323,7 +1359,10 @@ fn conversion_drag(
     println!("drag          {name}");
     println!("              {drawn_line}");
     println!("              {took_line}");
-    println!("              {}", stats.measured_line(o.pace, tiles));
+    println!(
+        "              {}",
+        stats.measured_line(o.pace, tiles, viewing.fit.coarse_tiles)
+    );
     println!(
         "              histogram{}: {asked} asked for, {made} made by the worker",
         if o.with_histogram { "" } else { " (left out)" },
