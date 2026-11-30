@@ -238,7 +238,7 @@ Edits drawn a second for the three drags (exposure / contrast / red black point)
 
 The sampled working set (every 20 ms) and Windows' own high-water mark (`PeakWorkingSetSize`) agreed to within 25 MB in every run.
 
-**A first open from disk** (item 5, after a restart): to be added.
+**A first open from disk** (item 5): the laptop restarted at 19:32 on 30 November (on mains, 100 %), then, before anything else, `redraw_bench --raw ..\t9\frame120.tif --open-raw`: **open to sharp 0.82 s** (loaded at 0.67 s, Auto done at 0.73 s, sharp with the conversion at 0.82 s), against the target of under 6 s. Peak memory 375 MB after the open. Claude Code was running, but it doesn't read the scan.
 
 ### Reading it
 

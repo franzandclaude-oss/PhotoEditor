@@ -82,4 +82,6 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 **Stopped on the laptop (30 November).** All the checks pass except one test, out of 1,264. That test draws a lot of tiles on two threads and gives up after 30 seconds, as a guard against the app freezing. On the laptop it fails every time, but the app isn't freezing: the laptop is working the whole time and just needs longer than 30 seconds (a faster build of the same test passes in about 21). You chose to go on with the speed runs anyway; Billy on the Mac looks at the test.
 
+**Done on the laptop (30 November).** The speed runs are finished, and the results' plain version explains them. Every drag beats the target, and the laptop opens a negative straight from the disk in under a second.
+
 **Done on the laptop (29 November).** The laptop's fingerprints are recorded and pushed: 309 lines, the same as the Mac's. Both ways of building gave the same fingerprints, and they also match the Mac's exactly. The separate folder is removed. Job 5's code can now go up.

@@ -30,6 +30,6 @@ The full numbers are in `2026-11-28-stage-3-results.md`. Job 1's results are exp
 - **Every drag beats the target of 15 updates a second.** The slowest is your 35 mm scan with tone edits set, at about 19 a second (the Mac managed 29).
 - **With no other edits,** the laptop draws a little too slowly to stay sharp while you drag. So the app shows the next sharpness down while you move, which lets it update more often (about 57 to 59 a second, against the Mac's 30).
 - **The long strips with tone edits set** stay sharp but update 30 times a second, against the Mac's 59.
-- **Opening** (file already in memory): a sharp positive in 0.2 to 0.6 seconds. A first open straight after a restart is still to be timed.
+- **Opening** (file already in memory): a sharp positive in 0.2 to 0.6 seconds. Straight after a restart, with the file read from the disk, it took 0.8 seconds. The target is under 6.
 - **Memory:** under 0.8 GB for the strips. The limit is 2.5 GB.
 - **Getting the conversion ready for each new setting** takes about 4 thousandths of a second, four times the Mac's. Three times out of 36 drags it went just over the 10 thousandths allowed.
