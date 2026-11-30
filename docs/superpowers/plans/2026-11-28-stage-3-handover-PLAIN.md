@@ -80,4 +80,6 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 **Next (PC step 35, for job 9): the laptop's speed numbers.** Plug the laptop in, close the app, then ask Billy on the laptop to "do PC step 35 in the stage 3 handover". It runs the checks, makes the three test scans (about 1.3 GB, deleted afterwards), times dragging and opening on each, and writes the numbers down. Part of it needs a restart of the laptop, to time a first open from the disk. It takes about half an hour. Nothing about your photos changes.
 
+**Stopped on the laptop (30 November).** All the checks pass except one test, out of 1,264. That test draws a lot of tiles on two threads and gives up after 30 seconds, as a guard against the app freezing. On the laptop it fails every time, but the app isn't freezing: the laptop is working the whole time and just needs longer than 30 seconds (a faster build of the same test passes in about 21). You chose to go on with the speed runs anyway; Billy on the Mac looks at the test.
+
 **Done on the laptop (29 November).** The laptop's fingerprints are recorded and pushed: 309 lines, the same as the Mac's. Both ways of building gave the same fingerprints, and they also match the Mac's exactly. The separate folder is removed. Job 5's code can now go up.
