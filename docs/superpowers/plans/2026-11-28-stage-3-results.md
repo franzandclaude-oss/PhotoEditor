@@ -263,3 +263,12 @@ On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop/Milestone check`), release b
 
 **Finding (for the milestone review, not a fault):** the top bar also shows "No film border found: the film base was estimated". This scan has only a thin line of border along the top, which Auto doesn't take as a border (it needs a proper band of lines and pixels to read a steady colour from, `auto.rs`), so it estimates the base, as designed (call C8). Which rule rejected the line has **not** been measured. Ste keeps borders on every frame, and his 120 scan reads as `Border`. Owed on the laptop: the same four checks (PC step 37).
 
+
+### Laptop (30 November, Ste)
+
+On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop\Milestone check`), release build at `3391ec1`. **All four pass.**
+
+1. **Opens as a positive:** yes. Ste did not time it; he reports it passes the under 6 s target.
+2. **Souped ticked, closed, reopened:** the Souped badge is still there after the reopen.
+3. **Export and reopen:** the exported file matches the app.
+4. **Auto alone:** a fair starting point.
