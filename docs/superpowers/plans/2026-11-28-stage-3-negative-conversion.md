@@ -577,6 +577,8 @@ impl Renderer {
 
 ### Task 10: The Negative Conversion panel
 
+**Carried in from the engine milestone review (30 November, 9/10; decisions 215 to 217), as acceptance tests of this task's controls:** **S3-ENG-1:** `Session::auto_housekeeping` gives every Auto job `align: !colour_intended()`; pressing **Auto** (`AutoMode::Again`) on Souped, Redscale or Cross-processed film must align (opening still skips it; `DetectBase` stays base-only; one undo step; exposure, contrast, balances and on/off kept). Session tests for each flag and the three together, and Undo restores. **S3-ENG-2:** a reused roll base keeps its source: carry `BaseFrom` (`Estimated`) with the roll's base, not just the three numbers, in both the no-border fallback and the whole-conversion special-film path; the badge shows ("roll setting, estimated base" or the two facts apart) and survives save and reopen; tests for the estimated fallback, the estimated special-film roll, a measured control and save/reopen, **checking the badge as well as the base**. Both before *Use for this roll* (Task 13) is routine. **S3-ENG-M1:** decide how an inferred base (side agreement only, decision 209) is shown and saved before *Use for this roll* is finished; the simplest is to reuse `Estimated`; any richer form follows the saved-format rules; keep the bare-light case (0.99 on base [0.6, 0.4, 0.2]) in the tests, with its expected confidence. **Decision 201 notice (reviewer Q6):** a separate linearity-notice predicate, not a change to `has_raw_negative_markers`: a recognised linear SilverFast RAW (`Gamma=1` with the HDR/raw evidence) gets no non-linear-data warning even when `Negative=No`; "not recognised as linear RAW" and "not marked negative" read differently.
+
 **Files:** `crates/pe-app/src/panels/conversion.rs` (new), `crates/pe-app/src/panels/film_setup.rs` (profile picker hidden for raw negatives, *A4, C12*), `crates/pe-app/src/app.rs` (panel order; `show_panel`'s offered check, *B15*), `crates/pe-app/src/app/` (window tests), `crates/pe-app/src/app/curve_keys.rs` (`Window` with a raw-negative scan of at least 128 × 128, *B12*).
 
 - **Where:** after Film Setup, before Colour Balance (design 11.1), for **every** raw negative, colour or grey, and nothing else *(B15)*. Open to start with on a raw negative.
@@ -599,6 +601,8 @@ impl Renderer {
 ---
 
 ### Task 11: The conversion eyedroppers
+
+**Engine milestone review (30 November):** scanner samples must use `sample_both` (the mean of the scanner samples is not the mean of the converted working pixels). Where only one edge is available (the thin-border case: Auto rejects a lone band with no other evidence), the base pick here is the fallback, not a lower width limit (decision 217).
 
 **Files:** `crates/pe-app/src/tools.rs`, `crates/pe-app/src/worker.rs` (`Job::Sample` answers with the scanner mean and its `ConversionTrace`, or the working mean and its `ToneTrace`), `crates/pe-app/src/view/viewer.rs` and `crates/pe-app/src/view/whole_scan.rs` (new: the kept whole-scan view, built here and reused by Task 12's trim tool, *IH2-S3*), `crates/pe-engine/src/render.rs` (`sample`), `crates/pe-app/tests/image_tools.rs`.
 
@@ -675,6 +679,8 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
 
 ### Task 14: Before and after, shortcuts, the top bar
 
+**Engine milestone review (30 November):** the before document must keep the conversion (reviewer's note for this task).
+
 **Files:** `crates/pe-app/src/before_after.rs`, `crates/pe-app/src/shortcuts.rs`, `crates/pe-app/src/app.rs`, `crates/pe-app/src/app/top_bar.rs`, `crates/pe-app/src/app/top_bar_layout.rs`.
 
 - **Before** (stage 2's call C1, held `\` and the split view) keeps the conversion and the trim: Before is every tone tool off, as now. The conversion's own off switch shows the negative (call C12).
@@ -701,6 +707,8 @@ The maths, cache, develop, Auto and panel already work on one channel (Tasks 4 t
 
 ### Task 16: The benchmark
 
+**Engine milestone review (30 November, S3-ENG-M2):** the generated "64 Bit HDRi RAW" files (`make_raw`, `negative::Header`) have no infrared page; they are RGB only. Keep their results, **labelled as RGB-only**. Before stage acceptance, give the performance fixture a realistic full-size 16-bit infrared page the loader recognises (assert `scan.ir` exists with matching dimensions), then repeat cold open and peak memory for the frame and both strips (the 120 strip omits about 181.5 MB, the 35 mm strip about 174 MB). Do not estimate the missing peak and call it measured.
+
 **Files:** `spikes/silverfast-benchmark/` (new; not a workspace member, as `spikes/photoshop-curves`).
 
 **Waits for Ste's pair:** one frame scanned as an 8-bit SilverFast positive and as a 64 Bit HDRi RAW (design 7). **Asked for early**, so the pair is looked at before the curve's constants and Auto's percentiles are settled (reviewer). Also asked for: a 120 RAW **three-frame strip** (Ste, 28 November; the speed and memory checks), and two or three other frames of different kinds of scene (a sunset or coloured light, a low-contrast scene, a double exposure), so the constants aren't tuned to one frame alone.
@@ -714,6 +722,8 @@ The maths, cache, develop, Auto and panel already work on one channel (Tasks 4 t
 ---
 
 ### Task 17: Checks and stage acceptance
+
+**Engine milestone review (30 November):** speed results print the refresh rate, visible tile count, drawn level and coarser fraction, and **both** rates (activity window and five-second). The Mac tone-heavy 28.6 to 29.0 is accepted as an explicit Stage 3 exception (decision 215); the target stays 30. The laptop's rates are not compared with the Mac's without noting its coarser level. S3-ENG-M2 fixtures (Task 16) are measured here.
 
 - [ ] **Step 1:** Mac: the four gates; `cargo test --release -p pe-engine --test golden --test samples` with samples. The five existing golden files unchanged (`git diff --exit-code`); Task 5's stage 2 hashes unchanged; two new golden files, `conversion_colour.tif` and `conversion_bw.tif` (a generated negative at least 160 × 128, with a set conversion, a hand trim on every side and a little tone), added to `GOLDEN_FILES` *(C-M3)* and written once with `PE_REGEN_GOLDEN`, within `golden.rs`'s ±2/65535 on both machines. Record in the results file.
 - [ ] **Step 2:** PC: the same, the two new golden files within the same tolerance of the Mac's.
