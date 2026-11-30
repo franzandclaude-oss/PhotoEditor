@@ -28,6 +28,11 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
   - **one limit, written down for the outside reviewer (209):** film with no clear edge anywhere (exposed across the sprocket holes, or trimmed) can't be told apart from an empty holder, so the scanner light may be taken for the film colour there. With colour film the converted picture hardly changes.
   - your older 35 mm scan now says "border not confirmed" (only a thin edge on one side); the picture looks the same.
 - **Your way of scanning** (you told Billy 30 November): you crop tight, with no border. Then Auto has to guess the film colour. The plan's answer is the roll setting (jobs 8 and 10): scan one frame per roll with some edge showing, let Auto read it, press *Use for this roll*, and every tight-cropped frame from that roll uses it. **Your answer (30 November):** no problem: you can keep the borders, and they'll most likely be on every frame because you duplicate the frame crop. So Auto should read the film edge on nearly every frame, and the roll setting is there as a fallback.
+- **Job 8 is finished** (30 November): opening a raw negative now runs **Auto** by itself, in the background, and the picture turns from the orange negative into a positive. While Auto works (a fraction of a second), edits wait. Auto's result is saved in the photo's hidden edits file, so it only runs once per photo. If Auto can only guess the film colour, a small badge says so; if it can't measure at all, a badge says that. Changing a scan to "Raw negative" and back is one Undo. The folder can also remember a **roll setting** (the film colour of one roll), ready for the button in job 10. One Opus check asked for three fixes, all done:
+  - after a failed reload of the scan, an edit could land on the unconverted negative and then Undo kept running Auto again; now nothing but Undo, Redo or the scan type can change it until it's converted (210);
+  - a photo whose edits file belonged to another scan couldn't be left after Auto had run; now it can, as with any other photo (211);
+  - exporting while Auto worked saved the orange negative; now export waits too (212).
+  The Mac passes 1,280 tests (none fail; 14 skipped on purpose). **Remember:** opening a raw negative with this version writes its edits file, so keep using copies of your scans.
 - **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose). The laptop passes 1,103 (none fail; 4 skipped), which is its old 1,075 plus the 28 new tests.
 - **Test counts after job 7:** the Mac passes 1,241 tests (none fail; 14 skipped on purpose). The laptop reruns at the job 9 milestone.
 
@@ -45,7 +50,7 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 
 - ~~The Mac speed job~~ **Done** (decision 199). The Mac does 28.6 changes a second against 30. Each change already shows within two screen refreshes; it misses 30 only because a few changes run very slightly late. The planned shortcut would have saved too little to reach 30, and the other idea (a different row size) made no difference. You chose to stop and move on; 28.6 stays accepted, as in stage 2.
 - **Redscale and Cross-processed tick boxes** (jobs 2 and 3).
-- **A small fault:** starting the app with a bare file name never shows the thumbnail strip. Fixed in job 8.
+- ~~**A small fault:** starting the app with a bare file name never shows the thumbnail strip.~~ **Fixed in job 8.**
 - **Two things kept for later:** the old Levels comparison files from Photoshop were never saved into the project; and the faster-sums idea that was taken out of stage 2 stays out.
 - **Your scans for the later jobs** (15, 16, 17): the same frame as an 8-bit SilverFast scan and as an HDRi RAW, a black-and-white 16-bit RAW, a "souped" RAW, a cross-processed scan, **a three-frame 120 RAW strip**, and two or three other scenes. Copy them to both computers by hand. Everything before job 15 uses made-up negatives and your one 35 mm raw sample.
 - **The automatic tests on GitHub** still run only when you ask, and only on Windows.
