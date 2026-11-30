@@ -74,6 +74,12 @@ fn the_notice_follows_the_choices_made() {
     // The test scan carries no SilverFast markers: marked raw by hand.
     assert_eq!(notice(&w), Some(Notice::RawNegativeNotMarked));
 
+    // Edits wait while Auto works out the conversion (Task 8): the Undo
+    // after it goes back over the whole change of scan type.
+    w.settle("Auto's answer", |w| {
+        let photo = w.session.view().photo.unwrap();
+        photo.state.doc().conversion.is_some() && photo.working.is_none()
+    });
     w.act(Action::Undo);
     assert_eq!(notice(&w), None);
     w.act(Action::Undo);
@@ -100,7 +106,7 @@ fn a_scan_marked_raw_by_hand_says_so() {
     assert_eq!(notice(&w), Some(Notice::RawNegativeNotMarked));
 
     // SilverFast's raw negative: opened as a raw negative by its markers,
-    // and the notice is the old one.
+    // and it needs no notice: it is converted when it opens (Task 8).
     let raw = w.scans().join("raw.tif");
     std::fs::write(&raw, pe_testkit::hdri_raw(300, 210)).unwrap();
     w.open(&raw);
@@ -109,7 +115,7 @@ fn a_scan_marked_raw_by_hand_says_so() {
         ScanType::RawNegative,
         "the SilverFast sample is a raw negative"
     );
-    assert_eq!(notice(&w), Some(Notice::RawNegativeNotConverted));
+    assert_eq!(notice(&w), None);
 }
 
 fn armed(w: &World) -> bool {

@@ -38,9 +38,10 @@ use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, DestinationNow, EditDoc, EngineError, ExportSpec, FilmSetup, Histogram,
-    InputProfileChoice, Notice, Renderer, Scan, ScanMemory, ScanType, TileCache, ToneTrace,
-    check_export, resolve_effective_input_profile, resolve_input_profile,
+    AutoMode, AutoResult, BaseFrom, Conversion, Destination, DestinationNow, EditDoc, EngineError,
+    ExportSpec, FilmSetup, Histogram, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
+    ScanType, TileCache, ToneTrace, check_export, resolve_effective_input_profile,
+    resolve_input_profile,
 };
 use pe_io::{Channels, ExportMeta};
 use pe_sidecar::Sidecar;
@@ -147,6 +148,13 @@ pub enum Action {
     /// Put these groups of the previous photo's tone into the open photo,
     /// as one undo step named `copy from previous`.
     CopyFromPrevious(Vec<Group>),
+    /// Auto pressed again (Task 8, call C11): the base and the points are
+    /// worked out again, exposure, contrast and the balances kept. One
+    /// undo step named `auto conversion`. Edits wait meanwhile.
+    AutoAgain,
+    /// Detect (Task 8): only the film base is worked out again. One undo
+    /// step named `detect base`. Edits wait meanwhile.
+    DetectBase,
 }
 
 /// An export the user asked for.
@@ -260,6 +268,8 @@ impl fmt::Debug for Action {
             Action::ApplySettings(_) => "ApplySettings",
             Action::ApplyCurvePreset(_) => "ApplyCurvePreset",
             Action::CopyFromPrevious(_) => "CopyFromPrevious",
+            Action::AutoAgain => "AutoAgain",
+            Action::DetectBase => "DetectBase",
         };
         f.write_str(name)
     }
@@ -349,6 +359,8 @@ pub enum Refusal {
     NotNow,
     /// The edits would become too large to save. Nothing was changed.
     TooLarge,
+    /// Auto is working out the conversion: edits wait (Task 8, call C10).
+    Working,
 }
 
 /// Something the user is told above the picture.
@@ -453,6 +465,14 @@ pub struct PhotoView<'a> {
     pub drag: Option<DragToken>,
     /// The uses of image tools that are live (Task 12).
     pub tool_uses: Vec<LiveToolUse>,
+    /// Auto is working for this photo (Task 8): edits wait. `Start` shows
+    /// "Working out the conversion…" over the grey of the empty viewer;
+    /// the others leave the picture and say it in the panel.
+    pub working: Option<AutoMode>,
+    /// The session's own badges about the conversion (Task 8): the base
+    /// was estimated, Auto could not measure, or an Auto pressed again
+    /// failed.
+    pub badges: Vec<String>,
 }
 
 /// The histogram to draw, and whether it is of the document on screen.
@@ -720,6 +740,27 @@ struct OpenPhoto {
     /// The uses of image tools that are live (Task 12): they go with the
     /// photo, and each ends as its purpose says.
     tool_uses: Vec<LiveUse>,
+    /// Auto is working for the current version: edits wait.
+    starting: Option<Starting>,
+    /// An Auto pressed again that could not measure: said in the top bar
+    /// until the next one.
+    auto_note: Option<String>,
+}
+
+/// The wait for Auto (stage 3, Task 8): while it is set, edits wait. Owned
+/// by `(photo, opening, version, request)` and the document it was asked
+/// for (rule R3): only that owner's answer, or that owner being cancelled,
+/// ends it. Switching version or photo, freezing, or any change of the
+/// document cancels the owner; coming back starts a new one with a new
+/// request.
+struct Starting {
+    version: usize,
+    doc: Arc<EditDoc>,
+    mode: AutoMode,
+    /// `(opening, request)` once asked of the worker. Not asked while the
+    /// reduced levels are being rebuilt (a scan-type change): Auto reads
+    /// them, and until the rebuild lands they are the developed scan's.
+    asked: Option<(u64, u64)>,
 }
 
 /// A live use of an image tool, and the order of its samples (S2-M3).
@@ -795,6 +836,27 @@ fn shown_profile(renderer: &Renderer, doc: &EditDoc) -> Result<IccProfile, Strin
         .map_err(|err| err.to_string())
 }
 
+/// The conversion a raw negative starts with (Task 8, call C6): Auto's, or
+/// for special film (souped, redscaled, cross-processed: Auto found the
+/// base only) the roll setting if it fits the film, ticks and channel
+/// count, whole, base included.
+fn starting_conversion(open: &OpenPhoto, answer: AutoResult) -> Conversion {
+    let doc = open.state.doc();
+    if doc.film.colour_intended()
+        && let Some(roll) = open
+            .remembered
+            .roll
+            .as_ref()
+            .filter(|roll| roll.fits(&doc.film, open.scan.level0.channels))
+    {
+        return Conversion {
+            base_from: BaseFrom::Roll,
+            ..roll.conversion.clone()
+        };
+    }
+    answer.conversion
+}
+
 /// What decides the notice: the document's input profile and scan type.
 fn notice_key(state: &PhotoState) -> (InputProfileChoice, ScanType) {
     let doc = state.doc();
@@ -813,6 +875,15 @@ impl OpenPhoto {
         if self.drag.take().is_some() {
             self.state.end_drag();
         }
+    }
+
+    /// The session's badges about the conversion: from what is stored (so
+    /// they come back with the photo), and the note of a failed Auto
+    /// pressed again.
+    fn conversion_badges(&self) -> Vec<String> {
+        let mut badges = crate::notices::conversion_badges(self.state.doc());
+        badges.extend(self.auto_note.clone());
+        badges
     }
 
     /// Works the notice out again when the choices that decide it have
@@ -884,10 +955,14 @@ pub struct Session {
     histogram_results: u64,
     /// How many samples have come back, used or not.
     sample_results: u64,
+    /// How many Auto answers have come back, used or not.
+    auto_results: u64,
     /// The numbers tool uses are given.
     next_tool_use: u64,
     /// Samples that are still wanted, for the window at the next pump.
     sampled: Vec<PendingSample>,
+    /// The numbers Auto's requests are given: unique in the session.
+    next_auto_request: u64,
     /// Orders the folder-memory writes.
     next_folder_write: u64,
     exports: Exports,
@@ -939,8 +1014,10 @@ impl Session {
             profile_results: 0,
             histogram_results: 0,
             sample_results: 0,
+            auto_results: 0,
             next_tool_use: 1,
             sampled: Vec::new(),
+            next_auto_request: 1,
             next_folder_write: 0,
             exports: Exports::default(),
             display_reads: Vec::new(),
@@ -1005,6 +1082,13 @@ impl Session {
     #[doc(hidden)]
     pub fn sample_results(&self) -> u64 {
         self.sample_results
+    }
+
+    /// Tests: how many Auto answers have come back, whether or not they
+    /// were used. A checkpoint for showing that a late one was ignored.
+    #[doc(hidden)]
+    pub fn auto_results(&self) -> u64 {
+        self.auto_results
     }
 
     /// A token for a new drag of the open photo and version, or none when
@@ -1075,6 +1159,38 @@ impl Session {
     }
 
     fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
+        // While Auto works edits wait (Task 8, call C10): everything that
+        // would change the document, the history or the versions, and
+        // everything that would lead to such a change later, is turned
+        // away. The gate itself is in `PhotoState`, where edits enter the
+        // history; this says why. Switching photo or version, renaming,
+        // closing and the answers to banners still work.
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|photo| photo.state.edits_wait())
+            && matches!(
+                action,
+                Action::Edit(_)
+                    | Action::StartDrag(_)
+                    | Action::EditDrag { .. }
+                    | Action::BeginToolUse(_)
+                    | Action::Sample { .. }
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::AddVersion(_)
+                    | Action::DeleteVersion(_)
+                    | Action::ChooseProfileFile(_)
+                    | Action::ApplySettings(_)
+                    | Action::ApplyCurvePreset(_)
+                    | Action::CopyFromPrevious(_)
+                    | Action::AutoAgain
+                    | Action::DetectBase
+            )
+        {
+            self.refusal = Some(Refusal::Working);
+            return vec![Effect::Repaint];
+        }
         // Anything that changes what a drag is of, or ends the pointer's
         // hold on it, ends the drag first and cancels its token (B4,
         // R-C11): going back or forward, any other edit, another photo or
@@ -1306,6 +1422,8 @@ impl Session {
                     false => self.refusal = Some(Refusal::NotNow),
                 }
             }
+            Action::AutoAgain => self.ask_again(AutoMode::Again),
+            Action::DetectBase => self.ask_again(AutoMode::DetectBase),
             Action::DiscardUnsaved => self.discard(now),
             Action::Reload => self.reload(),
             Action::RetryFailedSaves => self.queue.retry_failed(),
@@ -1520,6 +1638,8 @@ impl Session {
                 histogram: photo.histogram.as_ref(),
                 drag: photo.drag,
                 tool_uses: photo.tool_uses.iter().map(|used| used.live).collect(),
+                working: photo.starting.as_ref().map(|starting| starting.mode),
+                badges: photo.conversion_badges(),
             }),
             loading: self
                 .loading
@@ -1843,6 +1963,11 @@ impl Session {
     /// see whether the reduced levels still fit the document, and start a
     /// check if the change calls for one.
     fn after_change(&mut self, now: Instant) {
+        self.after_change_inner(now);
+        self.auto_housekeeping();
+    }
+
+    fn after_change_inner(&mut self, now: Instant) {
         let Some(photo) = &mut self.open else {
             return;
         };
@@ -2002,6 +2127,9 @@ impl Session {
             photo.end_tool_uses();
             photo.frozen = true;
             photo.debounce.clear();
+            // A frozen photo is never asked, and its wait is over.
+            photo.starting = None;
+            photo.state.set_edits_wait(false);
         }
         self.load_error = None;
         // Edits that exist only in memory: those carried over a reload, or
@@ -2190,6 +2318,18 @@ impl Session {
                     trace,
                 });
             }
+            Done::Auto {
+                photo,
+                opening,
+                version,
+                doc,
+                request,
+                mode,
+                result,
+            } => {
+                self.auto_results += 1;
+                self.auto_done(photo, (opening, version, doc, request, mode), result, now);
+            }
             Done::Histogram {
                 photo,
                 opening,
@@ -2309,6 +2449,11 @@ impl Session {
                         open.generation = self.next_generation;
                         self.next_generation += 1;
                         open.rebuild_error = None;
+                        // The opening has changed: an Auto asked before is
+                        // not this renderer's. It is asked again.
+                        if let Some(starting) = &mut open.starting {
+                            starting.asked = None;
+                        }
                     }
                     Err(why) => open.rebuild_error = Some(why),
                 }
@@ -2440,6 +2585,8 @@ impl Session {
             histogram_asked: None,
             tool_uses: Vec::new(),
             drag: None,
+            starting: None,
+            auto_note: None,
             scan,
             renderer,
             state,
@@ -2511,6 +2658,155 @@ impl Session {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------- Auto
+
+    /// Keeps Auto's wait right after every change (Task 8): ends a wait
+    /// whose owner is no longer what is current, starts one when the
+    /// current version is a raw negative with no conversion (not frozen,
+    /// and not when its levels could not be rebuilt), asks the worker once
+    /// the levels are ready, and tells the state whether edits wait.
+    fn auto_housekeeping(&mut self) {
+        let Some(photo) = &mut self.open else {
+            return;
+        };
+        let version = photo.state.current_version();
+        let doc = Arc::clone(photo.state.doc());
+        if photo.starting.as_ref().is_some_and(|starting| {
+            photo.frozen || starting.version != version || !Arc::ptr_eq(&starting.doc, &doc)
+        }) {
+            photo.starting = None;
+        }
+        let wanted = photo.state.rebuild_key();
+        // Auto reads the reduced levels: not before they are the scan's own.
+        let ready = photo.rebuild.displayed == wanted;
+        let failed = photo.rebuild.failed_for.as_ref() == Some(&wanted);
+        if photo.starting.is_none()
+            && !photo.frozen
+            && !failed
+            && doc.is_raw_negative()
+            && doc.conversion.is_none()
+        {
+            photo.starting = Some(Starting {
+                version,
+                doc: Arc::clone(&doc),
+                mode: AutoMode::Start,
+                asked: None,
+            });
+        }
+        if failed {
+            photo.starting = None;
+        }
+        if let Some(starting) = &mut photo.starting
+            && starting.asked.is_none()
+            && ready
+        {
+            let request = self.next_auto_request;
+            self.next_auto_request += 1;
+            starting.asked = Some((photo.generation, request));
+            let channels = photo.scan.level0.channels;
+            let roll_base = photo
+                .remembered
+                .roll
+                .as_ref()
+                .filter(|roll| roll.base_fits(&doc.film, channels))
+                .map(|roll| roll.conversion.base);
+            let current = match starting.mode {
+                AutoMode::Start => None,
+                _ => doc.conversion.clone().map(Box::new),
+            };
+            self.worker.submit(Job::Auto {
+                photo: photo.state.photo,
+                opening: photo.generation,
+                version,
+                doc: Arc::clone(&doc),
+                request,
+                mode: starting.mode,
+                roll_base,
+                align: !doc.film.colour_intended(),
+                current,
+                renderer: Arc::downgrade(&photo.renderer),
+            });
+        }
+        photo.state.set_edits_wait(photo.starting.is_some());
+    }
+
+    /// *Auto* pressed again or *Detect*: the same job and the same wait as
+    /// the first Auto, and its answer an ordinary undo step.
+    fn ask_again(&mut self, mode: AutoMode) {
+        let Some(photo) = &mut self.open else {
+            self.refusal = Some(Refusal::NotNow);
+            return;
+        };
+        if photo.frozen {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
+        let doc = Arc::clone(photo.state.doc());
+        if !doc.is_raw_negative() || doc.conversion.is_none() {
+            self.refusal = Some(Refusal::NotNow);
+            return;
+        }
+        photo.auto_note = None;
+        photo.starting = Some(Starting {
+            version: photo.state.current_version(),
+            doc,
+            mode,
+            asked: None,
+        });
+        self.auto_housekeeping();
+    }
+
+    /// An answer from Auto. Judged first, before it counts as a success or
+    /// a failure (rule R3): unless its opening, version, document and
+    /// request are the current owner's, and the photo is not frozen, it is
+    /// ignored and changes nothing, not even the wait.
+    fn auto_done(
+        &mut self,
+        photo: PhotoId,
+        asked: (u64, usize, Arc<EditDoc>, u64, AutoMode),
+        result: Result<Box<AutoResult>, String>,
+        now: Instant,
+    ) {
+        let (opening, version, doc, request, mode) = asked;
+        let Some(open) = self.open.as_mut().filter(|open| open.state.photo == photo) else {
+            return;
+        };
+        let owns = !open.frozen
+            && open.generation == opening
+            && open.state.current_version() == version
+            && Arc::ptr_eq(open.state.doc(), &doc)
+            && open.starting.as_ref().is_some_and(|starting| {
+                starting.version == version
+                    && starting.mode == mode
+                    && Arc::ptr_eq(&starting.doc, &doc)
+                    && starting.asked == Some((opening, request))
+            });
+        if !owns {
+            return;
+        }
+        open.starting = None;
+        open.state.set_edits_wait(false);
+        open.end_drag();
+        match (mode, result) {
+            (AutoMode::Start, Ok(answer)) => {
+                let conversion = starting_conversion(open, *answer);
+                open.state.start_with_auto(conversion);
+                open.auto_note = None;
+            }
+            // Auto could not measure: the plain defaults are the starting
+            // point (saved, so it is not asked again on every open), and
+            // the badge says so.
+            (AutoMode::Start, Err(_)) => open.state.start_with_auto(Conversion::default()),
+            (_, Ok(answer)) => {
+                open.state
+                    .edit(|doc| doc.conversion = Some(answer.conversion));
+                open.auto_note = None;
+            }
+            (_, Err(_)) => open.auto_note = Some(crate::notices::AUTO_FAILED_TEXT.to_string()),
+        }
+        self.after_change(now);
     }
 
     // ------------------------------------------------------ the save queue

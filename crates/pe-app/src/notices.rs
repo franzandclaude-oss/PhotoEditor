@@ -19,10 +19,6 @@ pub fn notice_text(n: Notice) -> Option<&'static str> {
         Notice::AssumedLinearAdobeRgb => {
             "Raw scan with no colour profile. Showing it as linear data."
         }
-        Notice::RawNegativeNotConverted => {
-            "This is a raw negative. Converting negatives arrives in a later version; \
-             for now it is shown as scanned."
-        }
         // Decision 201.
         Notice::RawNegativeNotMarked => RAW_NOT_MARKED_TEXT,
     })
@@ -64,6 +60,30 @@ pub fn photo_badges(notice: Option<Notice>, film: &FilmSetup) -> Vec<String> {
         .into_iter()
         .chain(colour_kept_text(film))
         .collect()
+}
+
+/// The badge for a raw negative whose film base was estimated (call C8):
+/// it stays until the base is set another way.
+pub const BASE_ESTIMATED_TEXT: &str = "No film border found: the film base was estimated. For the best colour, pick it with the film-base eyedropper in Negative Conversion, or use the roll's setting";
+
+/// The badge for a raw negative Auto could not measure (Task 8): it was
+/// given the plain default conversion.
+pub const AUTO_FAILED_TEXT: &str =
+    "Auto couldn't measure this scan: set the film base with the eyedropper in Negative Conversion";
+
+/// The badges about a raw negative's conversion, worked out from what is
+/// stored, so they come back with the photo: the base was estimated, or
+/// Auto could not find one (the base is still the plain default).
+pub fn conversion_badges(doc: &pe_engine::EditDoc) -> Vec<String> {
+    use pe_engine::BaseFrom;
+    if !doc.is_raw_negative() {
+        return Vec::new();
+    }
+    match doc.conversion.as_ref().map(|c| c.base_from) {
+        Some(BaseFrom::Estimated) => vec![BASE_ESTIMATED_TEXT.to_string()],
+        Some(BaseFrom::Default) => vec![AUTO_FAILED_TEXT.to_string()],
+        _ => Vec::new(),
+    }
 }
 
 /// The badge shown when the screen's own colour profile isn't used
@@ -110,13 +130,9 @@ mod tests {
 
     #[test]
     fn every_notice_has_text() {
-        for n in [
-            Notice::AssumedLinearAdobeRgb,
-            Notice::RawNegativeNotConverted,
-        ] {
-            let text = notice_text(n).expect("a notice that has a line");
-            assert!(text.ends_with('.'), "{n:?}: {text}");
-        }
+        let n = Notice::AssumedLinearAdobeRgb;
+        let text = notice_text(n).expect("a notice that has a line");
+        assert!(text.ends_with('.'), "{n:?}: {text}");
         // Decision 201: these words exactly, and no full stop.
         assert_eq!(
             notice_text(Notice::RawNegativeNotMarked),
@@ -175,15 +191,15 @@ mod tests {
     #[test]
     fn a_profile_notice_and_the_colour_kept_badge_show_together() {
         let film = ticks(true, true, false);
-        let badges = photo_badges(Some(Notice::RawNegativeNotConverted), &film);
+        let badges = photo_badges(Some(Notice::AssumedLinearAdobeRgb), &film);
         assert_eq!(badges.len(), 2);
-        assert!(badges[0].starts_with("This is a raw negative"));
+        assert!(badges[0].starts_with("Raw scan with no colour profile"));
         assert!(badges[1].starts_with("Souped and redscaled:"));
         // Either alone.
         assert_eq!(photo_badges(None, &film).len(), 1);
         assert_eq!(
             photo_badges(
-                Some(Notice::RawNegativeNotConverted),
+                Some(Notice::AssumedLinearAdobeRgb),
                 &ticks(false, false, false)
             )
             .len(),

@@ -9,7 +9,7 @@
 use crate::save_queue::{Baseline, PreviewSource, SaveAck, SaveRequest};
 use crate::worker::PhotoId;
 use pe_engine::{
-    EditDoc, FilmSetup, Fingerprint, History, InputProfileChoice, ScanHeader, ScanType,
+    Conversion, EditDoc, FilmSetup, Fingerprint, History, InputProfileChoice, ScanHeader, ScanType,
     SourceStamp, Trim, classify,
 };
 use pe_io::ExportMeta;
@@ -344,6 +344,11 @@ pub struct PhotoState {
     /// The newest snapshot this opening has handed to the save queue and
     /// not yet seen acknowledged: what Discard returns to (decision 24).
     pending: Option<(u64, Sidecar)>,
+    /// Auto is working out the conversion for the current version: every
+    /// change of the document waits (stage 3, Task 8, call C10). Set and
+    /// cleared by the session; the one gate is here, where edits enter the
+    /// history, so no path can go round it.
+    edits_wait: bool,
 }
 
 impl PhotoState {
@@ -500,6 +505,7 @@ impl PhotoState {
             taken_back_unwritten: false,
             from_queue: disk.outcome == OpenOutcome::FromQueue,
             pending: None,
+            edits_wait: false,
         };
         let mut outcome = disk.outcome;
 
@@ -676,8 +682,20 @@ impl PhotoState {
         f: impl FnOnce(&mut EditDoc),
         commit: impl FnOnce(&mut History<EditDoc>, EditDoc),
     ) {
+        if self.edits_wait {
+            return;
+        }
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
+        // To a developed scan from a raw one the trim goes in the same step
+        // (call C5): developed scans have none. The conversion stays in
+        // the document, unused, so changing back restores it.
+        let before = self.doc().film.scan_type;
+        if doc.film.scan_type == ScanType::DevelopedPositive
+            && before != ScanType::DevelopedPositive
+        {
+            doc.geometry.trim = None;
+        }
         doc.tone.make_valid();
         if let Some(conversion) = &mut doc.conversion {
             conversion.make_valid();
@@ -692,6 +710,47 @@ impl PhotoState {
             commit(self.history_mut(), doc);
             self.revision += 1;
         }
+    }
+
+    /// Edits wait or not (Task 8): see the field.
+    pub fn set_edits_wait(&mut self, wait: bool) {
+        self.edits_wait = wait;
+    }
+
+    /// Whether every change of the document is being refused.
+    pub fn edits_wait(&self) -> bool {
+        self.edits_wait
+    }
+
+    /// Auto's answer becomes the photo's starting conversion, whatever the
+    /// wait: made valid, and put into the starting step of the history
+    /// ([`History::replace_start`]) or, right after a scan-type change to
+    /// raw negative, into that change's own step
+    /// ([`History::replace_newest`]), so one Undo still returns to the scan
+    /// as it was. `fresh` keeps the document without a conversion, so
+    /// *Start again* works Auto out again. The revision rises: the result
+    /// is saved by the next save (call C17). If neither fits (nothing
+    /// should reach here then) it is an ordinary step.
+    pub fn start_with_auto(&mut self, mut conversion: Conversion) {
+        conversion.make_valid();
+        let mut doc = (**self.doc()).clone();
+        doc.conversion = Some(conversion);
+        // The newest step is a change to raw negative: the one before it
+        // was something else (the history holds no tags).
+        let flipped = !self.history().can_redo()
+            && self
+                .history()
+                .previous()
+                .is_some_and(|before| before.film.scan_type != ScanType::RawNegative);
+        let history = self.history_mut();
+        let replaced = match flipped {
+            true => history.replace_newest(doc.clone()),
+            false => history.replace_start(doc.clone()),
+        };
+        if !replaced {
+            history.commit(doc);
+        }
+        self.revision += 1;
     }
 
     /// The version whose tone an edit has changed since this was last
@@ -718,7 +777,7 @@ impl PhotoState {
     /// (an earlier document can hold a large custom profile that other
     /// versions have since been given too).
     pub fn undo(&mut self) -> Result<bool, TooLarge> {
-        if !self.history_mut().undo() {
+        if self.edits_wait || !self.history_mut().undo() {
             return Ok(false);
         }
         if !self.current_sidecar().fits_in_file() {
@@ -731,7 +790,7 @@ impl PhotoState {
 
     /// Steps forward again, refused as [`PhotoState::undo`] is.
     pub fn redo(&mut self) -> Result<bool, TooLarge> {
-        if !self.history_mut().redo() {
+        if self.edits_wait || !self.history_mut().redo() {
             return Ok(false);
         }
         if !self.current_sidecar().fits_in_file() {
@@ -771,6 +830,9 @@ impl PhotoState {
 
     /// Adds a copy of the current version and makes it current.
     pub fn add_version(&mut self, name: &str) {
+        if self.edits_wait {
+            return;
+        }
         let doc = (**self.doc()).clone();
         let current = self.shell.current;
         if let Some(version) = self.shell.versions.get_mut(current) {
@@ -794,7 +856,7 @@ impl PhotoState {
 
     /// Deletes version `i`. The last version is never deleted.
     pub fn delete_version(&mut self, i: usize) {
-        if i < self.histories.len() && self.shell.delete_version(i).is_ok() {
+        if !self.edits_wait && i < self.histories.len() && self.shell.delete_version(i).is_ok() {
             self.histories.remove(i);
             self.revision += 1;
         }

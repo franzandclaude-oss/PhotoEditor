@@ -54,7 +54,7 @@ use crate::view::viewer::{BACKGROUND, ViewOptions, Viewer};
 use crate::worker::{Job, Worker};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText, ViewportCommand};
 use pe_engine::{
-    EditDoc, InputProfileChoice, Levels, ScanMemory, TileCache, cache_budget, scan_budget,
+    AutoMode, EditDoc, InputProfileChoice, Levels, ScanMemory, TileCache, cache_budget, scan_budget,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -182,6 +182,7 @@ fn refusal_text(refusal: Refusal) -> &'static str {
         Refusal::CarriedHeld => "Unsaved changes are being held. Try again or discard them first.",
         Refusal::NotNow => "That can't be done right now.",
         Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
+        Refusal::Working => "Working out the conversion. Wait a moment, then try again.",
     }
 }
 
@@ -1569,6 +1570,14 @@ impl eframe::App for PhotoEditorApp {
             .show(ui, |ui| {
                 let view = self.session.view();
                 match &view.photo {
+                    // Auto is working out the first conversion: the grey of
+                    // the empty viewer, not the orange negative (call C9).
+                    Some(photo) if photo.working == Some(AutoMode::Start) => {
+                        self.viewer.clear(self.session.worker());
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Working out the conversion\u{2026}").weak());
+                        });
+                    }
                     Some(photo) => {
                         // The on-image tool works while the Curves panel is
                         // open.
@@ -1632,7 +1641,10 @@ impl eframe::App for PhotoEditorApp {
         let view = self.session.view();
         let busy = view.loading.is_some()
             || view.queue.busy
-            || view.photo.as_ref().is_some_and(|p| p.autosave_armed);
+            || view
+                .photo
+                .as_ref()
+                .is_some_and(|p| p.autosave_armed || p.working.is_some());
         drop(view);
         if busy {
             ctx.request_repaint_after(POLL);

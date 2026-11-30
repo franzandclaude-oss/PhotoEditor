@@ -19,12 +19,9 @@ pub enum Notice {
     /// A raw positive with no colour profile; linear data is assumed (Adobe
     /// RGB primaries for colour, plain linear grey for a grey scan).
     AssumedLinearAdobeRgb,
-    /// A raw negative, shown as the scanner recorded it: not yet inverted.
-    RawNegativeNotConverted,
     /// A scan marked "Raw negative" without SilverFast's raw markers
     /// (`Negative=Yes`, `Gamma=1`): the conversion takes it as linear
     /// scanner data all the same (decision 201), so its colours may be off.
-    /// Shown instead of [`Notice::RawNegativeNotConverted`].
     RawNegativeNotMarked,
 }
 
@@ -60,12 +57,9 @@ pub fn resolve_input_profile(
     };
 
     if doc.film.scan_type == ScanType::RawNegative {
-        let notice = if !has_raw_negative_markers(meta) {
-            Some(Notice::RawNegativeNotMarked)
-        } else {
-            (meta.icc.is_none() && doc.input_profile == InputProfileChoice::Auto)
-                .then_some(Notice::RawNegativeNotConverted)
-        };
+        // A raw negative is converted when it opens (Task 8), so there is
+        // no "not converted" notice any more.
+        let notice = (!has_raw_negative_markers(meta)).then_some(Notice::RawNegativeNotMarked);
         return Ok((linear(), notice));
     }
 

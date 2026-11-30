@@ -43,12 +43,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, DestinationNow, DisplayTile, EditDoc, EngineError, ExportSpec, Histogram,
-    InputProfileChoice, Linearizer, LoadHooks, Notice, Overlay, Progress, Renderer, Reservation,
-    SCANNER_LINEAR, Scan, ScanHeader, ScanMemory, ScanType, ScreenPath, SourceFile, SourceStamp,
-    TileCache, TileId, ToneTrace, build_reduced, can_keep_old, destination_now, export,
-    hash_source, load_scan_hooked, reduced_bytes_needed, resolve_effective_input_profile,
-    scan_bytes_needed,
+    AutoMode, AutoResult, Conversion, Destination, DestinationNow, DisplayTile, EditDoc,
+    EngineError, ExportSpec, Histogram, InputProfileChoice, Linearizer, LoadHooks, Notice, Overlay,
+    Progress, Renderer, Reservation, SCANNER_LINEAR, Scan, ScanHeader, ScanMemory, ScanType,
+    ScreenPath, SourceFile, SourceStamp, TileCache, TileId, ToneTrace, build_reduced, can_keep_old,
+    destination_now, export, hash_source, load_scan_hooked, reduced_bytes_needed,
+    resolve_effective_input_profile, scan_bytes_needed,
 };
 use pe_io::ExportMeta;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -207,6 +207,26 @@ pub enum Job {
         level: u8,
         at: [u32; 2],
         purpose: SamplePurpose,
+    },
+    /// Auto (stage 3, Task 8): the film base and the black and white
+    /// points of the raw negative `doc`, on the pool of other jobs. The
+    /// answer carries `photo`, `opening`, `version`, `doc` and `request`,
+    /// so that one that is no longer wanted can be dropped. `roll_base` and
+    /// `align` are what [`pe_engine::Renderer::auto_conversion`] takes;
+    /// `current` is the photo's conversion for `Again` and `DetectBase`.
+    /// Holds the renderer weakly, as a tile request does. The test hook
+    /// sees `request`.
+    Auto {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        request: u64,
+        mode: AutoMode,
+        roll_base: Option<[f32; 3]>,
+        align: bool,
+        current: Option<Box<Conversion>>,
+        renderer: Weak<Renderer>,
     },
     /// List the saved settings in the Presets folder (Task 18), so that the
     /// window reads no file. `token` is handed back with the reply, so that
@@ -380,6 +400,17 @@ pub enum Done {
         purpose: SamplePurpose,
         trace: ToneTrace,
     },
+    /// Auto's answer for the job asked with the same fields: its result,
+    /// or why it could not be worked out.
+    Auto {
+        photo: PhotoId,
+        opening: u64,
+        version: usize,
+        doc: Arc<EditDoc>,
+        request: u64,
+        mode: AutoMode,
+        result: Result<Box<AutoResult>, String>,
+    },
     /// The saved settings asked for with `token`: each file's preset, or
     /// its name and why it can't be used.
     PresetsListed {
@@ -405,6 +436,7 @@ pub enum JobKind {
     CheckDestination,
     Histogram,
     Sample,
+    Auto,
     ListPresets,
     SavePreset,
     ListFolder,
@@ -1122,6 +1154,39 @@ impl Worker {
                         }
                     }),
                 }
+            }
+            Job::Auto {
+                photo,
+                opening,
+                version,
+                doc,
+                request,
+                mode,
+                roll_base,
+                align,
+                current,
+                renderer,
+            } => {
+                let shared = Arc::clone(&self.shared);
+                self.shared.jobs.spawn(move || {
+                    // A photo that has been let go has nobody to answer to.
+                    let result = shared.before_job(JobKind::Auto, request).and_then(|()| {
+                        let renderer = renderer.upgrade().ok_or("the photo was closed")?;
+                        renderer
+                            .auto_conversion(&doc, mode, roll_base, align, current.as_deref())
+                            .map(Box::new)
+                            .map_err(|err| err.to_string())
+                    });
+                    shared.send(Done::Auto {
+                        photo,
+                        opening,
+                        version,
+                        doc,
+                        request,
+                        mode,
+                        result,
+                    });
+                });
             }
             Job::ListPresets { token } => {
                 let shared = Arc::clone(&self.shared);

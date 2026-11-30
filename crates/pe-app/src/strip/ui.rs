@@ -36,7 +36,8 @@ pub fn wanted_order(visible: Range<usize>, len: usize) -> Vec<usize> {
 }
 
 enum Shown {
-    Ready(TextureHandle),
+    /// The texture, and whether to mark it "not yet converted".
+    Ready(TextureHandle, bool),
     Unreadable,
 }
 
@@ -213,13 +214,17 @@ impl Strip {
                     width,
                     height,
                     rgba,
+                    unconverted,
                 } => {
                     let image = ColorImage::from_rgba_unmultiplied(
                         [width as usize, height as usize],
                         &rgba,
                     );
                     let name = format!("thumb {}", path.display());
-                    Shown::Ready(ctx.load_texture(name, image, TextureOptions::LINEAR))
+                    Shown::Ready(
+                        ctx.load_texture(name, image, TextureOptions::LINEAR),
+                        unconverted,
+                    )
                 }
                 Thumb::Unreadable => Shown::Unreadable,
                 // Never handed over; it stays wanted.
@@ -305,7 +310,7 @@ impl Strip {
             Vec2::splat(SHOWN),
         );
         match self.thumbs.get(path) {
-            Some(Shown::Ready(texture)) => {
+            Some(Shown::Ready(texture, unconverted)) => {
                 let size = texture.size_vec2();
                 let scale = SHOWN / size.x.max(size.y).max(1.0);
                 let image = egui::Rect::from_center_size(area.center(), size * scale);
@@ -315,6 +320,21 @@ impl Strip {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                if *unconverted {
+                    // Call C14: the negative as scanned, said to be so.
+                    let label = egui::Rect::from_min_max(
+                        egui::pos2(image.left(), image.bottom() - 14.0),
+                        image.right_bottom(),
+                    );
+                    painter.rect_filled(label, 0.0, Color32::from_black_alpha(170));
+                    painter.text(
+                        label.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "not yet converted",
+                        egui::FontId::proportional(10.0),
+                        Color32::from_gray(230),
+                    );
+                }
             }
             Some(Shown::Unreadable) => {
                 painter.rect_filled(area.shrink(8.0), 2.0, Color32::from_gray(90));

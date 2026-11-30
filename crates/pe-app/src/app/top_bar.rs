@@ -177,7 +177,11 @@ impl PhotoEditorApp {
         let mut notices: Vec<String> = view
             .photo
             .as_ref()
-            .map(|p| photo_badges(p.notice, &p.state.doc().film))
+            .map(|p| {
+                let mut badges = photo_badges(p.notice, &p.state.doc().film);
+                badges.extend(p.badges.iter().cloned());
+                badges
+            })
             .unwrap_or_default();
         notices.extend(drawing_badges(
             self.display.fell_back(),

@@ -224,7 +224,7 @@ fn resolve_table() {
             RawNegative,
             Choice::Auto,
             IccProfile::linear_adobe_rgb(),
-            Some(Notice::RawNegativeNotConverted),
+            None,
         ),
         (
             marked(None),
@@ -232,7 +232,7 @@ fn resolve_table() {
             RawNegative,
             Choice::Auto,
             IccProfile::linear_gray(),
-            Some(Notice::RawNegativeNotConverted),
+            None,
         ),
         // A SilverFast raw POSITIVE (Gamma=1, Negative=No) marked "Raw
         // negative" by hand: it lacks the raw negative markers, so it gets

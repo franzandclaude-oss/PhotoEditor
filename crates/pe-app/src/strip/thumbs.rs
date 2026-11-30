@@ -4,7 +4,7 @@
 
 use pe_color::IccProfile;
 use pe_engine::{
-    EditDoc, EngineError, classify, open_to_rewrite_without_following,
+    EditDoc, EngineError, ScanType, classify, open_to_rewrite_without_following,
     open_without_waiting_or_following, peek_meta, quick_preview, resolve_input_profile,
 };
 use pe_io::{Channels, IoError, JpegWriteOpts, write_jpeg};
@@ -33,6 +33,11 @@ pub enum Thumb {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        /// A raw negative with no saved conversion yet (call C14): the
+        /// strip marks it "not yet converted". A conversion Auto could not
+        /// work out is still a saved conversion (the plain default), and
+        /// an Auto that was dropped saved none.
+        unconverted: bool,
     },
     /// Drawn as a grey tile with the file's name.
     Unreadable,
@@ -85,7 +90,8 @@ pub fn make_thumb(path: &Path, cache_dir: &Path) -> Thumb {
     // The edited look, from the edits file.
     let from_edits = sidecar_modified
         .and_then(|_| load_preview(&sidecar))
-        .and_then(|bytes| decode_checked(&bytes));
+        .and_then(|bytes| decode_checked(&bytes))
+        .map(|thumb| thumb.marked(has_no_conversion_yet(&sidecar)));
     let thumb = match from_edits {
         Some(thumb) => thumb,
         // The scan as it is.
@@ -101,6 +107,40 @@ pub fn make_thumb(path: &Path, cache_dir: &Path) -> Thumb {
     thumb
 }
 
+impl Thumb {
+    /// This thumbnail, marked "not yet converted" or not.
+    fn marked(self, mark: bool) -> Thumb {
+        match self {
+            Thumb::Ready {
+                width,
+                height,
+                rgba,
+                ..
+            } => Thumb::Ready {
+                width,
+                height,
+                rgba,
+                unconverted: mark,
+            },
+            other => other,
+        }
+    }
+}
+
+/// Whether the edits file at `sidecar` is for a raw negative that has no
+/// conversion yet: a stage 2 file, or one saved between a change of scan
+/// type and Auto's answer. A file that can't be read says nothing is
+/// missing. A conversion Auto could not work out is a saved conversion.
+fn has_no_conversion_yet(sidecar: &Path) -> bool {
+    match pe_sidecar::load(sidecar) {
+        Ok(pe_sidecar::Loaded::Ok(edits)) => {
+            let doc = edits.current_doc();
+            doc.is_raw_negative() && doc.conversion.is_none()
+        }
+        _ => false,
+    }
+}
+
 /// The one cache file of the scan at `path`: named from the path alone, so
 /// a new look replaces the old one in the same file. The folder is new
 /// (`thumbs2`); the old `thumbs` one is never read, written or removed.
@@ -114,14 +154,15 @@ fn entry_file(cache_dir: &Path, path: &Path) -> PathBuf {
 /// Every entry starts with these bytes.
 const MAGIC: [u8; 8] = *b"PEThumb\n";
 /// Bumped if the layout after the magic ever changes.
-const VERSION: u32 = 1;
-/// Magic, version, validity key, body checksum.
-const HEADER_LEN: usize = 8 + 4 + 32 + 32;
+const VERSION: u32 = 2;
+/// Magic, version, the "not yet converted" flag, validity key, body
+/// checksum.
+const HEADER_LEN: usize = 8 + 4 + 1 + 32 + 32;
 
 /// The JPEG of the entry at `file`, if the entry is whole and was made
 /// from `validity`. Anything else (missing, a link, short, torn, another
 /// version, another look) is a miss.
-fn read_entry(file: &Path, validity: &[u8; 32]) -> Option<Vec<u8>> {
+fn read_entry(file: &Path, validity: &[u8; 32]) -> Option<(bool, Vec<u8>)> {
     let handle = open_without_waiting_or_following(file).ok()?;
     let meta = handle.metadata().ok()?;
     let most = (HEADER_LEN + MAX_JPEG_BYTES) as u64;
@@ -133,19 +174,20 @@ fn read_entry(file: &Path, validity: &[u8; 32]) -> Option<Vec<u8>> {
     if bytes.len() < HEADER_LEN || bytes[..8] != MAGIC {
         return None;
     }
-    if bytes[8..12] != VERSION.to_le_bytes() || bytes[12..44] != validity[..] {
+    if bytes[8..12] != VERSION.to_le_bytes() || bytes[13..45] != validity[..] {
         return None;
     }
     let (header, body) = bytes.split_at(HEADER_LEN);
-    if header[44..] != *blake3::hash(body).as_bytes() {
+    if header[45..] != *blake3::hash(body).as_bytes() {
         return None;
     }
-    Some(body.to_vec())
+    Some((header[12] == 1, body.to_vec()))
 }
 
 /// The cached thumbnail at `file`, if it is a good one for `validity`.
 fn lookup(file: &Path, validity: &[u8; 32]) -> Option<Thumb> {
-    read_entry(file, validity).and_then(|jpeg| decode_checked(&jpeg))
+    let (unconverted, jpeg) = read_entry(file, validity)?;
+    decode_checked(&jpeg).map(|thumb| thumb.marked(unconverted))
 }
 
 /// Puts `jpeg` in the entry at `file`, made from `validity`.
@@ -160,13 +202,19 @@ fn lookup(file: &Path, validity: &[u8; 32]) -> Option<Thumb> {
 /// never runs two jobs for one scan, but two copies of the app could) may
 /// mix their bytes the same way: the result fails the checksum, or the
 /// key, and is made again.
-fn write_entry(file: &Path, validity: &[u8; 32], jpeg: &[u8]) -> std::io::Result<()> {
+fn write_entry(
+    file: &Path,
+    validity: &[u8; 32],
+    unconverted: bool,
+    jpeg: &[u8],
+) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
     let mut data = Vec::with_capacity(HEADER_LEN + jpeg.len());
     data.extend_from_slice(&MAGIC);
     data.extend_from_slice(&VERSION.to_le_bytes());
+    data.push(u8::from(unconverted));
     data.extend_from_slice(validity);
     data.extend_from_slice(blake3::hash(jpeg).as_bytes());
     data.extend_from_slice(jpeg);
@@ -213,10 +261,12 @@ fn from_scan(path: &Path) -> Result<Thumb, EngineError> {
     };
     // Twice the size wanted, so the last step down averages pixels.
     let (width, height, rgba) = quick_preview(path, &profile, 2 * THUMB_LONG_EDGE)?;
+    // A raw negative with no edits has no conversion yet.
     Ok(Thumb::Ready {
         width,
         height,
         rgba,
+        unconverted: doc.film.scan_type == ScanType::RawNegative,
     })
 }
 
@@ -241,6 +291,7 @@ fn decode_checked(bytes: &[u8]) -> Option<Thumb> {
         width: w as u32,
         height: h as u32,
         rgba,
+        unconverted: false,
     })
 }
 
@@ -251,6 +302,7 @@ fn shrink(thumb: Thumb) -> Thumb {
         width,
         height,
         rgba,
+        unconverted,
     } = thumb
     else {
         return thumb;
@@ -261,6 +313,7 @@ fn shrink(thumb: Thumb) -> Thumb {
             width,
             height,
             rgba,
+            unconverted,
         };
     }
     let scale = f64::from(THUMB_LONG_EDGE) / f64::from(long);
@@ -294,6 +347,7 @@ fn shrink(thumb: Thumb) -> Thumb {
         width: tw,
         height: th,
         rgba: out,
+        unconverted,
     }
 }
 
@@ -303,6 +357,7 @@ fn store(file: &Path, validity: &[u8; 32], thumb: &Thumb) -> std::io::Result<()>
         width,
         height,
         rgba,
+        unconverted,
     } = thumb
     else {
         return Ok(());
@@ -323,7 +378,7 @@ fn store(file: &Path, validity: &[u8; 32], thumb: &Thumb) -> std::io::Result<()>
         meta: None,
     };
     write_jpeg(&mut jpeg, opts, &rgb).map_err(std::io::Error::other)?;
-    write_entry(file, validity, &jpeg)
+    write_entry(file, validity, *unconverted, &jpeg)
 }
 
 #[cfg(test)]
@@ -352,6 +407,7 @@ mod tests {
                 width,
                 height,
                 rgba,
+                ..
             } => {
                 assert_eq!(rgba.len(), *width as usize * *height as usize * 4);
                 (*width, *height)
@@ -398,6 +454,57 @@ mod tests {
         pe_sidecar::save(&sidecar_path(scan), &sidecar, Some(preview)).unwrap();
     }
 
+    fn unconverted(thumb: &Thumb) -> bool {
+        match thumb {
+            Thumb::Ready { unconverted, .. } => *unconverted,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn raw_edits(scan: &Path, conversion: Option<pe_engine::Conversion>) {
+        let mut doc = EditDoc::default();
+        doc.film.scan_type = pe_engine::ScanType::RawNegative;
+        doc.conversion = conversion;
+        let fingerprint = Fingerprint {
+            file_len: 0,
+            width: 1,
+            height: 1,
+            sample_hash: String::new(),
+        };
+        let sidecar = Sidecar::new(fingerprint, doc);
+        let preview = solid_jpeg(300, 200, [10, 100, 10]);
+        pe_sidecar::save(&sidecar_path(scan), &sidecar, Some(&preview)).unwrap();
+    }
+
+    /// Call C14: a raw negative is marked "not yet converted" until it
+    /// has a saved conversion; a failed Auto (the plain default
+    /// conversion) is a saved conversion, a dropped one saved none.
+    #[test]
+    fn a_raw_negative_is_marked_until_it_has_a_saved_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        // No edits: the negative as scanned.
+        let raw = dir.path().join("raw.tif");
+        fs::write(&raw, hdri_raw(300, 210)).unwrap();
+        assert!(unconverted(&make_thumb(&raw, cache.path())));
+        // From the cache the mark stays.
+        assert!(unconverted(&make_thumb(&raw, cache.path())));
+        // A developed scan is never marked.
+        let plain = rgb_scan(dir.path(), "plain.tif", 600, 400);
+        assert!(!unconverted(&make_thumb(&plain, cache.path())));
+        // Edits with no conversion (stage 2's, or Auto dropped): marked,
+        // from the stored preview, and again from the cache.
+        let old = rgb_scan(dir.path(), "old.tif", 610, 400);
+        raw_edits(&old, None);
+        assert!(unconverted(&make_thumb(&old, cache.path())));
+        assert!(unconverted(&make_thumb(&old, cache.path())));
+        // A saved conversion, even Auto's failure: its preview, unmarked.
+        let done = rgb_scan(dir.path(), "done.tif", 620, 400);
+        raw_edits(&done, Some(pe_engine::Conversion::default()));
+        assert!(!unconverted(&make_thumb(&done, cache.path())));
+        assert!(!unconverted(&make_thumb(&done, cache.path())));
+    }
+
     #[test]
     fn thumb_from_thumbnail_page() {
         let dir = tempfile::tempdir().unwrap();
@@ -433,6 +540,7 @@ mod tests {
             width,
             height,
             rgba,
+            ..
         } = make_thumb(&path, cache.path())
         else {
             panic!("no thumbnail");
@@ -535,6 +643,7 @@ mod tests {
             rgba: (0..w * h)
                 .flat_map(|_| [rgb[0], rgb[1], rgb[2], 255])
                 .collect(),
+            unconverted: false,
         }
     }
 

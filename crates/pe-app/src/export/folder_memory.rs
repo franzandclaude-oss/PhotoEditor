@@ -3,7 +3,7 @@
 //! folder, never in the folder of scans.
 
 use crate::settings_presets::new_temp;
-use pe_engine::FilmSetup;
+use pe_engine::{Conversion, FilmKind, FilmSetup};
 use pe_io::ExportMeta;
 use pe_sidecar::retrying;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,58 @@ pub struct FolderMemory {
     pub meta: ExportMeta,
     /// Where this folder's scans were last exported to.
     pub last_export_folder: Option<PathBuf>,
+    /// The roll setting: the conversion stored deliberately for this
+    /// folder by *Use for this roll* (stage 3, Task 8, calls C6 and C8).
+    /// Written only by that command, never during a drag. A memory written
+    /// before it has none; an older build ignores it (no unknown-field
+    /// check) and drops it when it writes the memory again.
+    #[serde(deserialize_with = "lenient_roll")]
+    pub roll: Option<RollSetting>,
+}
+
+/// A conversion kept for one roll, and what it was made for. It is used
+/// only for a scan of the same film kind, ticks and channel count.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RollSetting {
+    pub conversion: Conversion,
+    pub film: FilmKind,
+    /// Souped, redscale, cross-processed.
+    pub ticks: (bool, bool, bool),
+    /// 1 or 3.
+    pub channels: u8,
+}
+
+impl RollSetting {
+    /// Whether it is safe to use at all: a valid conversion and a channel
+    /// count of 1 or 3.
+    pub fn is_valid(&self) -> bool {
+        matches!(self.channels, 1 | 3) && self.conversion.validate().is_ok()
+    }
+
+    /// Whether it was made for a scan of this film and channel count, with
+    /// the same ticks.
+    pub fn fits(&self, film: &FilmSetup, channels: u8) -> bool {
+        self.film == film.film
+            && self.ticks == (film.souped, film.redscale, film.cross_processed)
+            && self.channels == channels
+    }
+
+    /// Whether its base can stand in for a base Auto cannot find: the same
+    /// film kind and channel count (the ticks do not change the film base).
+    pub fn base_fits(&self, film: &FilmSetup, channels: u8) -> bool {
+        self.film == film.film && self.channels == channels
+    }
+}
+
+/// A roll setting that can't be read (damaged, or from a newer build) is
+/// the same as none: it must never take the film and the export details
+/// with it. One that reads but breaks the rules is ignored too.
+fn lenient_roll<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RollSetting>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<Option<RollSetting>>(value)
+        .ok()
+        .flatten()
+        .filter(RollSetting::is_valid))
 }
 
 /// One small file per folder of scans, named from the folder's path. The
@@ -143,6 +195,7 @@ mod tests {
                 ..ExportMeta::default()
             },
             last_export_folder: Some(PathBuf::from("/exports/goa")),
+            roll: None,
         };
 
         assert_eq!(
@@ -238,5 +291,130 @@ mod tests {
             .collect();
         assert_eq!(ours.len(), 1, "{ours:?}");
         assert_eq!(ours[0].metadata().unwrap().len(), 0);
+    }
+
+    fn roll() -> RollSetting {
+        RollSetting {
+            conversion: Conversion::neutral([0.3, 0.15, 0.056], pe_engine::BaseFrom::Border),
+            film: FilmKind::ColourNegative,
+            ticks: (false, false, false),
+            channels: 3,
+        }
+    }
+
+    fn write_raw(config: &Path, folder: &Path, json: &str) {
+        let path = memory_path(config, folder);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, json).unwrap();
+    }
+
+    #[test]
+    fn a_memory_written_before_the_roll_setting_still_loads() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/old");
+        write_raw(
+            config.path(),
+            folder,
+            r#"{"film":{"film":"Slide","souped":true},"meta":{},"last_export_folder":null}"#,
+        );
+        let memory = load_folder_memory(config.path(), folder);
+        assert_eq!(memory.roll, None);
+        assert_eq!(memory.film.map(|f| f.film), Some(FilmKind::Slide));
+    }
+
+    #[test]
+    fn the_roll_setting_roundtrips() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = Path::new("/scans/roll");
+        let memory = FolderMemory {
+            roll: Some(roll()),
+            ..FolderMemory::default()
+        };
+        save_folder_memory(config.path(), folder, &memory).unwrap();
+        assert_eq!(load_folder_memory(config.path(), folder), memory);
+    }
+
+    #[test]
+    fn a_roll_setting_that_breaks_the_rules_is_ignored_and_loses_nothing_else() {
+        let config = tempfile::tempdir().unwrap();
+        for (i, base) in [0.0f32, 1.0e30, f32::INFINITY].into_iter().enumerate() {
+            let folder = PathBuf::from(format!("/scans/bad{i}"));
+            let mut bad = roll();
+            bad.conversion.base = [base; 3];
+            let memory = FolderMemory {
+                film: Some(FilmSetup::default()),
+                roll: Some(bad),
+                ..FolderMemory::default()
+            };
+            save_folder_memory(config.path(), &folder, &memory).unwrap();
+            let read = load_folder_memory(config.path(), &folder);
+            assert_eq!(read.roll, None, "base {base}");
+            assert!(read.film.is_some(), "base {base}: the film is kept");
+        }
+        // A channel count that is not 1 or 3, and a roll that isn't a roll.
+        let folder = Path::new("/scans/odd");
+        let mut odd = roll();
+        odd.channels = 2;
+        let memory = FolderMemory {
+            film: Some(FilmSetup::default()),
+            roll: Some(odd),
+            ..FolderMemory::default()
+        };
+        save_folder_memory(config.path(), folder, &memory).unwrap();
+        assert_eq!(load_folder_memory(config.path(), folder).roll, None);
+        write_raw(
+            config.path(),
+            folder,
+            r#"{"film":{"film":"Slide"},"roll":"nonsense"}"#,
+        );
+        let read = load_folder_memory(config.path(), folder);
+        assert_eq!(read.roll, None);
+        assert!(read.film.is_some());
+    }
+
+    #[test]
+    fn a_roll_setting_fits_the_film_ticks_and_channels_it_was_made_for() {
+        let setting = roll();
+        let film = FilmSetup {
+            film: FilmKind::ColourNegative,
+            ..FilmSetup::default()
+        };
+        assert!(setting.fits(&film, 3));
+        assert!(!setting.fits(&film, 1));
+        let souped = FilmSetup {
+            souped: true,
+            ..film.clone()
+        };
+        assert!(!setting.fits(&souped, 3));
+        assert!(setting.base_fits(&souped, 3));
+        let slide = FilmSetup {
+            film: FilmKind::Slide,
+            ..film
+        };
+        assert!(!setting.fits(&slide, 3) && !setting.base_fits(&slide, 3));
+    }
+
+    /// A build from before the roll setting (this struct as it was) reads a
+    /// memory that holds one: it has no unknown-field check, so the roll is
+    /// ignored, and its own file goes on loading.
+    #[test]
+    fn an_older_build_ignores_the_roll_setting() {
+        #[derive(Debug, Default, Deserialize)]
+        #[serde(default)]
+        struct Stage2Memory {
+            film: Option<FilmSetup>,
+            meta: ExportMeta,
+            last_export_folder: Option<PathBuf>,
+        }
+        let memory = FolderMemory {
+            film: Some(FilmSetup::default()),
+            roll: Some(roll()),
+            ..FolderMemory::default()
+        };
+        let json = serde_json::to_vec(&memory).unwrap();
+        let old: Stage2Memory = serde_json::from_slice(&json).unwrap();
+        assert_eq!(old.film, memory.film);
+        assert_eq!(old.meta, memory.meta);
+        assert_eq!(old.last_export_folder, None);
     }
 }

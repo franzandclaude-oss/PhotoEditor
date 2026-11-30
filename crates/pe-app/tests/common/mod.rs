@@ -110,7 +110,9 @@ impl DiskControl {
 /// Holds back or fails the worker's jobs, by kind, and counts them.
 #[derive(Default)]
 pub struct JobControl {
-    gates: [Gate; 13],
+    gates: [Gate; 14],
+    /// Holds on one job of a kind: the `n`th to start (counting from 0).
+    nth_gates: Mutex<HashMap<(usize, usize), Arc<Gate>>>,
     held: Mutex<Vec<JobKind>>,
     failing: Mutex<Vec<(JobKind, String)>>,
     /// The `n`th job of a kind (counting from 0) fails, whatever else.
@@ -151,6 +153,7 @@ fn slot(kind: JobKind) -> usize {
         JobKind::ListFolder => 10,
         JobKind::ListExportPresets => 11,
         JobKind::SaveExportPreset => 12,
+        JobKind::Auto => 13,
     }
 }
 
@@ -164,6 +167,36 @@ impl JobControl {
     pub fn release(&self, kind: JobKind) {
         self.held.lock().unwrap().retain(|held| *held != kind);
         self.gates[slot(kind)].open();
+    }
+
+    /// The `n`th job of this kind to start (counting from 0) waits at its
+    /// start until `release_nth`, whatever else is held or released.
+    pub fn hold_nth(&self, kind: JobKind, n: usize) {
+        self.nth_gates
+            .lock()
+            .unwrap()
+            .insert((slot(kind), n), Arc::new(Gate::default()));
+    }
+
+    pub fn release_nth(&self, kind: JobKind, n: usize) {
+        let gate = self
+            .nth_gates
+            .lock()
+            .unwrap()
+            .get(&(slot(kind), n))
+            .cloned();
+        gate.expect("that job was never held").open();
+    }
+
+    /// Whether the held `n`th job of this kind has reached its hold.
+    pub fn reached_nth(&self, kind: JobKind, n: usize) -> bool {
+        let gate = self
+            .nth_gates
+            .lock()
+            .unwrap()
+            .get(&(slot(kind), n))
+            .cloned();
+        gate.is_some_and(|gate| gate.arrived() > 0)
     }
 
     /// How many jobs of this kind have reached a hold so far.
@@ -211,6 +244,15 @@ impl JobControl {
                     seen.push(kind);
                     seen.iter().filter(|seen| **seen == kind).count() - 1
                 };
+                let nth_gate = control
+                    .nth_gates
+                    .lock()
+                    .unwrap()
+                    .get(&(slot(kind), nth))
+                    .cloned();
+                if let Some(gate) = nth_gate {
+                    gate.pass();
+                }
                 let held = control.held.lock().unwrap().contains(&kind);
                 if held {
                     control.gates[slot(kind)].pass();

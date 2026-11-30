@@ -32,6 +32,25 @@ fn notice_texts(w: &Window) -> Vec<String> {
         .unwrap()
 }
 
+/// Waits for Auto (Task 8) to have worked out the conversion of a scan
+/// that was just marked raw by hand, and says how many conversion badges
+/// it has put in the top bar (the base estimated, or Auto couldn't
+/// measure).
+fn after_auto(w: &mut Window) -> usize {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        w.run(Vec::new());
+        let view = w.app.session.view();
+        let photo = view.photo.as_ref().unwrap();
+        if photo.working.is_none() && photo.state.doc().conversion.is_some() {
+            return photo.badges.len();
+        }
+        assert!(Instant::now() < deadline, "Auto never answered");
+        drop(view);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn edit(w: &mut Window, f: impl Fn(&mut EditDoc) + 'static) {
     w.app.session.act(Action::Edit(Box::new(f)), Instant::now());
     w.run(Vec::new());
@@ -180,8 +199,9 @@ fn several_notices_are_one_badge_on_one_row() {
         d.film.scan_type = pe_engine::ScanType::RawNegative;
     });
     screen_fell_back(&mut w);
+    let conversion = after_auto(&mut w);
     assert_one_row("three notices", &mut w, row);
-    assert_eq!(notices(&w), 3);
+    assert_eq!(notices(&w), 3 + conversion);
 }
 
 #[test]
@@ -192,8 +212,9 @@ fn a_raw_negative_with_redscale_shows_two_notices_in_one_row() {
         d.film.redscale = true;
         d.film.scan_type = pe_engine::ScanType::RawNegative;
     });
+    let conversion = after_auto(&mut w);
     assert_one_row("profile notice and colour kept", &mut w, row);
-    assert_eq!(notices(&w), 2);
+    assert_eq!(notices(&w), 2 + conversion);
 }
 
 /// Decision 201: a scan the user marks "Raw negative" that lacks

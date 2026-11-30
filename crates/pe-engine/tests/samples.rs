@@ -109,15 +109,9 @@ fn expected(folder: &str, name: &str) -> Option<Expected> {
     let gray = Some(Notice::AssumedGrayGamma22);
     let dev = DevelopedPositive;
     match (folder, name) {
-        ("35mm-colour", "64_Bit_HDRi_RAW.tif") => row(
-            Rgb,
-            U16,
-            Some((4569, 3018)),
-            one,
-            true,
-            RawNegative,
-            Some(Notice::RawNegativeNotConverted),
-        ),
+        ("35mm-colour", "64_Bit_HDRi_RAW.tif") => {
+            row(Rgb, U16, Some((4569, 3018)), one, true, RawNegative, None)
+        }
         ("35mm-colour", "Few.tif" | "Lots.tif") => row(Rgb, U8, None, none, false, dev, None),
         ("35mm-colour", "Edited.tif") => row(Rgb, U16, Some((3000, 2186)), none, false, dev, None),
         ("35mm-bw", "OK.tif" | "BAD_WITH_NEWTON.tif") => row(Gray, U8, None, one, false, dev, gray),
@@ -440,6 +434,9 @@ fn auto_on_the_raw_negative_sample() {
         result.conversion.highlights,
         result.median_transmission,
     );
+    // No border to read (decision 205): the base is an estimate, which is
+    // what the app's "base estimated" badge says (Task 8).
+    assert_eq!(result.conversion.base_from, pe_engine::BaseFrom::Estimated);
     assert_eq!(whole_file_hash(&path), before, "the sample was changed");
 }
 

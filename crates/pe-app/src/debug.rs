@@ -28,7 +28,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Args {
         if arg == "--debug" {
             parsed.debug = true;
         } else if parsed.path.is_none() {
-            parsed.path = Some(arg.into());
+            // Made absolute at once, so the strip lists the scan's folder
+            // however it was named: a bare "x.tif" has the empty path as
+            // its folder. A path that can't be made absolute is kept.
+            let path = std::path::PathBuf::from(arg);
+            parsed.path = Some(std::path::absolute(&path).unwrap_or(path));
         }
     }
     parsed
@@ -175,23 +179,29 @@ mod tests {
         parse_args(list.iter().map(OsString::from))
     }
 
+    /// A scan named on the command line is made absolute (stage 2 open
+    /// item, Task 8), so its folder is never the empty path.
+    fn here(name: &str) -> Option<PathBuf> {
+        Some(std::env::current_dir().unwrap().join(name))
+    }
+
     #[test]
     fn args_take_debug_anywhere_and_the_first_other_as_the_scan() {
         assert_eq!(args(&[]), Args::default());
         assert_eq!(
             args(&["a.tif"]),
             Args {
-                path: Some("a.tif".into()),
+                path: here("a.tif"),
                 debug: false
             }
         );
         let both = Args {
-            path: Some("a.tif".into()),
+            path: here("a.tif"),
             debug: true,
         };
         assert_eq!(args(&["--debug", "a.tif"]), both);
         assert_eq!(args(&["a.tif", "--debug"]), both);
-        assert_eq!(args(&["a.tif", "b.tif"]).path, Some("a.tif".into()));
+        assert_eq!(args(&["a.tif", "b.tif"]).path, here("a.tif"));
         assert_eq!(
             args(&["--debug"]),
             Args {
