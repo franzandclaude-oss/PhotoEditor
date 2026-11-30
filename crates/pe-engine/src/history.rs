@@ -78,6 +78,36 @@ impl<T: Clone + PartialEq> History<T> {
         self.open = None;
     }
 
+    /// Replaces the base of a history that has only its starting step, as
+    /// when Auto's answer becomes the starting point of a photo. False,
+    /// changing nothing, if there is more than that one step.
+    pub fn replace_start(&mut self, next: T) -> bool {
+        self.end_coalesce();
+        if self.steps.len() != 1 {
+            return false;
+        }
+        self.steps[0] = Arc::new(next);
+        true
+    }
+
+    /// Replaces the document of the newest step, keeping its place, so one
+    /// undo still goes back to the step before it. False, changing nothing,
+    /// if the newest step is not the current one (something was undone) or
+    /// there is no step but the first.
+    pub fn replace_newest(&mut self, next: T) -> bool {
+        self.end_coalesce();
+        if self.cursor + 1 != self.steps.len() || self.cursor == 0 {
+            return false;
+        }
+        self.steps[self.cursor] = Arc::new(next);
+        true
+    }
+
+    /// The state before the current one, if there is one.
+    pub fn previous(&self) -> Option<&Arc<T>> {
+        self.cursor.checked_sub(1).map(|i| &self.steps[i])
+    }
+
     /// Steps back one state. False, changing nothing, at the first one.
     pub fn undo(&mut self) -> bool {
         self.end_coalesce();
@@ -433,5 +463,45 @@ mod tests {
         assert_eq!(history.steps.len(), 2);
         assert!(history.undo());
         assert_eq!(**history.current(), 1);
+    }
+
+    #[test]
+    fn replace_start_swaps_the_only_step() {
+        let mut history = History::new(1);
+        assert!(history.replace_start(5));
+        assert_eq!(**history.current(), 5);
+        assert!(!history.can_undo() && !history.can_redo());
+        // Not once there is more than the starting step.
+        history.commit(6);
+        assert!(!history.replace_start(9));
+        assert_eq!(**history.current(), 6);
+        assert!(history.undo());
+        assert_eq!(**history.current(), 5);
+    }
+
+    #[test]
+    fn replace_newest_swaps_the_newest_step_in_place() {
+        let mut history = History::new(1);
+        history.commit(2);
+        assert!(history.replace_newest(7));
+        assert_eq!(**history.current(), 7);
+        assert_eq!(history.previous().map(|p| **p), Some(1));
+        assert!(history.undo());
+        assert_eq!(**history.current(), 1);
+        // Not while an undo has left it: the newest is not the current.
+        assert!(!history.replace_newest(8));
+        assert!(history.redo());
+        assert_eq!(**history.current(), 7);
+    }
+
+    #[test]
+    fn replace_closes_an_open_drag_first() {
+        let mut history = History::new(1);
+        history.commit_coalesced(2, "x");
+        assert!(history.replace_newest(3));
+        history.commit_coalesced(4, "x");
+        history.end_coalesce();
+        assert!(history.undo());
+        assert_eq!(**history.current(), 3);
     }
 }
