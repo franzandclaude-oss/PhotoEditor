@@ -1,6 +1,6 @@
 //! Writes a generated 64 Bit HDRi RAW negative for `redraw_bench --raw`
 //! (stage 3, Task 9). The same kind always makes the same bytes (a fixed
-//! seed). The file is written a row at a time, so memory use stays small
+//! seed). An `out` that already exists is refused. The file is written a row at a time, so memory use stays small
 //! however big the scan is.
 //!
 //! ```text
@@ -15,8 +15,8 @@
 //!   holder, 29,000 × 3,000 (about 520 MB).
 //! - `small`: a 1,200 × 1,800 frame, for a quick try.
 
-use pe_testkit::{Holder, NegSpec, negative_to_file};
-use std::path::Path;
+use pe_testkit::{Holder, NegSpec, negative_to_writer};
+use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 /// A film base of orange-brown colour negative.
@@ -70,7 +70,20 @@ fn main() -> ExitCode {
         spec.frames,
         spec.file_len() as f64 / 1e6
     );
-    match negative_to_file(&spec, Path::new(out)) {
+    // `create_new`: a file that is already there is never emptied.
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("{out}: {e} (an existing file is not overwritten)");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut writer = BufWriter::with_capacity(1 << 20, file);
+    match negative_to_writer(&spec, &mut writer).and_then(|()| writer.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{out}: {e}");

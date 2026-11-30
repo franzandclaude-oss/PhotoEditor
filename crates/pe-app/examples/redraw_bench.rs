@@ -3,8 +3,8 @@
 //! headlessly, with no GPU (plan, Task 9).
 //!
 //! ```text
-//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]
-//! cargo run --release -p pe-app --example redraw_bench -- --raw <scan> [--open-raw] [--with-tone] [--split] [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]
+//! cargo run --release -p pe-app --example redraw_bench -- <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--hz N] [--screen file.icc]
+//! cargo run --release -p pe-app --example redraw_bench -- --raw <scan> [--open-raw] [--with-tone] [--split] [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--hz N] [--screen file.icc]
 //! ```
 //!
 //! A 1920 × 1080 viewer at fit (or `--viewport`, in physical pixels), sRGB
@@ -64,7 +64,16 @@
 //!    use.
 //! 3. **Peak memory**: the process's resident memory, *sampled* every 20 ms
 //!    on a thread of its own (so a peak between two samples is missed), after
-//!    the open and at the end.
+//!    the open and at the end; on macOS and Windows also the system's own
+//!    high-water mark. The RAM and the two budgets are printed first.
+//!
+//! `--hz N` (60 unless told; a 120 Hz screen is 120) is the frame rate of the
+//! drags, tone and raw. Every drag prints the view's ceiling,
+//! `hz / ceil(tiles / 8)` edits a second (8 uploads a frame), beside the rate
+//! measured from the first edit's start to the last one drawn; a raw run also
+//! times single redraws (a conversion change drawn whole, with and without
+//! tone). Histograms are asked for as the viewer does, after an edit drawn
+//! whole that is still the current document.
 //!
 //! `make_raw` writes generated scans to try it on.
 
@@ -74,12 +83,12 @@ use pe_app::dirs::AppDirs;
 use pe_app::disk_writer::DiskWriter;
 use pe_app::photo_state::DiskStore;
 use pe_app::save_queue::SaveQueue;
-use pe_app::session::{Action, Session};
+use pe_app::session::{Action, HistogramFor, Session};
 use pe_app::test_support::NoTextures;
 use pe_app::view::pacing::{DrawKey, FrameInput, FrameOutcome, TileView};
 use pe_app::view::transform::ViewTransform;
 use pe_app::view::viewer::visible_tiles;
-use pe_app::worker::{Done, Job, LoadedPhoto, Worker};
+use pe_app::worker::{Done, Job, LoadedPhoto, PhotoId, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
     Develop, EditDoc, Renderer, ScanMemory, ScreenPath, TileCache, TileId, Tone, ToneStage,
@@ -94,10 +103,28 @@ use std::time::{Duration, Instant};
 
 /// The window's limit (viewer.rs).
 const UPLOADS_PER_FRAME: usize = 8;
-const FRAME: Duration = Duration::from_micros(16_667);
+
+/// How often the window draws a frame (`--hz`, 60 unless told: a 120 Hz
+/// screen draws twice as often, and a drag can then show twice the edits).
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    hz: f64,
+}
+
+impl Pace {
+    fn frame(self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.hz)
+    }
+
+    /// The most edits a second a drag can show: every edit takes the frames
+    /// its tiles need at 8 uploads each, so a view of 12 tiles needs two.
+    fn ceiling(self, tiles: usize) -> f64 {
+        self.hz / tiles.div_ceil(UPLOADS_PER_FRAME).max(1) as f64
+    }
+}
 
 fn main() -> ExitCode {
-    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]\n       redraw_bench --raw <scan> [--open-raw] [--with-tone] [--split] [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--screen file.icc]";
+    let usage = "usage: redraw_bench <scan> [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--hz N] [--screen file.icc]\n       redraw_bench --raw <scan> [--open-raw] [--with-tone] [--split] [--levels-only] [--no-histogram] [--viewport WxH] [--seconds N] [--hz N] [--screen file.icc]";
     let mut raw = false;
     let mut open_only = false;
     let mut with_tone = false;
@@ -107,6 +134,7 @@ fn main() -> ExitCode {
     let mut levels_only = false;
     let mut with_histogram = true;
     let mut seconds = 5u64;
+    let mut hz = 60.0f64;
     let mut file = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -137,6 +165,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
+            "--hz" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
+                Some(n) if (1.0..=1000.0).contains(&n) => hz = n,
+                _ => {
+                    eprintln!("{usage}");
+                    return ExitCode::FAILURE;
+                }
+            },
             "--seconds" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(n) if n > 0 => seconds = n,
                 _ => {
@@ -159,6 +194,11 @@ fn main() -> ExitCode {
         eprintln!("--open-raw, --with-tone and --split go with --raw\n{usage}");
         return ExitCode::FAILURE;
     }
+    if raw && levels_only && !with_tone {
+        eprintln!("--levels-only changes the tone, so with --raw it needs --with-tone\n{usage}");
+        return ExitCode::FAILURE;
+    }
+    let pace = Pace { hz };
     let result = if raw {
         run_raw(
             &file,
@@ -167,6 +207,7 @@ fn main() -> ExitCode {
                 levels_only,
                 with_histogram,
                 seconds,
+                pace,
                 screen: screen.as_deref(),
                 open_only,
                 with_tone,
@@ -180,6 +221,7 @@ fn main() -> ExitCode {
             levels_only,
             with_histogram,
             seconds,
+            pace,
             screen.as_deref(),
         )
     };
@@ -279,8 +321,9 @@ impl Fit {
 struct Viewing<'a> {
     view: TileView<NoTextures>,
     renderer: Arc<Renderer>,
-    /// The photo's opening (the draw key's photo).
+    /// The photo's opening (the draw key's photo), and its version.
     photo: u64,
+    version: usize,
     /// The before stream's use: `Shown` for the split view.
     before: BeforeUse,
     fit: &'a Fit,
@@ -297,7 +340,7 @@ impl Viewing<'_> {
                 now,
                 key: DrawKey {
                     photo: self.photo,
-                    version: 0,
+                    version: self.version,
                     display: self.display.hash(),
                     linear: fit.t.zoom < 1.0,
                     clipping: false,
@@ -389,6 +432,96 @@ impl Histograms {
     }
 }
 
+/// What a drag's frames tell: edits drawn whole (and how many coarser or
+/// with a part missing), the time from each edit to its being drawn, and
+/// when the first edit began and the last was drawn.
+#[derive(Default)]
+struct DragStats {
+    drawn: usize,
+    failed: usize,
+    coarse: usize,
+    fine_took: Vec<Duration>,
+    coarse_took: Vec<Duration>,
+    coarse_gens: std::collections::HashSet<u64>,
+    edit_gens: std::collections::HashSet<u64>,
+    first_edit: Option<Instant>,
+    last_drawn: Option<Instant>,
+}
+
+impl DragStats {
+    /// Takes in one frame's outcome; the generation of an edit that was
+    /// just drawn whole, if one was.
+    fn take(&mut self, outcome: &FrameOutcome, fit_level: u8, now: Instant) -> Option<u64> {
+        for started in &outcome.started {
+            if started.edit {
+                self.first_edit.get_or_insert(now);
+                self.edit_gens.insert(started.generation);
+            }
+            if started.level > fit_level {
+                self.coarse_gens.insert(started.generation);
+            }
+        }
+        let resolved = outcome.resolved?;
+        if !self.edit_gens.contains(&resolved.generation) {
+            return None;
+        }
+        let is_coarse = self.coarse_gens.contains(&resolved.generation);
+        match (resolved.failed, is_coarse) {
+            (true, _) => self.failed += 1,
+            (false, true) => {
+                self.coarse += 1;
+                self.coarse_took.push(resolved.took);
+            }
+            (false, false) => self.fine_took.push(resolved.took),
+        }
+        if resolved.failed {
+            return None;
+        }
+        self.drawn += 1;
+        self.last_drawn = Some(now);
+        Some(resolved.generation)
+    }
+
+    /// The two lines every drag prints, without their indent.
+    fn lines(&self, seconds: u64) -> [String; 2] {
+        [
+            format!(
+                "{:.1} edits drawn a second ({} in {seconds} s; {} of them at the coarser level; {} with a part missing)",
+                self.drawn as f64 / seconds as f64,
+                self.drawn,
+                self.coarse,
+                self.failed
+            ),
+            format!(
+                "median edit to drawn: {:.1} ms sharp ({} edits), {:.1} ms coarser ({} edits)",
+                ms(median(self.fine_took.clone())),
+                self.fine_took.len(),
+                ms(median(self.coarse_took.clone())),
+                self.coarse_took.len()
+            ),
+        ]
+    }
+
+    /// The rate from the first edit's start to the last one drawn (not
+    /// the drag's whole length, which the first and last frames pad).
+    fn measured_line(&self, pace: Pace, tiles: usize) -> String {
+        let span = match (self.first_edit, self.last_drawn) {
+            (Some(first), Some(last)) => last.saturating_duration_since(first).as_secs_f64(),
+            _ => 0.0,
+        };
+        let rate = if span > 0.0 && self.drawn > 0 {
+            format!("{:.1}", self.drawn as f64 / span)
+        } else {
+            "-".to_string()
+        };
+        format!(
+            "{rate} edits a second from the first edit's start to the last drawn; the view's ceiling is {:.1} ({} Hz, {tiles} tiles, {UPLOADS_PER_FRAME} uploads a frame)",
+            pace.ceiling(tiles),
+            pace.hz
+        )
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -411,6 +544,7 @@ fn run(
     levels_only: bool,
     with_histogram: bool,
     seconds: u64,
+    pace: Pace,
     screen: Option<&Path>,
 ) -> Result<(), String> {
     let display = load_display(screen)?;
@@ -473,6 +607,7 @@ fn run(
         view: TileView::new(1 << 30),
         renderer: Arc::clone(&photo.renderer),
         photo: 1,
+        version: 0,
         before: BeforeUse::Off,
         fit: &fit,
         display: display.clone(),
@@ -552,13 +687,7 @@ fn run(
         made: Mutex::new((0, Duration::ZERO)),
     });
     let mut builds = Vec::new();
-    let mut drawn = 0usize;
-    let mut failed = 0usize;
-    let mut coarse = 0usize;
-    let mut fine_took = Vec::new();
-    let mut coarse_took = Vec::new();
-    let mut coarse_gens = std::collections::HashSet::new();
-    let mut edit_gens = std::collections::HashSet::new();
+    let mut stats = DragStats::default();
     let drag = Duration::from_secs(seconds);
     let renderer = Arc::clone(&photo.renderer);
     thread::scope(|scope| -> Result<(), String> {
@@ -576,35 +705,12 @@ fn run(
             let built = Instant::now();
             std::hint::black_box(ToneStage::new(&doc.tone, channels));
             builds.push(built.elapsed());
-            let outcome = viewing.frame(&worker, &doc, Instant::now());
-            for started in &outcome.started {
-                if started.edit {
-                    edit_gens.insert(started.generation);
-                }
-                if started.level > fit.level {
-                    coarse_gens.insert(started.generation);
-                }
+            let now = Instant::now();
+            let outcome = viewing.frame(&worker, &doc, now);
+            if stats.take(&outcome, fit.level, now).is_some() && with_histogram {
+                histograms.ask(&doc);
             }
-            if let Some(resolved) = outcome.resolved
-                && edit_gens.contains(&resolved.generation)
-            {
-                let is_coarse = coarse_gens.contains(&resolved.generation);
-                match (resolved.failed, is_coarse) {
-                    (true, _) => failed += 1,
-                    (false, true) => {
-                        coarse += 1;
-                        coarse_took.push(resolved.took);
-                    }
-                    (false, false) => fine_took.push(resolved.took),
-                }
-                if !resolved.failed {
-                    drawn += 1;
-                    if with_histogram {
-                        histograms.ask(&doc);
-                    }
-                }
-            }
-            next += FRAME;
+            next += pace.frame();
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
         histograms.stop();
@@ -612,18 +718,11 @@ fn run(
     })?;
     let (made, histogram_time) = *lock(&histograms.made);
 
-    let per_second = drawn as f64 / drag.as_secs_f64();
+    let [drawn_line, took_line] = stats.lines(seconds);
     println!();
-    println!(
-        "drag          {per_second:.1} edits drawn a second ({drawn} in {seconds} s; {coarse} of them at the coarser level; {failed} with a part missing)"
-    );
-    println!(
-        "              median edit to drawn: {:.1} ms sharp ({} edits), {:.1} ms coarser ({} edits)",
-        ms(median(fine_took.clone())),
-        fine_took.len(),
-        ms(median(coarse_took.clone())),
-        coarse_took.len()
-    );
+    println!("drag          {drawn_line}");
+    println!("              {took_line}");
+    println!("              {}", stats.measured_line(pace, fit.ids.len()));
     println!(
         "              histogram{}: {made} made, {:.1} ms each",
         if with_histogram { "" } else { " (left out)" },
@@ -689,6 +788,7 @@ struct RawOptions<'a> {
     levels_only: bool,
     with_histogram: bool,
     seconds: u64,
+    pace: Pace,
     screen: Option<&'a Path>,
     open_only: bool,
     with_tone: bool,
@@ -697,7 +797,8 @@ struct RawOptions<'a> {
 
 /// The process's resident memory, sampled on a thread of its own every
 /// 20 ms; the largest sample is the peak. A peak shorter than that can be
-/// missed, so it is reported as sampled.
+/// missed, so it is reported as sampled. (`high_water` is the system's own
+/// record, where there is one.)
 struct PeakMemory {
     peak: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -733,8 +834,17 @@ impl PeakMemory {
         }
     }
 
-    fn mb(&self) -> f64 {
-        self.peak.load(Ordering::Relaxed) as f64 / 1e6
+    /// "1234 MB (sampled every 20 ms)", with the system's own high-water
+    /// mark after it where there is one (macOS and Windows).
+    fn text(&self) -> String {
+        let sampled = self.peak.load(Ordering::Relaxed) as f64 / 1e6;
+        match high_water() {
+            Some(bytes) => format!(
+                "{sampled:.0} MB sampled every 20 ms; {:.0} MB by the system's own high-water mark",
+                bytes as f64 / 1e6
+            ),
+            None => format!("{sampled:.0} MB sampled every 20 ms"),
+        }
     }
 }
 
@@ -747,12 +857,46 @@ impl Drop for PeakMemory {
     }
 }
 
+/// The most resident memory the process has had, as the system keeps it:
+/// `ru_maxrss` (bytes on macOS) there; `PeakWorkingSetSize` on Windows.
+#[cfg(target_os = "macos")]
+fn high_water() -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` fills the struct it is given and nothing else.
+    let done = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    // SAFETY: filled when `getrusage` returns 0.
+    (done == 0).then(|| unsafe { usage.assume_init() }.ru_maxrss as u64)
+}
+
+#[cfg(windows)]
+fn high_water() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the struct is zeroed with its size set, as the call needs.
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let done = GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb);
+        (done != 0).then_some(counters.PeakWorkingSetSize as u64)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn high_water() -> Option<u64> {
+    None
+}
+
 /// `scan` seen from a new folder, so that the autosave's sidecar is written
 /// there: a hard link, else a symbolic link, else a copy.
 fn link_scan(scan: &Path, folder: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    let name = scan.file_name().ok_or("the scan has no name")?;
     let source = std::path::absolute(scan).map_err(|e| e.to_string())?;
+    if !std::fs::metadata(&source).is_ok_and(|meta| meta.is_file()) {
+        return Err("there is no such file".into());
+    }
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let name = source.file_name().ok_or("the scan has no name")?;
     let dest = folder.join(name);
     if std::fs::hard_link(&source, &dest).is_ok() {
         return Ok(dest);
@@ -767,22 +911,60 @@ fn link_scan(scan: &Path, folder: &Path) -> Result<PathBuf, String> {
 
 /// What the session shows now: the open photo's document, renderer and
 /// opening, and whether Auto is still working.
-fn live(session: &Session) -> Option<(Arc<EditDoc>, Arc<Renderer>, u64, bool)> {
+struct Live {
+    doc: Arc<EditDoc>,
+    renderer: Arc<Renderer>,
+    photo: PhotoId,
+    opening: u64,
+    version: usize,
+    working: bool,
+}
+
+fn live(session: &Session) -> Option<Live> {
     let view = session.view();
     let photo = view.photo?;
-    Some((
-        Arc::clone(photo.state.doc()),
-        Arc::clone(photo.renderer),
-        photo.generation,
-        photo.working.is_some(),
-    ))
+    Some(Live {
+        doc: Arc::clone(photo.state.doc()),
+        renderer: Arc::clone(photo.renderer),
+        photo: photo.state.photo,
+        opening: photo.generation,
+        version: photo.state.current_version(),
+        working: photo.working.is_some(),
+    })
+}
+
+impl Viewing<'_> {
+    /// Takes the session's photo, renderer and version for the next frame.
+    fn follow(&mut self, now: &Live) {
+        self.photo = now.opening;
+        self.version = now.version;
+        self.renderer = Arc::clone(&now.renderer);
+    }
 }
 
 /// A frame of the window's pace: the session is pumped, as the app does.
-fn tick(session: &mut Session, next: &mut Instant) {
+fn tick(session: &mut Session, next: &mut Instant, pace: Pace) {
     session.pump(Instant::now());
-    *next += FRAME;
+    *next += pace.frame();
     thread::sleep(next.saturating_duration_since(Instant::now()));
+}
+
+/// Pumps until nothing is waiting to be saved and no autosave is armed, so
+/// that the save after Auto (or after a reset) is not under the next drag.
+fn settle_saves(session: &mut Session, pace: Pace) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut next = Instant::now();
+    loop {
+        tick(session, &mut next, pace);
+        let view = session.view();
+        let armed = view.photo.is_some_and(|p| p.autosave_armed);
+        if !armed && !view.queue.busy {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err("the save didn't finish within a minute".into());
+        }
+    }
 }
 
 /// 0 to 1 and back to 0, over `2 × period` steps.
@@ -802,6 +984,12 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
     let home = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dirs = dirs_in(home.path());
     let scan = link_scan(path, &home.path().join("scans"))?;
+    println!(
+        "memory        {:.1} GB of RAM; tile cache {:.0} MB, scans and levels {:.0} MB",
+        ram as f64 / 1e9,
+        cache_budget(ram) as f64 / 1e6,
+        scan_budget(ram) as f64 / 1e6
+    );
     let memory = PeakMemory::start();
     // The app's own pieces, as `PhotoEditorApp::new` makes them.
     let cache = Arc::new(TileCache::new(cache_budget(ram)));
@@ -815,6 +1003,7 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
     );
     let queue = SaveQueue::new(DiskWriter::new(), || {});
     let mut session = Session::new(worker, queue, cache, mem, dirs);
+    let pace = o.pace;
 
     // 1. Open to sharp, through the session.
     let begun = Instant::now();
@@ -823,21 +1012,32 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
     session.act(Action::Open(scan.clone()), begun);
     let deadline = begun + Duration::from_secs(900);
     let mut next = begun;
-    let mut appeared = None;
-    let ready = loop {
-        if let Some((doc, renderer, generation, working)) = live(&session) {
-            appeared.get_or_insert_with(|| begun.elapsed());
-            if shows_conversion(&doc, working) {
-                break (doc, renderer, generation, begun.elapsed());
+    let mut loaded = None;
+    let (first, worked_out) = loop {
+        {
+            let view = session.view();
+            if view.loading.is_none() && view.photo.is_none() {
+                return Err(format!(
+                    "it didn't open (banners {:?}, refusal {:?})",
+                    view.banners, view.refusal
+                ));
+            }
+        }
+        if let Some(now) = live(&session) {
+            loaded.get_or_insert_with(|| begun.elapsed());
+            if shows_conversion(&now.doc, now.working) {
+                break (now, begun.elapsed());
+            }
+            if !now.working && now.doc.conversion.is_none() {
+                return Err("Auto couldn't work out a conversion".into());
             }
         }
         if Instant::now() > deadline {
-            return Err("the photo wasn't ready (converted) within 15 minutes".into());
+            return Err("the photo wasn't converted within 15 minutes".into());
         }
-        tick(&mut session, &mut next);
+        tick(&mut session, &mut next, pace);
     };
-    let (doc, renderer, mut generation, worked_out) = ready;
-    if doc.conversion.is_none() {
+    if first.doc.conversion.is_none() {
         return Err("not a raw negative: there is no conversion to drag".into());
     }
     let levels = session
@@ -845,32 +1045,30 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         .photo
         .map(|p| p.scan.level_count())
         .ok_or("the photo closed")?;
-    let fit = Fit::new(&renderer, levels, &doc, o.viewport);
-    let channels = renderer.channels();
+    let fit = Fit::new(&first.renderer, levels, &first.doc, o.viewport);
+    let channels = first.renderer.channels();
     let mut viewing = Viewing {
         view: TileView::new(1 << 30),
-        renderer: Arc::clone(&renderer),
-        photo: generation,
+        renderer: Arc::clone(&first.renderer),
+        photo: first.opening,
+        version: first.version,
         before: BeforeUse::Off,
         fit: &fit,
         display: display.clone(),
     };
     let sharp_at = loop {
         let now = Instant::now();
-        if let Some((doc, renderer, g, working)) = live(&session) {
-            generation = g;
-            viewing.photo = g;
-            viewing.renderer = renderer;
-            let outcome = viewing.frame(session.worker(), &doc, now);
+        if let Some(live) = live(&session) {
+            viewing.follow(&live);
+            let outcome = viewing.frame(session.worker(), &live.doc, now);
             if outcome.resolved.is_some_and(|r| r.failed) {
                 return Err("a tile couldn't be drawn".into());
             }
-            let converted = shows_conversion(&doc, working);
             timer.frame(
                 now,
-                Some((scan.as_path(), generation)),
+                Some((scan.as_path(), live.opening)),
                 viewing.view.sharp(),
-                converted,
+                shows_conversion(&live.doc, live.working),
             );
             if let Some((_, took)) = timer.last() {
                 break took;
@@ -879,9 +1077,9 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         if now > deadline {
             return Err("the photo wasn't sharp within 15 minutes".into());
         }
-        tick(&mut session, &mut next);
+        tick(&mut session, &mut next, pace);
     };
-    let (w, h) = renderer.output_size(&doc, 0);
+    let (w, h) = first.renderer.output_size(&first.doc, 0);
     let cores = thread::available_parallelism().map_or(1, |n| n.get());
     println!("file          {}", path.display());
     println!(
@@ -889,30 +1087,66 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         cores.saturating_sub(1).max(1)
     );
     println!(
-        "fit view      {}×{} at {:.1}%: level {} of {}, {} tiles",
+        "fit view      {}×{} at {:.1}%: level {} of {}, {} tiles; frames at {} Hz",
         o.viewport[0],
         o.viewport[1],
         fit.t.zoom * 100.0,
         fit.level,
         fit.levels,
-        fit.ids.len()
+        fit.ids.len(),
+        pace.hz
     );
     println!(
-        "open to sharp {:.2} s: photo on screen at {:.2} s, Auto done at {:.2} s, sharp with the conversion at {:.2} s",
+        "open to sharp {:.2} s: loaded at {:.2} s, Auto done at {:.2} s, sharp with the conversion at {:.2} s",
         sharp_at.as_secs_f64(),
-        appeared.unwrap_or_default().as_secs_f64(),
+        loaded.unwrap_or_default().as_secs_f64(),
         worked_out.as_secs_f64(),
         sharp_at.as_secs_f64(),
     );
-    println!(
-        "peak memory   {:.0} MB after the open (sampled)",
-        memory.mb()
-    );
+    println!("peak memory   {} after the open", memory.text());
     if o.open_only {
         return Ok(());
     }
 
-    // 2. The conversion drags.
+    // 2. Single redraws: a conversion change drawn whole before the next,
+    // with frames as fast as they come (so the time is the worker's), with
+    // the tone and with none.
+    let tone = base_tone(o.levels_only);
+    let start = Arc::clone(&live(&session).ok_or("the photo closed")?.doc);
+    let mut toned_times = Vec::new();
+    let mut plain_times = Vec::new();
+    for i in 0..15 {
+        let exposure = 1.5 * ((i as f32) * 0.9).sin();
+        for (with_tone, times) in [(true, &mut toned_times), (false, &mut plain_times)] {
+            let tone = if with_tone {
+                tone.clone()
+            } else {
+                Tone::default()
+            };
+            session.act(
+                Action::Edit(Box::new(move |doc: &mut EditDoc| {
+                    doc.tone = tone;
+                    if let Some(c) = &mut doc.conversion {
+                        c.exposure = exposure;
+                    }
+                })),
+                Instant::now(),
+            );
+            let now = live(&session).ok_or("the photo closed")?;
+            viewing.follow(&now);
+            times.push(viewing.redraw(session.worker(), &now.doc)?);
+            thread::sleep(Duration::from_millis(200));
+            session.pump(Instant::now());
+        }
+    }
+    println!();
+    println!(
+        "full redraw   median {:.1} ms with the tone, {:.1} ms with none (a conversion change, drawn whole)",
+        ms(median(toned_times)),
+        ms(median(plain_times)),
+    );
+
+    // 3. The conversion drags.
     let base = o.with_tone.then(|| base_tone(o.levels_only));
     println!(
         "tone          {}",
@@ -923,12 +1157,16 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         }
     );
     println!("split view    {}", if o.split { "open" } else { "closed" });
-    if let Some(tone) = base {
-        session.act(
-            Action::Edit(Box::new(move |doc: &mut EditDoc| doc.tone = tone)),
-            Instant::now(),
-        );
-    }
+    // Back to the opening document, with the tone if asked for.
+    let begin = {
+        let mut doc = (*start).clone();
+        doc.tone = base.unwrap_or_default();
+        doc
+    };
+    let reset = || {
+        let begin = begin.clone();
+        Action::Edit(Box::new(move |doc: &mut EditDoc| *doc = begin))
+    };
     if o.split {
         viewing.before = BeforeUse::Shown;
     }
@@ -953,18 +1191,47 @@ fn run_raw(path: &Path, o: &RawOptions) -> Result<(), String> {
         ),
     ];
     for (name, set) in drags {
+        session.act(reset(), Instant::now());
+        settle_saves(&mut session, pace)?;
         conversion_drag(name, set, &mut session, &mut viewing, o, channels)?;
     }
-    println!(
-        "peak memory   {:.0} MB at the end (sampled every 20 ms)",
-        memory.mb()
-    );
+    println!("peak memory   {} at the end", memory.text());
     Ok(())
+}
+
+/// The viewer's rule (`HistogramAsk::after_frame`): when the generation just
+/// resolved drew every tile and its document is still the photo's current
+/// one, the histogram of it is asked for. True when it was.
+fn ask_histogram(
+    session: &mut Session,
+    outcome: &FrameOutcome,
+    docs: &std::collections::HashMap<u64, Arc<EditDoc>>,
+    now: &Live,
+    level: u8,
+) -> bool {
+    let Some(resolved) = outcome.resolved.filter(|r| !r.failed) else {
+        return false;
+    };
+    let Some(drawn) = docs.get(&resolved.generation) else {
+        return false;
+    };
+    if !Arc::ptr_eq(drawn, &now.doc) {
+        return false;
+    }
+    session.want_histogram(HistogramFor {
+        photo: now.photo,
+        opening: now.opening,
+        version: now.version,
+        doc: Arc::clone(drawn),
+        level,
+    });
+    true
 }
 
 /// One drag through the session, the way a panel sends it, drawn at the
 /// window's pace; prints what the tone drag prints, and the plan's build
-/// time per step.
+/// time per step. Each edit drawn whole is followed by the histogram the
+/// app would ask for (`Session::want_histogram`, as the viewer does).
 fn conversion_drag(
     name: &str,
     set: SetStep,
@@ -974,121 +1241,92 @@ fn conversion_drag(
     channels: u8,
 ) -> Result<(), String> {
     // Drawn whole first, so the working tiles are made, as for a photo on
-    // screen.
-    let (start, _, _, _) = live(session).ok_or("the photo closed")?;
-    // (As a new document, so that it is drawn again even if it was drawn
-    // just before.)
-    viewing.redraw(session.worker(), &Arc::new((*start).clone()))?;
+    // screen. (As a new document, so that it is drawn again even if it was
+    // drawn just before.)
+    let before = live(session).ok_or("the photo closed")?;
+    viewing.follow(&before);
+    let start = Arc::new((*before.doc).clone());
+    viewing.redraw(session.worker(), &start)?;
     thread::sleep(Duration::from_millis(300));
     let fit_level = viewing.fit.level;
+    let tiles = viewing.fit.ids.len();
     let token = session.drag_token().ok_or("no drag can start")?;
     session.act(Action::StartDrag(token), Instant::now());
-    let histograms = Arc::new(Histograms {
-        slot: Mutex::new((None, false)),
-        wake: Condvar::new(),
-        made: Mutex::new((0, Duration::ZERO)),
-    });
-    let mut builds = Vec::new();
-    let mut drawn = 0usize;
-    let mut failed = 0usize;
-    let mut coarse = 0usize;
-    let mut fine_took = Vec::new();
-    let mut coarse_took = Vec::new();
-    let mut coarse_gens = std::collections::HashSet::new();
-    let mut edit_gens = std::collections::HashSet::new();
+    let made_before = session.histogram_results();
+    let mut asked = 0usize;
+    let mut stats = DragStats::default();
+    let mut docs = std::collections::HashMap::new();
+    let mut steps = Vec::new();
     let drag = Duration::from_secs(o.seconds);
-    let renderer = Arc::clone(&viewing.renderer);
-    thread::scope(|scope| -> Result<(), String> {
-        let for_histograms = Arc::clone(&histograms);
-        scope.spawn(move || for_histograms.run(&renderer, fit_level));
-        let begun = Instant::now();
-        let mut next = begun;
-        let mut step = 0usize;
-        while begun.elapsed() < drag {
-            step += 1;
-            session.act(
-                Action::EditDrag {
-                    token,
-                    tag: "bench",
-                    edit: Box::new(move |doc: &mut EditDoc| set(doc, step)),
-                },
-                Instant::now(),
-            );
-            session.pump(Instant::now());
-            let Some((doc, renderer, generation, _)) = live(session) else {
-                histograms.stop();
-                return Err("the photo closed".into());
-            };
-            viewing.photo = generation;
-            viewing.renderer = renderer;
-            let built = Instant::now();
-            std::hint::black_box(Develop::build(&doc, channels));
-            builds.push(built.elapsed());
-            let outcome = viewing.frame(session.worker(), &doc, Instant::now());
-            for started in &outcome.started {
-                if started.edit {
-                    edit_gens.insert(started.generation);
-                }
-                if started.level > fit_level {
-                    coarse_gens.insert(started.generation);
-                }
-            }
-            if let Some(resolved) = outcome.resolved
-                && edit_gens.contains(&resolved.generation)
-            {
-                let is_coarse = coarse_gens.contains(&resolved.generation);
-                match (resolved.failed, is_coarse) {
-                    (true, _) => failed += 1,
-                    (false, true) => {
-                        coarse += 1;
-                        coarse_took.push(resolved.took);
-                    }
-                    (false, false) => fine_took.push(resolved.took),
-                }
-                if !resolved.failed {
-                    drawn += 1;
-                    if o.with_histogram {
-                        histograms.ask(&doc);
-                    }
-                }
-            }
-            next += FRAME;
-            thread::sleep(next.saturating_duration_since(Instant::now()));
+    let begun = Instant::now();
+    let mut next = begun;
+    let mut step = 0usize;
+    while begun.elapsed() < drag {
+        step += 1;
+        steps.push(step);
+        session.act(
+            Action::EditDrag {
+                token,
+                tag: "bench",
+                edit: Box::new(move |doc: &mut EditDoc| set(doc, step)),
+            },
+            Instant::now(),
+        );
+        session.pump(Instant::now());
+        let now = live(session).ok_or("the photo closed")?;
+        viewing.follow(&now);
+        let at = Instant::now();
+        let outcome = viewing.frame(session.worker(), &now.doc, at);
+        for started in &outcome.started {
+            docs.insert(started.generation, Arc::clone(&started.doc));
         }
-        histograms.stop();
-        Ok(())
-    })?;
+        stats.take(&outcome, fit_level, at);
+        if o.with_histogram && ask_histogram(session, &outcome, &docs, &now, fit_level) {
+            asked += 1;
+        }
+        if let Some(newest) = outcome.started.last() {
+            docs.retain(|g, _| *g >= newest.generation);
+        }
+        next += o.pace.frame();
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
     session.act(Action::EndDrag(token), Instant::now());
-    // Back to where it began, drawn whole, for the next drag.
-    session.act(
-        Action::Edit(Box::new(move |doc: &mut EditDoc| {
-            doc.conversion = start.conversion.clone();
-        })),
-        Instant::now(),
-    );
-    let (made, histogram_time) = *lock(&histograms.made);
+    // The plan's build time for each step, timed here, off the frame.
+    let mut builds = Vec::with_capacity(steps.len());
+    for step in steps {
+        let mut doc = (*start).clone();
+        set(&mut doc, step);
+        let built = Instant::now();
+        std::hint::black_box(Develop::build(&doc, channels));
+        builds.push(built.elapsed());
+    }
+    // The drag has ended: frames go on (the last edit is drawn whole, and
+    // is then the current document, so its histogram is asked for), and the
+    // histograms come back.
+    let settle = Instant::now() + Duration::from_millis(1000);
+    while Instant::now() < settle {
+        session.pump(Instant::now());
+        let now = live(session).ok_or("the photo closed")?;
+        viewing.follow(&now);
+        let outcome = viewing.frame(session.worker(), &now.doc, Instant::now());
+        for started in &outcome.started {
+            docs.insert(started.generation, Arc::clone(&started.doc));
+        }
+        if o.with_histogram && ask_histogram(session, &outcome, &docs, &now, fit_level) {
+            asked += 1;
+        }
+        thread::sleep(o.pace.frame());
+    }
+    let made = session.histogram_results() - made_before;
+    let [drawn_line, took_line] = stats.lines(o.seconds);
     println!();
     println!("drag          {name}");
+    println!("              {drawn_line}");
+    println!("              {took_line}");
+    println!("              {}", stats.measured_line(o.pace, tiles));
     println!(
-        "              {:.1} edits drawn a second ({drawn} in {} s; {coarse} of them at the coarser level; {failed} with a part missing)",
-        drawn as f64 / drag.as_secs_f64(),
-        o.seconds
-    );
-    println!(
-        "              median edit to drawn: {:.1} ms sharp ({} edits), {:.1} ms coarser ({} edits)",
-        ms(median(fine_took.clone())),
-        fine_took.len(),
-        ms(median(coarse_took.clone())),
-        coarse_took.len()
-    );
-    println!(
-        "              histogram{}: {made} made, {:.1} ms each",
+        "              histogram{}: {asked} asked for, {made} made by the worker",
         if o.with_histogram { "" } else { " (left out)" },
-        if made == 0 {
-            0.0
-        } else {
-            ms(histogram_time) / made as f64
-        }
     );
     println!(
         "              plan build: median {:.1} µs, longest {:.1} µs ({} builds)",

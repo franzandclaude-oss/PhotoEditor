@@ -106,7 +106,8 @@ impl SharpTimer {
 
 /// Whether the photo of `doc` is drawn as it is meant to be seen: every
 /// scan but a raw negative always is; a raw negative once its conversion is
-/// set and Auto (`working`) has finished.
+/// set and Auto (`working`) has finished. A conversion switched off
+/// (`on: false`) is still set, so it counts as converted.
 pub fn shows_conversion(doc: &EditDoc, working: bool) -> bool {
     doc.film.scan_type != ScanType::RawNegative || (doc.conversion.is_some() && !working)
 }

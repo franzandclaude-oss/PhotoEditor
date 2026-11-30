@@ -26,7 +26,7 @@ sysinfo = { version = "0.40.3", default-features = false, features = ["system"] 
 unicode-normalization = "0.1.26"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 objc2 = "0.6.5"
@@ -38,3 +38,8 @@ pe-color = { path = "../pe-color", features = ["test-profiles"] }
 pe-testkit = { path = "../pe-testkit" }
 tempfile = "3.27.0"
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+
+# The bench reads the system's own peak memory (already in the tree through
+# eframe's dependencies).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2.191"
