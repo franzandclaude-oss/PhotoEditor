@@ -55,6 +55,10 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
 - **Auto does the colour only. You trim the border by hand**, as you do in SilverFast today.
 - **Long scans count:** a strip of three 6 x 6 frames, and a six-frame 35 mm strip. They are included in the speed and memory checks.
 
+## One more change, from the laptop's test (decision 214)
+
+The one test that failed on the laptop was a check that the app can't freeze. It gave the whole run 30 seconds, which the Mac needs half of and the laptop can't meet. Now it fails only if **nothing at all gets drawn for 30 seconds**, so a real freeze still fails, and a slower computer gets the time it needs. Billy tried both on the Mac: a pretend freeze fails in 3 seconds, and a pretend slow computer passes. Only the test changed, not the app. The outside reviewer will be told. **Next on the laptop (PC step 36):** run that one test, then the whole set once.
+
 ## One change from the plan
 
 The plan said to measure the Mac's speed with Apple's Instruments tool. That needs the full Xcode, which isn't on the Mac. Billy uses the Mac's built-in `sample` tool instead. It does the same job (it looks, many times a second, at what the computer is busy doing). Nothing else about the job changes.

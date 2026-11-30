@@ -24,11 +24,11 @@ use rayon::prelude::*;
 use std::fs;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A generated 16-bit (or 8-bit) RGB scan, loaded as a raw negative is:
 /// with the identity linearizer.
@@ -388,10 +388,15 @@ fn a_plan_is_built_once_for_many_tiles() {
 }
 
 /// A two-thread pool, 64 tiles at once, 50 conversion changes: every tile
-/// finishes. A frozen app would fail by the deadline (A1).
+/// finishes. A frozen app fails when no tile has finished for 30 seconds
+/// (A1; decision 214: the 30 s is a gap between tiles, not a limit on the
+/// whole run, which takes about 15 s on the Mac and 37 s on the laptop).
 #[test]
 fn many_tiles_during_a_conversion_drag_on_a_small_pool() {
+    const QUIET_LIMIT: Duration = Duration::from_secs(30);
     let (done, finished) = mpsc::channel();
+    let tiles_done = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&tiles_done);
     thread::spawn(move || {
         let r = Renderer::new(big_scan(), cache());
         let display = srgb();
@@ -407,15 +412,33 @@ fn many_tiles_during_a_conversion_drag_on_a_small_pool() {
             pool.install(|| {
                 ids.par_iter().for_each(|id| {
                     r.display_tile(&doc, *id, &display).unwrap();
+                    counter.fetch_add(1, Ordering::Relaxed);
                 });
             });
             drawn += ids.len();
         }
         let _ = done.send((drawn, r.stats().conversion_plans_built));
     });
-    let (drawn, plans) = finished
-        .recv_timeout(Duration::from_secs(30))
-        .expect("every tile finished within 30 seconds (no deadlock)");
+    let mut seen = 0;
+    let mut last_progress = Instant::now();
+    let (drawn, plans) = loop {
+        match finished.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => break result,
+            Err(RecvTimeoutError::Disconnected) => panic!("the drawing thread panicked"),
+            Err(RecvTimeoutError::Timeout) => {
+                let now = tiles_done.load(Ordering::Relaxed);
+                if now != seen {
+                    seen = now;
+                    last_progress = Instant::now();
+                }
+                assert!(
+                    last_progress.elapsed() < QUIET_LIMIT,
+                    "no tile finished for 30 seconds after {seen} of {} (deadlock)",
+                    64 * 50
+                );
+            }
+        }
+    };
     assert_eq!(drawn, 64 * 50);
     assert_eq!(plans, 50, "one plan per conversion step");
 }
