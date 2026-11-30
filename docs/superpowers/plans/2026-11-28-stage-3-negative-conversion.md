@@ -571,7 +571,7 @@ impl Renderer {
 - [ ] **Step 2:** Mac: the raw sample, a generated 120 frame (about 5,500 × 6,800), a generated three-frame 120 strip (about 5,500 × 16,500) and a generated six-frame 35 mm strip with sprocket holes (about 29,000 × 3,000, *IH2-S2*), all as 64 Bit HDRi RAW: edits drawn a second during each drag, with and without tone set, and with the split view; the plan's build time per step; open to first sharp converted view; **peak memory**. Record in `2026-11-28-stage-3-results.md` (new; and PLAIN).
 - [ ] **Step 3:** If a drag is under target (30 on the Mac), look at where the time goes before changing anything (with tone set, a conversion drag re-runs the whole tone stage, and Task 1's cache can't help it, so 30 with tone set may not be met: the number is reported, *A18*). Plans are reused for an unchanged conversion (Task 5). Any change keeps every output identical (hash of every tile).
 - [ ] **Step 4: PC step** (handover): the gates, golden, samples, and the same bench on the laptop, including the plan's build time *(reviewer)*: target 15; open to sharp under 6 s with a 120 HDRi RAW frame (Ste's if supplied by then, else the generated one); both strips' open time, drag rate and peak memory (under 2.5 GB) recorded.
-- [ ] **Step 5: The milestone check** (above), with Ste, on both machines.
+- [x] **Step 5: The milestone check** (above), with Ste, on both machines. **Done 30 November: all four pass on the Mac and on the laptop** (results file, "Task 9: milestone check"). Next: the independent engine milestone review.
 
 ---
 

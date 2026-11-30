@@ -39,7 +39,7 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
   - **With no other edits, dragging keeps up at the screen's limit:** 30 updates a second on a normal 60 Hz screen, and 43 to 60 on the Mac's faster 120 Hz screen.
   - **With Levels, Curves and colour edits set as well**, the app shows the drag at a slightly lower sharpness while you move (as in stage 2) and keeps about 29 to 38 updates a second. Your 35 mm scan is just under 30 (28.6 to 29). That cost is stage 2's tone edits, which you accepted at 28.6 (decision 199); the conversion itself is quick.
   - Nothing in the app needed changing. One Opus check asked for changes to the test program, which are done and checked again.
-  - **Still to do:** the same numbers on the laptop (PC step 35), then your milestone check, then the outside review.
+  - **Done (30 November):** the laptop's numbers, the one slow laptop test (made fairer, decision 214, now passes) and your milestone check on both computers. **Still to do:** the outside review of this part (you send the pack).
 - **Test counts after job 9's test program:** the Mac passes 1,282 tests (none fail; 14 skipped on purpose).
 - **Test counts after job 2:** the Mac passes 1,121 tests (none fail; 10 skipped on purpose). The laptop passes 1,103 (none fail; 4 skipped), which is its old 1,075 plus the 28 new tests.
 - **Test counts after job 7:** the Mac passes 1,241 tests (none fail; 14 skipped on purpose). The laptop reruns at the job 9 milestone.
