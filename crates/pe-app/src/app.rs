@@ -4,7 +4,7 @@
 //! with the photo itself drawn by the [`Viewer`] (plan, Task 13b).
 
 use crate::before_after::HeldKey;
-use crate::debug::{Readout, edits_lines, screen_line};
+use crate::debug::{Readout, edits_lines, screen_line, shows_conversion};
 use crate::dirs::app_dirs;
 use crate::disk_writer::DiskWriter;
 use crate::display_profile::{
@@ -305,7 +305,13 @@ impl PhotoEditorApp {
                 .photo
                 .as_ref()
                 .map(|p| (p.state.scan_path.as_path(), p.generation));
-            debug.timer.frame(now, shown, self.viewer.sharp());
+            let converted = view
+                .photo
+                .as_ref()
+                .is_some_and(|p| shows_conversion(p.state.doc(), p.working.is_some()));
+            debug
+                .timer
+                .frame(now, shown, self.viewer.sharp(), converted);
         }
         let stats = self.session.worker().stats();
         let mb = |bytes: u64| bytes as f64 / 1e6;

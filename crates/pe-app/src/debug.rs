@@ -5,7 +5,7 @@
 //! display path is on (Task 9).
 
 use crate::view::pacing::EditsDrawn;
-use pe_engine::ScreenPath;
+use pe_engine::{EditDoc, ScanType, ScreenPath};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -67,15 +67,24 @@ impl SharpTimer {
     }
 
     /// One frame has been drawn: the photo on screen (its file and
-    /// generation), and whether all its visible tiles are in.
-    pub fn frame(&mut self, now: Instant, shown: Option<(&Path, u64)>, sharp: bool) {
+    /// generation), whether all its visible tiles are in, and whether it is
+    /// drawn with its conversion ([`shows_conversion`]): a raw negative's
+    /// time ends at the first sharp frame with the conversion set, never at
+    /// a negative or at "Working out…".
+    pub fn frame(
+        &mut self,
+        now: Instant,
+        shown: Option<(&Path, u64)>,
+        sharp: bool,
+        converted: bool,
+    ) {
         let Some(pending) = &self.pending else {
             return;
         };
         let Some((path, generation)) = shown else {
             return;
         };
-        if sharp && path == pending.path && pending.shown_then != Some(generation) {
+        if sharp && converted && path == pending.path && pending.shown_then != Some(generation) {
             let took = now.saturating_duration_since(pending.since);
             self.last = Some((pending.path.clone(), took));
             self.pending = None;
@@ -93,6 +102,13 @@ impl SharpTimer {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+}
+
+/// Whether the photo of `doc` is drawn as it is meant to be seen: every
+/// scan but a raw negative always is; a raw negative once its conversion is
+/// set and Auto (`working`) has finished.
+pub fn shows_conversion(doc: &EditDoc, working: bool) -> bool {
+    doc.film.scan_type != ScanType::RawNegative || (doc.conversion.is_some() && !working)
 }
 
 /// What the readout keeps from frame to frame.
@@ -220,14 +236,14 @@ mod tests {
         timer.opened("a.tif".into(), t0, None);
         assert!(timer.waiting());
         // Nothing on screen yet, then the photo but blurry.
-        timer.frame(t0 + 100 * MS, None, false);
-        timer.frame(t0 + 200 * MS, Some((Path::new("a.tif"), 1)), false);
+        timer.frame(t0 + 100 * MS, None, false, true);
+        timer.frame(t0 + 200 * MS, Some((Path::new("a.tif"), 1)), false, true);
         assert!(timer.last().is_none());
-        timer.frame(t0 + 450 * MS, Some((Path::new("a.tif"), 1)), true);
+        timer.frame(t0 + 450 * MS, Some((Path::new("a.tif"), 1)), true, true);
         assert_eq!(timer.last(), Some((Path::new("a.tif"), 450 * MS)));
         assert!(!timer.waiting());
         // Later frames change nothing.
-        timer.frame(t0 + 900 * MS, Some((Path::new("a.tif"), 1)), true);
+        timer.frame(t0 + 900 * MS, Some((Path::new("a.tif"), 1)), true, true);
         assert_eq!(timer.last(), Some((Path::new("a.tif"), 450 * MS)));
     }
 
@@ -237,9 +253,9 @@ mod tests {
         let mut timer = SharpTimer::default();
         timer.opened("a.tif".into(), t0, Some(4));
         // The old opening is still on screen, and sharp.
-        timer.frame(t0 + 10 * MS, Some((Path::new("a.tif"), 4)), true);
+        timer.frame(t0 + 10 * MS, Some((Path::new("a.tif"), 4)), true, true);
         assert!(timer.last().is_none());
-        timer.frame(t0 + 300 * MS, Some((Path::new("a.tif"), 5)), true);
+        timer.frame(t0 + 300 * MS, Some((Path::new("a.tif"), 5)), true, true);
         assert_eq!(timer.last(), Some((Path::new("a.tif"), 300 * MS)));
     }
 
@@ -249,10 +265,44 @@ mod tests {
         let mut timer = SharpTimer::default();
         timer.opened("a.tif".into(), t0, None);
         timer.opened("b.tif".into(), t0 + 50 * MS, None);
-        timer.frame(t0 + 100 * MS, Some((Path::new("a.tif"), 1)), true);
+        timer.frame(t0 + 100 * MS, Some((Path::new("a.tif"), 1)), true, true);
         assert!(timer.last().is_none());
-        timer.frame(t0 + 250 * MS, Some((Path::new("b.tif"), 2)), true);
+        timer.frame(t0 + 250 * MS, Some((Path::new("b.tif"), 2)), true, true);
         assert_eq!(timer.last(), Some((Path::new("b.tif"), 200 * MS)));
+    }
+
+    #[test]
+    fn sharp_timer_waits_for_the_converted_frame() {
+        let t0 = Instant::now();
+        let mut timer = SharpTimer::default();
+        timer.opened("n.tif".into(), t0, None);
+        // The photo is on screen and sharp, but a raw negative still
+        // without its conversion (or Auto still working): not the end.
+        timer.frame(t0 + 100 * MS, Some((Path::new("n.tif"), 1)), true, false);
+        assert!(timer.last().is_none());
+        assert!(timer.waiting());
+        // The first sharp frame drawn with the conversion set.
+        timer.frame(t0 + 900 * MS, Some((Path::new("n.tif"), 1)), true, true);
+        assert_eq!(timer.last(), Some((Path::new("n.tif"), 900 * MS)));
+        // Converted but not yet sharp never counts either.
+        let mut timer = SharpTimer::default();
+        timer.opened("n.tif".into(), t0, None);
+        timer.frame(t0 + 100 * MS, Some((Path::new("n.tif"), 1)), false, true);
+        assert!(timer.last().is_none());
+    }
+
+    #[test]
+    fn only_a_raw_negative_without_its_conversion_is_unconverted() {
+        use pe_engine::{Conversion, ScanType};
+        let mut doc = EditDoc::default();
+        // Any other kind of scan has nothing to convert.
+        assert!(shows_conversion(&doc, false));
+        assert!(shows_conversion(&doc, true));
+        doc.film.scan_type = ScanType::RawNegative;
+        assert!(!shows_conversion(&doc, false), "no conversion yet");
+        doc.conversion = Some(Conversion::default());
+        assert!(shows_conversion(&doc, false));
+        assert!(!shows_conversion(&doc, true), "Auto is still working");
     }
 
     #[test]
