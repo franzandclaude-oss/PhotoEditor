@@ -59,6 +59,8 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
 
 The one test that failed on the laptop was a check that the app can't freeze. It gave the whole run 30 seconds, which the Mac needs half of and the laptop can't meet. Now it fails only if **nothing at all gets drawn for 30 seconds**, so a real freeze still fails, and a slower computer gets the time it needs. Billy tried both on the Mac: a pretend freeze fails in 3 seconds, and a pretend slow computer passes. Only the test changed, not the app. The outside reviewer will be told. **Next on the laptop (PC step 36):** run that one test, then the whole set once.
 
+**Milestone check on the Mac (30 November): all four pass.** Your 35 mm scan opens as a positive at once, the Souped note stays after reopening, the export matches the app, and Auto alone is a fair starting point. One thing to know: the app also says "No film border found", because your scan has only a thin line of border along the top, which Auto doesn't trust. That is by design, and goes to the reviewer. **Next on the laptop (PC step 37):** you do the same four checks there.
+
 ## One change from the plan
 
 The plan said to measure the Mac's speed with Apple's Instruments tool. That needs the full Xcode, which isn't on the Mac. Billy uses the Mac's built-in `sample` tool instead. It does the same job (it looks, many times a second, at what the computer is busy doing). Nothing else about the job changes.

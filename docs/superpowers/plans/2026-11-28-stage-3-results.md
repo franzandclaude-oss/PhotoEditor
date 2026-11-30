@@ -251,3 +251,15 @@ The sampled working set (every 20 ms) and Windows' own high-water mark (`PeakWor
 - **Plan build: median about 3.8 ms, four times the Mac's 0.95.** The longest went over Task 4's 10 ms three times in 36 drags (10.4, 10.3 and 13.6 ms). The builds are timed off the frame thread while tiles are drawing, so they share the cores with tile work.
 
 **PC step 36** (the Task 9 test change, decision 214; run on the laptop on 30 November at `1457be9`): `many_tiles_during_a_conversion_drag_on_a_small_pool` **passed**, 24.18 s (the handover expected about 35 to 40 s; it failed at 30 s before, so it now has headroom). `cargo test --workspace --no-fail-fast`: **1264 passed, 0 failed, 8 ignored** (73 test-result lines), as expected.
+
+## Task 9: milestone check, Mac (30 November, Ste)
+
+On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop/Milestone check`), release build at `0eac29e`. **All four pass.**
+
+1. **Opens as a positive:** yes, too fast to time by eye (the bench says 0.1 to 0.2 s; target under 6 s on the laptop).
+2. **Souped ticked, closed, reopened:** the badge "Souped: colour kept as shot, no automatic correction" is there after the reopen.
+3. **Export and reopen:** the exported file matches the app (colour, size, orientation, no damage, Souped respected).
+4. **Auto alone:** a fair starting point.
+
+**Finding (for the milestone review, not a fault):** the top bar also shows "No film border found: the film base was estimated". This scan has only a thin line of border along the top, which Auto doesn't take as a border (it needs a proper band of lines and pixels to read a steady colour from, `auto.rs`), so it estimates the base, as designed (call C8). Which rule rejected the line has **not** been measured. Ste keeps borders on every frame, and his 120 scan reads as `Border`. Owed on the laptop: the same four checks (PC step 37).
+

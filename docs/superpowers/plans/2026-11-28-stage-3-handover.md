@@ -183,6 +183,8 @@ When told, the PC runs `git fetch` and checks out `stage-3-negative-conversion`.
 
 **PC step 36 (the Task 9 test change, decision 214): run the one test on the laptop.** `git pull`, then `cargo test -p pe-engine --test develop many_tiles_during_a_conversion_drag_on_a_small_pool` (the test profile, as before). It should pass in about 35 to 40 s (it failed at 30 s before). Write the time in the results file under "Task 9: PC step 35" (a line, "PC step 36"), then run `cargo test --workspace --no-fail-fast` once and write the totals (expect 1264 passed, 0 failed). Commit `docs: PC step 36`, push. If it still fails, write the message down and stop.
 
+**PC step 37 (the Task 9 milestone check, laptop; Ste does it, Billy sets it up):** make a **copy** of `samples\35mm-colour\64_Bit_HDRi_RAW.tif` in a new folder on the Desktop (not beside the original), build release, open the copy. Ste: (1) a positive appears, in under 6 s; (2) tick Souped, close, reopen: the Souped badge is still there; (3) export, open the export: it matches the app; (4) Auto alone is a fair starting point. Expect the second badge "No film border found" (only a thin border line on this scan). Write the four answers in the results file under "Task 9: milestone check" (a "Laptop" part). Commit `docs: PC step 37`, push.
+
 Any failure: stop and write it down here; do not fix on the PC. Steps are added here as tasks need them (the four gates, the golden checks, and the laptop's speed numbers at the milestones: the end of Task 9, then the build's end). **Until the PC is on this branch, format 4 files from the Mac open read-only there** (see the warning).
 
 ## Keyboard shortcuts
