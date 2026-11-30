@@ -1123,3 +1123,174 @@ fn the_failed_auto_note_belongs_to_its_version() {
     w.act(Action::SwitchVersion(1));
     assert!(badges(&w).contains(&AUTO_FAILED_TEXT.to_string()));
 }
+
+// ----------------------------------------- Task 10: S3-ENG-1, S3-ENG-2, M1
+
+/// Opens a raw negative of special film (the ticks remembered for the
+/// folder), converted on open: the base only, the points neutral.
+fn open_special(w: &mut World, name: &str, ticks: (bool, bool, bool)) -> PathBuf {
+    let set = film(FilmKind::ColourNegative, ticks.0, ticks.1, ticks.2);
+    remember(
+        w,
+        &FolderMemory {
+            film: Some(set),
+            ..FolderMemory::default()
+        },
+    );
+    let scan = negative(w, name, 256, 232, true);
+    open_converted(w, &scan);
+    assert!(w.state().doc().film.colour_intended(), "{ticks:?}");
+    scan
+}
+
+/// S3-ENG-1: *Auto* pressed (not opening) aligns special film, whichever
+/// tick it is and all three together; exposure, contrast, the balances
+/// and the on switch are kept; one undo step.
+#[test]
+fn auto_pressed_aligns_special_film() {
+    let ticks = [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, true),
+    ];
+    for (i, t) in ticks.into_iter().enumerate() {
+        let mut w = World::new();
+        open_special(&mut w, &format!("special{i}.tif"), t);
+        let opened = conversion(&w).unwrap();
+        assert_eq!(opened, Conversion::neutral(opened.base, opened.base_from));
+        w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+            let c = doc.conversion.as_mut().unwrap();
+            c.exposure = 0.75;
+            c.contrast = 12.0;
+            c.shadow_balance = [5.0, -5.0, 10.0];
+            c.highlight_balance = [-3.0, 4.0, 0.0];
+            c.on = false;
+        })));
+        let before = conversion(&w).unwrap();
+        w.act(Action::AutoAgain);
+        converted(&mut w);
+        let got = conversion(&w).unwrap();
+        assert_ne!(
+            got.shadows, before.shadows,
+            "{t:?}: the black points aligned"
+        );
+        assert_ne!(
+            got.highlights, before.highlights,
+            "{t:?}: the white points aligned"
+        );
+        assert_eq!(got.exposure, 0.75, "{t:?}");
+        assert_eq!(got.contrast, 12.0, "{t:?}");
+        assert_eq!(got.shadow_balance, before.shadow_balance, "{t:?}");
+        assert_eq!(got.highlight_balance, before.highlight_balance, "{t:?}");
+        assert!(!got.on, "{t:?}: the on switch kept");
+        w.act(Action::Undo);
+        assert_eq!(conversion(&w), Some(before), "{t:?}: one step");
+    }
+}
+
+/// Opening still skips alignment, and Detect stays base-only, on special
+/// film.
+#[test]
+fn opening_special_film_skips_alignment_and_detect_is_base_only() {
+    let mut w = World::new();
+    open_special(&mut w, "special.tif", (true, false, false));
+    let opened = conversion(&w).unwrap();
+    assert_eq!(opened, Conversion::neutral(opened.base, opened.base_from));
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        let c = doc.conversion.as_mut().unwrap();
+        c.base = [0.5; 3];
+        c.base_from = BaseFrom::Picked;
+        c.shadows = [0.4; 3];
+    })));
+    w.act(Action::DetectBase);
+    converted(&mut w);
+    let got = conversion(&w).unwrap();
+    assert_eq!(got.base_from, BaseFrom::Border);
+    assert_eq!(got.shadows, [0.4; 3], "only the base changed");
+}
+
+fn roll_of(base: [f32; 3], from: BaseFrom, ticks: (bool, bool, bool)) -> RollSetting {
+    RollSetting {
+        conversion: Conversion::neutral(base, from),
+        film: FilmKind::ColourNegative,
+        ticks,
+        channels: 3,
+    }
+}
+
+/// S3-ENG-2: a reused roll base keeps its source. An estimated base stays
+/// estimated (badge and all, through save and reopen); a measured or
+/// picked one reads as the roll's.
+#[test]
+fn a_reused_roll_base_keeps_its_source() {
+    let plain = film(FilmKind::ColourNegative, false, false, false);
+    let souped = film(FilmKind::ColourNegative, true, false, false);
+    for (from, want, badge) in [
+        (BaseFrom::Estimated, BaseFrom::Estimated, true),
+        (BaseFrom::Border, BaseFrom::Roll, false),
+        (BaseFrom::Picked, BaseFrom::Roll, false),
+    ] {
+        // The no-border fallback (ordinary film).
+        let mut w = World::new();
+        remember(
+            &w,
+            &FolderMemory {
+                film: Some(plain.clone()),
+                roll: Some(roll_of([0.4, 0.2, 0.08], from, (false, false, false))),
+                ..FolderMemory::default()
+            },
+        );
+        let scan = negative(&w, "bare.tif", 256, 240, false);
+        open_converted(&mut w, &scan);
+        let got = conversion(&w).unwrap();
+        assert_eq!(got.base, [0.4, 0.2, 0.08], "{from:?}");
+        assert_eq!(got.base_from, want, "fallback, roll from {from:?}");
+        assert_eq!(
+            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            badge,
+            "fallback, roll from {from:?}: the badge"
+        );
+        w.save();
+        let other = other_scan(&w);
+        w.open(&other);
+        w.open(&scan);
+        assert_eq!(conversion(&w).unwrap().base_from, want, "reopened");
+        assert_eq!(
+            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            badge,
+            "reopened, roll from {from:?}: the badge"
+        );
+
+        // The whole-conversion path (special film).
+        let mut w = World::new();
+        remember(
+            &w,
+            &FolderMemory {
+                film: Some(souped.clone()),
+                roll: Some(roll_of([0.4, 0.2, 0.08], from, (true, false, false))),
+                ..FolderMemory::default()
+            },
+        );
+        let scan = negative(&w, "special.tif", 256, 232, true);
+        open_converted(&mut w, &scan);
+        let got = conversion(&w).unwrap();
+        assert_eq!(got.base, [0.4, 0.2, 0.08], "{from:?}");
+        assert_eq!(got.base_from, want, "special film, roll from {from:?}");
+        assert_eq!(
+            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            badge,
+            "special film, roll from {from:?}: the badge"
+        );
+        w.save();
+        let other = other_scan(&w);
+        w.open(&other);
+        w.open(&scan);
+        assert_eq!(conversion(&w).unwrap().base_from, want, "reopened");
+        assert_eq!(
+            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            badge,
+            "special film reopened, roll from {from:?}: the badge"
+        );
+    }
+}

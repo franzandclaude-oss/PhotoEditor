@@ -21,6 +21,9 @@ use crate::panels::bw_toning::{
     BwChange, BwView, ToningChange, ToningView, bw_change_actions, bw_header_edit, bw_panel,
     toning_change_actions, toning_header_edit, toning_offered, toning_panel,
 };
+use crate::panels::conversion::{
+    ConversionView, conversion_change_actions, conversion_header_edit, conversion_panel,
+};
 use crate::panels::curves::{
     CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
 };
@@ -97,6 +100,9 @@ pub struct PhotoEditorApp {
     /// closed at the start.
     balance_panel: ToolPanel,
     saturation_panel: ToolPanel,
+    /// The Negative Conversion panel (stage 3, Task 10): open at the start,
+    /// drawn for a raw negative only.
+    conversion_panel: ToolPanel,
     bw_panel: ToolPanel,
     toning_panel: ToolPanel,
     /// The Levels channel picked.
@@ -126,6 +132,9 @@ pub struct PhotoEditorApp {
     reveal: Option<PanelTarget>,
 }
 
+#[cfg(test)]
+#[path = "app/conversion_panel.rs"]
+mod conversion_panel;
 #[cfg(test)]
 #[path = "app/curve_image.rs"]
 mod curve_image;
@@ -268,6 +277,10 @@ impl PhotoEditorApp {
             held_key: HeldKey::default(),
             text_had_keyboard: false,
             reveal: None,
+            conversion_panel: ToolPanel {
+                title: crate::panels::conversion::TITLE,
+                open: true,
+            },
         }
     }
 
@@ -553,14 +566,18 @@ impl PhotoEditorApp {
     /// folding what the user can't see would be a surprise. A panel this
     /// photo isn't offered (colour tools on a grey scan) is left alone.
     fn show_panel(&mut self, ctx: &egui::Context, target: PanelTarget) {
-        let gray = self
+        let (gray, raw_negative) = self
             .session
             .view()
             .photo
             .as_ref()
-            .map(|p| p.scan.level0.channels == 1);
+            .map(|p| (p.scan.level0.channels == 1, p.state.doc().is_raw_negative()))
+            .unzip();
+        // The Negative Conversion panel is for a raw negative, colour or
+        // grey, and nothing else (B15).
         let offered = match (gray, target) {
             (None, _) => false,
+            (Some(_), PanelTarget::Conversion) => raw_negative == Some(true),
             (Some(_), PanelTarget::Levels | PanelTarget::Curves) => true,
             (Some(gray), _) => !gray,
         };
@@ -573,6 +590,7 @@ impl PhotoEditorApp {
             PanelTarget::ColourBalance => &mut self.balance_panel,
             PanelTarget::Saturation => &mut self.saturation_panel,
             PanelTarget::BlackAndWhite => &mut self.bw_panel,
+            PanelTarget::Conversion => &mut self.conversion_panel,
         };
         if panel.open && on_show(ctx, panel.title) {
             panel.open = false;
@@ -614,6 +632,8 @@ impl PhotoEditorApp {
         let mut curves_header = None;
         let mut panel_change = None;
         let mut film_change = None;
+        let mut conversion_header: Option<PanelChange> = None;
+        let mut conversion_change = None;
         let mut balance_header: Option<PanelChange> = None;
         let mut balance_change: Option<BalanceChange> = None;
         let mut saturation_header: Option<PanelChange> = None;
@@ -684,6 +704,7 @@ impl PhotoEditorApp {
             );
             let levels_panel = &mut self.levels_panel;
             let curves = &mut self.curves;
+            let conversion_open = &mut self.conversion_panel;
             let balance_open = &mut self.balance_panel;
             let saturation_open = &mut self.saturation_panel;
             let bw_open = &mut self.bw_panel;
@@ -746,6 +767,32 @@ impl PhotoEditorApp {
                                 .default_open(false)
                                 .show(ui, |ui| film_change = film_setup_ui(ui, &film));
                             ui.add_space(6.0);
+                            // After Film Setup, for every raw negative and
+                            // nothing else (design 11.1, B15). While Auto
+                            // has not answered there is no conversion yet:
+                            // the panel shows the plain one, greyed.
+                            if doc.is_raw_negative() {
+                                reveal_at(ui, reveal, PanelTarget::Conversion);
+                                let plain;
+                                let conversion = match &doc.conversion {
+                                    Some(c) => c,
+                                    None => {
+                                        plain = pe_engine::Conversion::default();
+                                        &plain
+                                    }
+                                };
+                                ui.add_enabled_ui(editable, |ui| {
+                                    let view = ConversionView {
+                                        conversion,
+                                        gray,
+                                        working: photo.working.is_some()
+                                            || doc.conversion.is_none(),
+                                    };
+                                    (conversion_header, conversion_change) =
+                                        conversion_panel(ui, conversion_open, &view);
+                                });
+                                ui.add_space(6.0);
+                            }
                             reveal_at(ui, reveal, PanelTarget::ColourBalance);
                             ui.add_enabled_ui(editable, |ui| {
                                 let view = BalanceView {
@@ -848,6 +895,16 @@ impl PhotoEditorApp {
             };
             self.act(Action::Edit(edit), effects);
         }
+        if let Some(change) = conversion_header {
+            self.conversion_header(change, effects);
+        }
+        if let Some(change) = conversion_change {
+            let actions =
+                conversion_change_actions(change, &mut self.drag, || self.session.drag_token());
+            for action in actions {
+                self.act(action, effects);
+            }
+        }
         if let Some(change) = balance_header {
             self.act(Action::Edit(balance_header_edit(change)), effects);
         }
@@ -935,6 +992,13 @@ impl PhotoEditorApp {
             }
         };
         self.act(action, effects);
+    }
+
+    /// What the Negative Conversion panel's header asked for: the switch
+    /// (off shows the negative with the tone tools still applied, call
+    /// C11) or Reset (the neutral conversion on the same base).
+    fn conversion_header(&mut self, change: PanelChange, effects: &mut Vec<Effect>) {
+        self.act(Action::Edit(conversion_header_edit(change)), effects);
     }
 
     /// What the Curves panel's header and body asked for, acted on (Task 13).

@@ -162,6 +162,12 @@ pub fn film_setup_ui(ui: &mut eframe::egui::Ui, view: &FilmSetupView) -> Option<
                 ui.end_row();
             });
 
+        // A raw negative has no input profile: the conversion reads the
+        // scanner's own values whatever profile is embedded (A4, C12), so
+        // there is no choice to offer.
+        if view.film.scan_type == ScanType::RawNegative {
+            return;
+        }
         ui.add_space(8.0);
         ui.label("Colour profile of the scan");
         let auto = view.auto.as_deref();

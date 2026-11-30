@@ -4,7 +4,7 @@
 //! Float data exists only per tile or per row band, never for a whole image.
 
 use crate::cache::{CacheKey, SCANNER_LINEAR, TILE, TileCache, TileId};
-use crate::convert::{AutoInput, auto};
+use crate::convert::{AutoInput, BaseFrom, auto};
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::geometry::Placed;
 use crate::histogram::clipped;
@@ -718,7 +718,8 @@ impl Renderer {
     /// nothing found is stored but the conversion. On the worker; takes no
     /// lock of the renderer or the cache.
     ///
-    /// `roll_base`: the roll setting's base, if one is set for this folder
+    /// `roll_base`: the roll setting's base and its source, if one is set
+    /// for this folder (an estimated base stays estimated, S3-ENG-2)
     /// (call C6). `align`: false for souped, redscaled or cross-processed
     /// film: the base only, the rest neutral (call C6). `current`: the
     /// photo's conversion, needed by [`AutoMode::Again`] and
@@ -730,7 +731,7 @@ impl Renderer {
         &self,
         doc: &EditDoc,
         mode: AutoMode,
-        roll_base: Option<[f32; 3]>,
+        roll_base: Option<([f32; 3], BaseFrom)>,
         align: bool,
         current: Option<&Conversion>,
     ) -> Result<AutoResult, EngineError> {

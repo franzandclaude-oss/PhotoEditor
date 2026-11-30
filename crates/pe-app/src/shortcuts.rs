@@ -36,6 +36,9 @@ pub enum PanelTarget {
     /// The "Saturation & Vibrance" panel.
     Saturation,
     BlackAndWhite,
+    /// The Negative Conversion panel (raw negatives only; its key is
+    /// Task 14's).
+    Conversion,
 }
 
 /// Every shortcut and what it does. `+` is also accepted as `=`, the same

@@ -119,6 +119,7 @@ fn is_open(app: &PhotoEditorApp, target: PanelTarget) -> bool {
         PanelTarget::ColourBalance => app.balance_panel.open,
         PanelTarget::Saturation => app.saturation_panel.open,
         PanelTarget::BlackAndWhite => app.bw_panel.open,
+        PanelTarget::Conversion => app.conversion_panel.open,
     }
 }
 

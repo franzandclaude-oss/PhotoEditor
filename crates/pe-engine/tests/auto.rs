@@ -344,7 +344,13 @@ fn auto_ignores_an_open_holder_and_sprocket_holes() {
                     assert_near_rect(estimated.measured, spec.truth().picture, 0, &what);
                     let roll = [0.2, 0.15, 0.07];
                     let rolled = r
-                        .auto_conversion(&doc, AutoMode::Start, Some(roll), true, None)
+                        .auto_conversion(
+                            &doc,
+                            AutoMode::Start,
+                            Some((roll, BaseFrom::Picked)),
+                            true,
+                            None,
+                        )
                         .unwrap()
                         .conversion;
                     assert_eq!(rolled.base_from, BaseFrom::Roll, "{what}");
@@ -972,9 +978,26 @@ fn auto_without_a_border_estimates_and_says_so() {
     assert_base_is(&estimated, &spec, BaseFrom::Estimated, 0.05, "no border");
     let roll = [0.62, 0.41, 0.19];
     let rolled = r
-        .auto_conversion(&doc, AutoMode::Start, Some(roll), true, None)
+        .auto_conversion(
+            &doc,
+            AutoMode::Start,
+            Some((roll, BaseFrom::Picked)),
+            true,
+            None,
+        )
         .unwrap();
     assert_eq!(rolled.conversion.base_from, BaseFrom::Roll);
+    let kept = r
+        .auto_conversion(
+            &doc,
+            AutoMode::Start,
+            Some((roll, BaseFrom::Estimated)),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(kept.conversion.base_from, BaseFrom::Estimated);
+    assert_eq!(kept.conversion.base, roll);
     assert_eq!(rolled.conversion.base, roll);
     rolled.conversion.validate().unwrap();
 }
@@ -1174,7 +1197,7 @@ fn auto_says_when_there_is_nothing_to_measure() {
     for (what, value) in [("bare light", 65535u16), ("black", 0), ("one step", 1)] {
         let r = open_patched(&spec, &|_, _, _, _| value);
         for mode in [AutoMode::Start, AutoMode::Again, AutoMode::DetectBase] {
-            for roll in [None, Some([0.5, 0.4, 0.3])] {
+            for roll in [None, Some(([0.5, 0.4, 0.3], BaseFrom::Picked))] {
                 let err = r
                     .auto_conversion(&raw_doc(3), mode, roll, true, None)
                     .unwrap_err();
@@ -1526,4 +1549,43 @@ fn auto_is_quick() {
         println!("{what}: Auto {best:.1} ms");
         assert!(best < 300.0, "{what}: {best:.1} ms");
     }
+}
+
+/// S3-ENG-M1 (decision 218): bare light against the picture with no film
+/// border and no other evidence can't be told from a border (decision 209).
+/// At unclipped bare light (0.99, on a film base of [0.6, 0.4, 0.2]) the
+/// sides' agreement is still read, but the base is kept as `Estimated`,
+/// never `Border`, so it does not look measured. The base itself is the
+/// bare light's (the known, disclosed cost of 209); an open margin too thin
+/// to read gives the ordinary estimate, near the film.
+#[test]
+fn an_inferred_base_is_estimated_never_border() {
+    for margin in [2u32, 10, 30] {
+        let spec = NegSpec {
+            holder: Holder::Open(margin),
+            bare: 0.99,
+            ..NegSpec::new(480, 360, [0.6, 0.4, 0.2])
+        };
+        let r = auto_of(&spec);
+        let what = format!("margin {margin}");
+        assert_eq!(r.conversion.base_from, BaseFrom::Estimated, "{what}");
+        r.conversion.validate().unwrap();
+        if margin >= 10 {
+            for c in 0..3 {
+                assert!(
+                    near(f64::from(r.conversion.base[c]), 0.99, 0.01),
+                    "{what}: {:?}",
+                    r.conversion.base
+                );
+            }
+        }
+    }
+    // The same agreement with something to show it is film (here clipped
+    // light elsewhere is not needed: the ordinary orange base is far from
+    // full scale) stays `Border`.
+    let spec = NegSpec {
+        border: [24; 4],
+        ..NegSpec::new(480, 360, [0.6, 0.4, 0.2])
+    };
+    assert_eq!(auto_of(&spec).conversion.base_from, BaseFrom::Border);
 }

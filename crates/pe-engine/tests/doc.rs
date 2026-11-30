@@ -234,12 +234,22 @@ fn resolve_table() {
             IccProfile::linear_gray(),
             None,
         ),
-        // A SilverFast raw POSITIVE (Gamma=1, Negative=No) marked "Raw
-        // negative" by hand: it lacks the raw negative markers, so it gets
-        // the not-marked notice. This pins today's behaviour; it is a known
-        // slight false alarm (the scan is linear), left for Ste to decide.
+        // A SilverFast raw POSITIVE (Gamma=1, Negative=No, an HDR scan)
+        // marked "Raw negative" by hand: recognised as linear raw data, so
+        // no non-linear-data warning (decision 201's reviewer note: "not
+        // recognised as linear RAW" and "not marked negative" read
+        // differently).
         (
             meta(None, Some(silverfast(Some(false), Some(1.0), Some(true)))),
+            Rgb,
+            RawNegative,
+            Choice::Auto,
+            IccProfile::linear_adobe_rgb(),
+            None,
+        ),
+        // Gamma=1 alone, no HDR or negative evidence: not recognised.
+        (
+            meta(None, Some(silverfast(Some(false), Some(1.0), Some(false)))),
             Rgb,
             RawNegative,
             Choice::Auto,

@@ -24,6 +24,10 @@ pub struct Range {
     /// A value past either end wraps round (a hue: 360 is 0) rather than
     /// being held at the end. The track itself still runs `min..=max`.
     pub wraps: bool,
+    /// How many whole steps make one displayed unit: 1 for the usual
+    /// whole numbers; 20 for exposure, whose steps are 0.05 of a stop (the
+    /// row works in steps, and shows and reads the number divided by this).
+    pub divisor: f32,
 }
 
 impl Range {
@@ -41,6 +45,18 @@ pub const PERCENT: Range = Range {
     reset: 0.0,
     mark: Some(0.0),
     wraps: false,
+    divisor: 1.0,
+};
+
+/// Exposure in stops, −3.0..=3.0 in steps of 0.05: the row works in steps
+/// (−60..=60) and shows them divided by 20.
+pub const EXPOSURE: Range = Range {
+    min: -60.0,
+    max: 60.0,
+    reset: 0.0,
+    mark: Some(0.0),
+    wraps: false,
+    divisor: 20.0,
 };
 
 /// The black-and-white mix: −200..=300 %. The reset is each channel's own.
@@ -50,6 +66,7 @@ pub const MIX: Range = Range {
     reset: 0.0,
     mark: Some(0.0),
     wraps: false,
+    divisor: 1.0,
 };
 
 /// A toning strength, 0..=100.
@@ -59,6 +76,7 @@ pub const STRENGTH: Range = Range {
     reset: 0.0,
     mark: None,
     wraps: false,
+    divisor: 1.0,
 };
 
 /// A toning hue in whole degrees, 0..=359; 360 and more wrap round.
@@ -68,6 +86,7 @@ pub const HUE: Range = Range {
     reset: 0.0,
     mark: None,
     wraps: true,
+    divisor: 1.0,
 };
 
 const TRACK_HEIGHT: f32 = 18.0;
@@ -263,9 +282,15 @@ pub fn slider_row(
             }
         }
         let mut number = clamp_value(range, value) as i32;
-        let drag_value = egui::DragValue::new(&mut number)
+        let mut drag_value = egui::DragValue::new(&mut number)
             .speed(0.5)
             .update_while_editing(false);
+        if range.divisor != 1.0 {
+            let div = f64::from(range.divisor);
+            drag_value = drag_value
+                .custom_formatter(move |n, _| format!("{:.2}", n / div))
+                .custom_parser(move |text| text.trim().parse::<f64>().ok().map(|v| v * div));
+        }
         // A number that wraps may be typed past the ends: the row wraps it.
         let drag_value = match range.wraps {
             true => drag_value,

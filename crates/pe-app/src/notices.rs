@@ -64,7 +64,7 @@ pub fn photo_badges(notice: Option<Notice>, film: &FilmSetup) -> Vec<String> {
 
 /// The badge for a raw negative whose film base was estimated (call C8):
 /// it stays until the base is set another way.
-pub const BASE_ESTIMATED_TEXT: &str = "No film border found: the film base was estimated. For the best colour, pick it with the film-base eyedropper in Negative Conversion, or use the roll's setting";
+pub const BASE_ESTIMATED_TEXT: &str = "No film border could be confirmed: the film base was estimated. For the best colour, pick it with the film-base eyedropper in Negative Conversion, or use the roll's setting";
 
 /// The badge for a raw negative Auto could not measure (Task 8): it was
 /// given the plain default conversion.
@@ -85,6 +85,9 @@ pub fn conversion_badges(doc: &pe_engine::EditDoc) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+
+/// The top bar's line after *Use for this roll*.
+pub const ROLL_SAVED_TEXT: &str = "Saved as this roll's setting";
 
 /// The badge shown when the screen's own colour profile isn't used
 /// (R6-M1).

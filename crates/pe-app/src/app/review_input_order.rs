@@ -77,6 +77,10 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         held_key: crate::before_after::HeldKey::default(),
         text_had_keyboard: false,
         reveal: None,
+        conversion_panel: ToolPanel {
+            title: "Negative Conversion",
+            open: true,
+        },
     };
     let mut frame = eframe::Frame::_new_kittest();
     let mut input = egui::RawInput::default();

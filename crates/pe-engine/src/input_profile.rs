@@ -1,6 +1,6 @@
 //! Which colour profile a scan's samples are read with.
 
-use crate::classify::has_raw_negative_markers;
+use crate::classify::is_recognised_linear_raw;
 use crate::doc::{EditDoc, InputProfileChoice, ScanType};
 use crate::error::EngineError;
 use crate::raster::ch_of;
@@ -59,7 +59,7 @@ pub fn resolve_input_profile(
     if doc.film.scan_type == ScanType::RawNegative {
         // A raw negative is converted when it opens (Task 8), so there is
         // no "not converted" notice any more.
-        let notice = (!has_raw_negative_markers(meta)).then_some(Notice::RawNegativeNotMarked);
+        let notice = (!is_recognised_linear_raw(meta)).then_some(Notice::RawNegativeNotMarked);
         return Ok((linear(), notice));
     }
 

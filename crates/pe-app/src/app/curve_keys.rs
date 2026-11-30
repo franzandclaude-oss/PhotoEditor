@@ -8,7 +8,7 @@ pub(super) struct Window {
     pub(super) ctx: egui::Context,
     pub(super) app: PhotoEditorApp,
     frame: eframe::Frame,
-    a: PathBuf,
+    pub(super) a: PathBuf,
     b: PathBuf,
     /// Holds back the worker's jobs, for the tests that choose when a
     /// sample comes.
@@ -17,6 +17,13 @@ pub(super) struct Window {
     pub(super) disk: std::sync::Arc<super::review_input_order::common::DiskControl>,
     /// The window's size in points.
     pub(super) size: egui::Vec2,
+    /// What the last frame drew: each text with where it sat, and the
+    /// centres of the circles (slider handles), for tests that point at
+    /// what is on screen.
+    pub(super) texts: Vec<(String, egui::Rect)>,
+    pub(super) circles: Vec<egui::Pos2>,
+    /// The app's settings folder.
+    pub(super) config: PathBuf,
     /// Last: the folders go after the session has stopped.
     _root: tempfile::TempDir,
 }
@@ -33,6 +40,33 @@ impl Window {
         let a = w.scan_in(&w.scans(), name, 40, 30, chan);
         let b = w.scan("b.tif", 40, 30);
         w.open(&a);
+        Window::around(w, a, b)
+    }
+
+    /// A window with a generated raw negative of `channels` channels
+    /// (160 x 128, a film border so Auto reads the base) open and already
+    /// converted, and a second scan beside it (B12).
+    pub(super) fn with_raw_negative(channels: u8) -> Window {
+        let mut w = World::new();
+        let spec = pe_testkit::NegSpec {
+            border: [28; 4],
+            channels,
+            ..pe_testkit::NegSpec::new(160, 128, [0.3, 0.15, 0.056])
+        };
+        let a = w.scans().join("neg.tif");
+        pe_testkit::negative_to_file(&spec, &a).unwrap();
+        let b = w.scan("b.tif", 40, 30);
+        w.open(&a);
+        w.settle("Auto's answer", |w| {
+            let view = w.session.view();
+            view.photo
+                .is_some_and(|p| p.state.doc().conversion.is_some() && p.working.is_none())
+        });
+        Window::around(w, a, b)
+    }
+
+    fn around(w: World, a: PathBuf, b: PathBuf) -> Window {
+        let config = w.dirs().config;
         let ctx = egui::Context::default();
         let app = PhotoEditorApp {
             session: w.session,
@@ -77,6 +111,10 @@ impl Window {
             held_key: crate::before_after::HeldKey::default(),
             text_had_keyboard: false,
             reveal: None,
+            conversion_panel: ToolPanel {
+                title: "Negative Conversion",
+                open: true,
+            },
         };
         let mut window = Window {
             ctx,
@@ -87,6 +125,9 @@ impl Window {
             jobs: w.jobs,
             disk: w.disk,
             size: egui::vec2(1280.0, 960.0),
+            texts: Vec::new(),
+            circles: Vec::new(),
+            config,
             _root: w.root,
         };
         // The first frame draws the plot and lists the folder.
@@ -115,9 +156,14 @@ impl Window {
             <PhotoEditorApp as eframe::App>::ui(app, ui, frame)
         });
         output.textures_delta.clear();
+        self.texts.clear();
+        self.circles.clear();
+        for clipped in &output.shapes {
+            note_shape(&clipped.shape, &mut self.texts, &mut self.circles);
+        }
     }
 
-    fn press(&mut self, key: Key, shift: bool) {
+    pub(super) fn press(&mut self, key: Key, shift: bool) {
         let modifiers = egui::Modifiers {
             shift,
             ..egui::Modifiers::default()
@@ -150,6 +196,22 @@ impl Window {
         self.ctx.memory_mut(|m| m.request_focus(id));
         self.run(Vec::new());
         assert_eq!(self.ctx.memory(|m| m.focused()), Some(id));
+    }
+}
+
+/// Records each text drawn and each circle's centre, going into groups.
+fn note_shape(
+    shape: &egui::Shape,
+    texts: &mut Vec<(String, egui::Rect)>,
+    circles: &mut Vec<egui::Pos2>,
+) {
+    match shape {
+        egui::Shape::Text(text) => {
+            texts.push((text.galley.text().to_string(), text.visual_bounding_rect()))
+        }
+        egui::Shape::Circle(circle) => circles.push(circle.center),
+        egui::Shape::Vec(all) => all.iter().for_each(|s| note_shape(s, texts, circles)),
+        _ => {}
     }
 }
 
@@ -198,7 +260,7 @@ fn the_editor_gives_the_keyboard_back_when_nothing_is_selected() {
 }
 
 impl Window {
-    fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
+    pub(super) fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
         let mut events = vec![egui::Event::PointerMoved(pos)];
         if let Some(pressed) = pressed {
             events.push(egui::Event::PointerButton {
@@ -312,14 +374,14 @@ fn after_escape_the_arrows_step_the_photo_and_no_point_is_selected() {
 
 impl Window {
     /// A real mouse click (hover, press, release) at `at`.
-    fn click(&mut self, at: egui::Pos2) {
+    pub(super) fn click(&mut self, at: egui::Pos2) {
         self.pointer(at, None);
         self.pointer(at, Some(true));
         self.pointer(at, Some(false));
     }
 
     /// Types `text` into whatever has the keyboard, then presses Enter.
-    fn type_and_enter(&mut self, text: &str) {
+    pub(super) fn type_and_enter(&mut self, text: &str) {
         self.run(vec![egui::Event::Text(text.into())]);
         self.press(Key::Enter, false);
         self.run(Vec::new());

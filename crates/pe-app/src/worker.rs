@@ -223,7 +223,7 @@ pub enum Job {
         doc: Arc<EditDoc>,
         request: u64,
         mode: AutoMode,
-        roll_base: Option<[f32; 3]>,
+        roll_base: Option<([f32; 3], pe_engine::BaseFrom)>,
         align: bool,
         current: Option<Box<Conversion>>,
         renderer: Weak<Renderer>,

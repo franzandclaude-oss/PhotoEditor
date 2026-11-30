@@ -309,7 +309,8 @@ pub(crate) struct AutoInput<'a> {
     /// level 0 pixels.
     pub trim: Option<(Rect, Rect)>,
     pub mode: AutoMode,
-    pub roll_base: Option<[f32; 3]>,
+    /// The roll setting's base and where that base came from.
+    pub roll_base: Option<([f32; 3], BaseFrom)>,
     pub align: bool,
     pub current: Option<&'a Conversion>,
 }
@@ -1670,6 +1671,27 @@ struct Found {
     measured: Rect,
 }
 
+/// Light that near full scale in every channel could be bare light: no film
+/// base is that clear (colour film's is orange; the clearest black-and-white
+/// bases in the tests read 0.93).
+pub const NEAR_BARE: f32 = 0.95;
+
+/// How a base read from the border is labelled (S3-ENG-M1, decision 218).
+/// Agreement of two sides alone (decisions 207, 209) can't tell film from
+/// bare light, so where nothing shows the band is film (`evidence`) and its
+/// value is one bare light could have ([`NEAR_BARE`]), the base is inferred,
+/// and is kept as `Estimated`, never `Border`: it must not look measured.
+/// Any other base found by that agreement keeps `Border` (a plain border on
+/// the ordinary orange base is far from full scale).
+fn border_source(base: [u16; 3], ch: usize, evidence: bool) -> BaseFrom {
+    let near_bare = base[..ch].iter().all(|&b| step_value(b) >= NEAR_BARE);
+    if evidence || !near_bare {
+        BaseFrom::Border
+    } else {
+        BaseFrom::Estimated
+    }
+}
+
 fn step_value(k: u16) -> f32 {
     (f64::from(k) / f64::from(FULL)) as f32
 }
@@ -1713,6 +1735,9 @@ struct FromLines {
     /// of its own that it is film.
     agreed: [bool; 4],
     side_evidence: [bool; 4],
+    /// Whether anything shows the agreeing band is film and not bare light
+    /// (decision 205); see [`border_source`].
+    evidence: bool,
 }
 
 fn from_lines<T: Px>(img: &Img<T>, level: u8) -> Result<FromLines, EngineError> {
@@ -1898,6 +1923,7 @@ fn from_lines<T: Px>(img: &Img<T>, level: u8) -> Result<FromLines, EngineError> 
             opaque,
             agreed: [false; 4],
             side_evidence: [false; 4],
+            evidence: false,
         });
     };
     let classes = Classes::new(p.map(|d| 10f64.powf(-d)), ch);
@@ -1925,6 +1951,7 @@ fn from_lines<T: Px>(img: &Img<T>, level: u8) -> Result<FromLines, EngineError> 
         found: Some(found),
         agreed: std::array::from_fn(|s| agreed.contains(&s)),
         side_evidence: std::array::from_fn(|s| steps[s].candidate.is_some_and(|c| c.evidence)),
+        evidence,
     })
 }
 
@@ -2075,7 +2102,7 @@ fn measure<T: Px>(img: &Img<T>, input: &AutoInput) -> Result<Found, EngineError>
                     };
                     return Ok(Found {
                         base: base.map(step_value),
-                        base_from: BaseFrom::Border,
+                        base_from: border_source(base, ch, lines.evidence),
                         points,
                         measured: rect(trim.unwrap_or(film)),
                     });
@@ -2087,7 +2114,7 @@ fn measure<T: Px>(img: &Img<T>, input: &AutoInput) -> Result<Found, EngineError>
     // No credible film border: the roll's base, or an estimate.
     let area = trim.unwrap_or_else(|| area_of(lines.set_aside));
     let (base, base_from) = match input.roll_base {
-        Some(roll) => (widen(roll, ch), BaseFrom::Roll),
+        Some((roll, from)) => (widen(roll, ch), from.as_rolled()),
         None => (estimate(img, area)?, BaseFrom::Estimated),
     };
     let classes = Classes::new(base.map(f64::from), ch);

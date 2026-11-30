@@ -69,6 +69,18 @@ pub enum BaseFrom {
     Preset,
 }
 
+impl BaseFrom {
+    /// What a base reused from the roll setting reads as: the roll's own,
+    /// where it was only estimated (an estimate does not become a
+    /// measurement by being kept: S3-ENG-2), otherwise `Roll`.
+    pub fn as_rolled(self) -> BaseFrom {
+        match self {
+            BaseFrom::Estimated => BaseFrom::Estimated,
+            _ => BaseFrom::Roll,
+        }
+    }
+}
+
 /// Why a conversion breaks the rules. One read from an edits file that
 /// breaks them makes the file damaged, except [`ConversionError::Newer`].
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]

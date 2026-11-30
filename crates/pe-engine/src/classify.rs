@@ -14,6 +14,20 @@ pub fn has_raw_negative_markers(meta: &ScanMeta) -> bool {
         && info.and_then(|info| info.gamma) == Some(1.0)
 }
 
+/// Whether the scan's own markers say its numbers are linear scanner data
+/// (decision 201, the reviewer's Q6): the raw negative markers, or
+/// SilverFast's `Gamma=1` with its HDR scan mark (a raw positive). A scan
+/// marked "Raw negative" by hand that this recognises gets no warning about
+/// non-linear data, even when `Negative=No`: it is not marked negative, but
+/// it is recognised as linear RAW. [`has_raw_negative_markers`] stays the
+/// classifier's own rule and is not weakened.
+pub fn is_recognised_linear_raw(meta: &ScanMeta) -> bool {
+    let info = meta.silverfast.as_ref();
+    has_raw_negative_markers(meta)
+        || (info.and_then(|info| info.gamma) == Some(1.0)
+            && info.and_then(|info| info.hdr_scan) == Some(true))
+}
+
 /// The film setup a newly opened scan starts with.
 ///
 /// The scan type comes from the file alone. `folder_default` is the setup

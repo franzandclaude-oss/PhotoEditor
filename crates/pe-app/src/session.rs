@@ -26,7 +26,7 @@ use crate::autosave::Debounce;
 use crate::dirs::AppDirs;
 use crate::display_profile::{DisplayProfileRead, MonitorId};
 use crate::drag::DragToken;
-use crate::export::folder_memory::FolderMemory;
+use crate::export::folder_memory::{FolderMemory, RollSetting};
 use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
     Doubt, EditsWait, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution,
@@ -38,7 +38,7 @@ use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
-    AutoMode, AutoResult, BaseFrom, Conversion, Destination, DestinationNow, EditDoc, EngineError,
+    AutoMode, AutoResult, Conversion, Destination, DestinationNow, EditDoc, EngineError,
     ExportSpec, FilmSetup, Histogram, InputProfileChoice, Notice, Renderer, Scan, ScanMemory,
     ScanType, TileCache, ToneTrace, check_export, resolve_effective_input_profile,
     resolve_input_profile,
@@ -155,6 +155,10 @@ pub enum Action {
     /// Detect (Task 8): only the film base is worked out again. One undo
     /// step named `detect base`. Edits wait meanwhile.
     DetectBase,
+    /// *Use for this roll* (Task 10, call C6): this conversion becomes the
+    /// folder's roll setting, one write of the folder memory. Not an edit:
+    /// nothing is undoable. Turned away while Auto works.
+    UseForRoll,
 }
 
 /// An export the user asked for.
@@ -270,6 +274,7 @@ impl fmt::Debug for Action {
             Action::CopyFromPrevious(_) => "CopyFromPrevious",
             Action::AutoAgain => "AutoAgain",
             Action::DetectBase => "DetectBase",
+            Action::UseForRoll => "UseForRoll",
         };
         f.write_str(name)
     }
@@ -746,6 +751,9 @@ struct OpenPhoto {
     /// for: said in the top bar while that version is shown, until the
     /// next one.
     auto_note: Option<(usize, String)>,
+    /// *Use for this roll* was pressed for this version's document: said in
+    /// the top bar while that document is on screen.
+    roll_note: Option<(usize, Arc<EditDoc>)>,
 }
 
 /// The wait for Auto (stage 3, Task 8): while it is set, edits wait. Owned
@@ -851,7 +859,7 @@ fn starting_conversion(open: &OpenPhoto, answer: AutoResult) -> Conversion {
             .filter(|roll| roll.fits(&doc.film, open.scan.level0.channels))
     {
         return Conversion {
-            base_from: BaseFrom::Roll,
+            base_from: roll.conversion.base_from.as_rolled(),
             ..roll.conversion.clone()
         };
     }
@@ -889,6 +897,12 @@ impl OpenPhoto {
             && !badges.contains(note)
         {
             badges.push(note.clone());
+        }
+        if let Some((version, doc)) = &self.roll_note
+            && *version == self.state.current_version()
+            && Arc::ptr_eq(doc, self.state.doc())
+        {
+            badges.push(crate::notices::ROLL_SAVED_TEXT.to_string());
         }
         badges
     }
@@ -1196,6 +1210,7 @@ impl Session {
                     | Action::CopyFromPrevious(_)
                     | Action::AutoAgain
                     | Action::DetectBase
+                    | Action::UseForRoll
                     | Action::Export(_)
                     | Action::SetExportMeta(_)
                     | Action::SavePreset { .. }
@@ -1458,6 +1473,7 @@ impl Session {
             }
             Action::AutoAgain => self.ask_again(AutoMode::Again),
             Action::DetectBase => self.ask_again(AutoMode::DetectBase),
+            Action::UseForRoll => self.use_for_roll(),
             Action::DiscardUnsaved => self.discard(now),
             Action::Reload => self.reload(),
             Action::RetryFailedSaves => self.queue.retry_failed(),
@@ -2621,6 +2637,7 @@ impl Session {
             drag: None,
             starting: None,
             auto_note: None,
+            roll_note: None,
             scan,
             renderer,
             state,
@@ -2749,7 +2766,7 @@ impl Session {
                 .roll
                 .as_ref()
                 .filter(|roll| roll.base_fits(&doc.film, channels))
-                .map(|roll| roll.conversion.base);
+                .map(|roll| (roll.conversion.base, roll.conversion.base_from));
             let current = match starting.mode {
                 AutoMode::Start => None,
                 _ => doc.conversion.clone().map(Box::new),
@@ -2762,7 +2779,9 @@ impl Session {
                 request,
                 mode: starting.mode,
                 roll_base,
-                align: !doc.film.colour_intended(),
+                // Opening skips alignment for special film; *Auto* pressed is
+                // the user's own choice and aligns (S3-ENG-1, design 7).
+                align: starting.mode == AutoMode::Again || !doc.film.colour_intended(),
                 current,
                 renderer: Arc::downgrade(&photo.renderer),
             });
@@ -2800,6 +2819,42 @@ impl Session {
             asked: None,
         });
         self.auto_housekeeping();
+    }
+
+    /// *Use for this roll*: the open version's conversion, with the film
+    /// kind, ticks and channel count it was made for, becomes the folder's
+    /// roll setting (Task 8's `RollSetting`), written once by the worker.
+    fn use_for_roll(&mut self) {
+        let Some(photo) = &mut self.open else {
+            self.refusal = Some(Refusal::NotNow);
+            return;
+        };
+        if photo.frozen {
+            self.refusal = Some(Refusal::Frozen);
+            return;
+        }
+        let doc = Arc::clone(photo.state.doc());
+        let (Some(conversion), true, Some(folder)) = (
+            doc.conversion.clone(),
+            doc.is_raw_negative(),
+            photo.state.scan_path.parent().map(Path::to_path_buf),
+        ) else {
+            self.refusal = Some(Refusal::NotNow);
+            return;
+        };
+        photo.remembered.roll = Some(RollSetting {
+            conversion,
+            film: doc.film.film,
+            ticks: (doc.film.souped, doc.film.redscale, doc.film.cross_processed),
+            channels: photo.scan.level0.channels,
+        });
+        photo.roll_note = Some((photo.state.current_version(), doc));
+        self.next_folder_write += 1;
+        self.worker.submit(Job::RememberFolder {
+            folder,
+            memory: photo.remembered.clone(),
+            seq: self.next_folder_write,
+        });
     }
 
     /// An answer from Auto. Judged first, before it counts as a success or
@@ -2910,6 +2965,13 @@ impl Session {
             return true;
         }
         false
+    }
+
+    /// How many writes of the folder memory have been asked for, for tests
+    /// (*Use for this roll* is one, a drag none).
+    #[doc(hidden)]
+    pub fn folder_writes_asked(&self) -> u64 {
+        self.next_folder_write
     }
 
     /// The open photo's id, for tests and the window's own bookkeeping.
