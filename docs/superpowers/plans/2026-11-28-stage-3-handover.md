@@ -129,7 +129,7 @@ Numbering continues from the stage 2 handover's 198.
 
 ## Questions for Ste
 
-1. **(Task 9) What "30 a second on the Mac" means.** At 60 Hz a fit view of 9 to 16 tiles can show at most 30 changes a second (the window's 8-tiles-a-frame rule from stage 2), however fast the drawing. Every conversion drag with no tone reaches that ceiling (30.0 measured from the first change to the last shown), and 43 to 60 at 120 Hz. **Recommendation:** read the target as "at the view's ceiling", and keep the tone-set shortfall (28.6 to 29.0 on the 35 mm frame, drawn one level coarser) accepted as stage 2's tone cost (decision 199), reported, not relaxed. The other way would be raising the 8-uploads-a-frame limit, a stage 2 rule with its own trade-off (frame smoothness), not in this plan.
+1. **(Task 9) What "30 a second on the Mac" means.** **Ste (30 November): put it to the independent reviewer in the engine milestone pack; he will discuss it with them when he sends it.** At 60 Hz a fit view of 9 to 16 tiles can show at most 30 changes a second (the window's 8-tiles-a-frame rule from stage 2), however fast the drawing. Every conversion drag with no tone reaches that ceiling (30.0 measured from the first change to the last shown), and 43 to 60 at 120 Hz. **Recommendation:** read the target as "at the view's ceiling", and keep the tone-set shortfall (28.6 to 29.0 on the 35 mm frame, drawn one level coarser) accepted as stage 2's tone cost (decision 199), reported, not relaxed. The other way would be raising the 8-uploads-a-frame limit, a stage 2 rule with its own trade-off (frame smoothness), not in this plan.
 
 ## Open items
 
