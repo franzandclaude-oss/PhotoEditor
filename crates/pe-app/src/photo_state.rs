@@ -344,11 +344,28 @@ pub struct PhotoState {
     /// The newest snapshot this opening has handed to the save queue and
     /// not yet seen acknowledged: what Discard returns to (decision 24).
     pending: Option<(u64, Sidecar)>,
-    /// Auto is working out the conversion for the current version: every
-    /// change of the document waits (stage 3, Task 8, call C10). Set and
+    /// Why edits wait, if they do (stage 3, Task 8, call C10). Set and
     /// cleared by the session; the one gate is here, where edits enter the
     /// history, so no path can go round it.
-    edits_wait: bool,
+    edits_wait: EditsWait,
+    /// An edit was turned away by the wait since this was last taken.
+    wait_refused: bool,
+}
+
+/// Why the open photo takes no edit (stage 3, Task 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditsWait {
+    /// Edits are taken.
+    No,
+    /// Auto is working out the conversion: nothing changes, Undo and Redo
+    /// included, so no answer can land on top of a choice made after
+    /// asking.
+    Auto,
+    /// The current version is a raw negative with no conversion and no
+    /// Auto is pending (the levels could not be rebuilt): the only things
+    /// taken are Undo, Redo and a change of the scan type, so that
+    /// Auto's answer always finds the step it belongs in.
+    Unconverted,
 }
 
 impl PhotoState {
@@ -505,7 +522,8 @@ impl PhotoState {
             taken_back_unwritten: false,
             from_queue: disk.outcome == OpenOutcome::FromQueue,
             pending: None,
-            edits_wait: false,
+            edits_wait: EditsWait::No,
+            wait_refused: false,
         };
         let mut outcome = disk.outcome;
 
@@ -682,11 +700,19 @@ impl PhotoState {
         f: impl FnOnce(&mut EditDoc),
         commit: impl FnOnce(&mut History<EditDoc>, EditDoc),
     ) {
-        if self.edits_wait {
+        if self.edits_wait == EditsWait::Auto {
+            self.wait_refused = true;
             return;
         }
         let mut doc = (**self.doc()).clone();
         f(&mut doc);
+        // On an unconverted negative only a change of the scan type lands.
+        if self.edits_wait == EditsWait::Unconverted
+            && doc.film.scan_type == self.doc().film.scan_type
+        {
+            self.wait_refused = true;
+            return;
+        }
         // To a developed scan from a raw one the trim goes in the same step
         // (call C5): developed scans have none. The conversion stays in
         // the document, unused, so changing back restores it.
@@ -713,13 +739,19 @@ impl PhotoState {
     }
 
     /// Edits wait or not (Task 8): see the field.
-    pub fn set_edits_wait(&mut self, wait: bool) {
+    pub fn set_edits_wait(&mut self, wait: EditsWait) {
         self.edits_wait = wait;
     }
 
-    /// Whether every change of the document is being refused.
-    pub fn edits_wait(&self) -> bool {
+    /// Why edits wait, if they do.
+    pub fn edits_wait(&self) -> EditsWait {
         self.edits_wait
+    }
+
+    /// Whether an edit was turned away by the wait since this was last
+    /// asked.
+    pub fn take_wait_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.wait_refused)
     }
 
     /// Auto's answer becomes the photo's starting conversion, whatever the
@@ -750,7 +782,14 @@ impl PhotoState {
         if !replaced {
             history.commit(doc);
         }
-        self.revision += 1;
+        // Saved by the next save, but only where the edits are this scan's:
+        // on an unconfirmed photo Auto's answer is for viewing, and it is
+        // the user's answer to the banner (*Keep edits*) that raises the
+        // revision and so saves it. Leaving such a photo needs no decision
+        // for Auto's work alone.
+        if self.scan_match == ScanMatch::Trusted {
+            self.revision += 1;
+        }
     }
 
     /// The version whose tone an edit has changed since this was last
@@ -777,7 +816,7 @@ impl PhotoState {
     /// (an earlier document can hold a large custom profile that other
     /// versions have since been given too).
     pub fn undo(&mut self) -> Result<bool, TooLarge> {
-        if self.edits_wait || !self.history_mut().undo() {
+        if self.edits_wait == EditsWait::Auto || !self.history_mut().undo() {
             return Ok(false);
         }
         if !self.current_sidecar().fits_in_file() {
@@ -790,7 +829,7 @@ impl PhotoState {
 
     /// Steps forward again, refused as [`PhotoState::undo`] is.
     pub fn redo(&mut self) -> Result<bool, TooLarge> {
-        if self.edits_wait || !self.history_mut().redo() {
+        if self.edits_wait == EditsWait::Auto || !self.history_mut().redo() {
             return Ok(false);
         }
         if !self.current_sidecar().fits_in_file() {
@@ -830,7 +869,7 @@ impl PhotoState {
 
     /// Adds a copy of the current version and makes it current.
     pub fn add_version(&mut self, name: &str) {
-        if self.edits_wait {
+        if self.edits_wait != EditsWait::No {
             return;
         }
         let doc = (**self.doc()).clone();
@@ -856,7 +895,10 @@ impl PhotoState {
 
     /// Deletes version `i`. The last version is never deleted.
     pub fn delete_version(&mut self, i: usize) {
-        if !self.edits_wait && i < self.histories.len() && self.shell.delete_version(i).is_ok() {
+        if self.edits_wait == EditsWait::No
+            && i < self.histories.len()
+            && self.shell.delete_version(i).is_ok()
+        {
             self.histories.remove(i);
             self.revision += 1;
         }

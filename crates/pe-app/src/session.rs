@@ -29,8 +29,8 @@ use crate::drag::DragToken;
 use crate::export::folder_memory::FolderMemory;
 use crate::exports::{QueueAnswer, queue_answer};
 use crate::photo_state::{
-    Doubt, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution, ScanMatch,
-    Unsaved, may_leave,
+    Doubt, EditsWait, Leave, OpenOutcome, PhotoState, RebuildAction, RebuildState, Resolution,
+    ScanMatch, Unsaved, may_leave,
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
 use crate::settings_presets::{Group, GroupValues};
@@ -742,9 +742,10 @@ struct OpenPhoto {
     tool_uses: Vec<LiveUse>,
     /// Auto is working for the current version: edits wait.
     starting: Option<Starting>,
-    /// An Auto pressed again that could not measure: said in the top bar
-    /// until the next one.
-    auto_note: Option<String>,
+    /// An Auto pressed again that could not measure, and the version it was
+    /// for: said in the top bar while that version is shown, until the
+    /// next one.
+    auto_note: Option<(usize, String)>,
 }
 
 /// The wait for Auto (stage 3, Task 8): while it is set, edits wait. Owned
@@ -882,7 +883,13 @@ impl OpenPhoto {
     /// pressed again.
     fn conversion_badges(&self) -> Vec<String> {
         let mut badges = crate::notices::conversion_badges(self.state.doc());
-        badges.extend(self.auto_note.clone());
+        // Once: a default base already says it (`conversion_badges`).
+        if let Some((version, note)) = &self.auto_note
+            && *version == self.state.current_version()
+            && !badges.contains(note)
+        {
+            badges.push(note.clone());
+        }
         badges
     }
 
@@ -1161,23 +1168,26 @@ impl Session {
     fn act_inner(&mut self, action: Action, now: Instant) -> Vec<Effect> {
         // While Auto works edits wait (Task 8, call C10): everything that
         // would change the document, the history or the versions, and
-        // everything that would lead to such a change later, is turned
-        // away. The gate itself is in `PhotoState`, where edits enter the
-        // history; this says why. Switching photo or version, renaming,
+        // everything that would lead to such a change later, or put the
+        // unconverted negative to use (an export, the export details and
+        // the folder memory they write, a saved preset), is turned away.
+        // The gate for changes itself is in `PhotoState`, where edits enter
+        // the history; this says why. Switching photo or version, renaming,
         // closing and the answers to banners still work.
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|photo| photo.state.edits_wait())
-            && matches!(
+        //
+        // The same holds on a raw negative with no conversion that Auto
+        // can't be asked about (its levels could not be rebuilt), except
+        // that Undo and Redo go through, and so does a change of the scan
+        // type (`PhotoState` lets only that edit in): one of the two always
+        // holds for Auto's answer to find its step (decision 210).
+        let wait = self.open.as_ref().map(|photo| photo.state.edits_wait());
+        let held = |action: &Action| {
+            matches!(
                 action,
-                Action::Edit(_)
-                    | Action::StartDrag(_)
+                Action::StartDrag(_)
                     | Action::EditDrag { .. }
                     | Action::BeginToolUse(_)
                     | Action::Sample { .. }
-                    | Action::Undo
-                    | Action::Redo
                     | Action::AddVersion(_)
                     | Action::DeleteVersion(_)
                     | Action::ChooseProfileFile(_)
@@ -1186,8 +1196,19 @@ impl Session {
                     | Action::CopyFromPrevious(_)
                     | Action::AutoAgain
                     | Action::DetectBase
+                    | Action::Export(_)
+                    | Action::SetExportMeta(_)
+                    | Action::SavePreset { .. }
             )
-        {
+        };
+        let turned_away = match wait {
+            Some(EditsWait::Auto) => {
+                held(&action) || matches!(action, Action::Edit(_) | Action::Undo | Action::Redo)
+            }
+            Some(EditsWait::Unconverted) => held(&action),
+            _ => false,
+        };
+        if turned_away {
             self.refusal = Some(Refusal::Working);
             return vec![Effect::Repaint];
         }
@@ -1246,6 +1267,13 @@ impl Session {
                 let before = self.open.as_ref().map(|p| p.state.doc().film.clone());
                 self.change(now, |state| state.edit(edit));
                 self.remember_film(before);
+                if self
+                    .open
+                    .as_mut()
+                    .is_some_and(|photo| photo.state.take_wait_refusal())
+                {
+                    self.refusal = Some(Refusal::Working);
+                }
             }
             Action::StartDrag(token) => {
                 // Only for the open photo and version as they are now, and
@@ -1359,6 +1387,9 @@ impl Session {
                         sidecar.add_version(&name);
                     })
                 });
+                if let Some(photo) = &mut self.open {
+                    photo.auto_note = None;
+                }
                 match fits {
                     true => self.change(now, |state| state.add_version(&name)),
                     false => self.refusal = Some(Refusal::TooLarge),
@@ -1369,6 +1400,9 @@ impl Session {
             }
             Action::DeleteVersion(i) => {
                 let count = self.open.as_ref().map(|p| p.state.histories.len());
+                if let Some(photo) = &mut self.open {
+                    photo.auto_note = None;
+                }
                 self.change(now, |state| state.delete_version(i));
                 // The later versions moved down one place: the version
                 // remembered as edited moves with them (B-2).
@@ -2129,7 +2163,7 @@ impl Session {
             photo.debounce.clear();
             // A frozen photo is never asked, and its wait is over.
             photo.starting = None;
-            photo.state.set_edits_wait(false);
+            photo.state.set_edits_wait(EditsWait::No);
         }
         self.load_error = None;
         // Edits that exist only in memory: those carried over a reload, or
@@ -2695,6 +2729,10 @@ impl Session {
                 asked: None,
             });
         }
+        // Auto can't be asked: edits still wait (only Undo, Redo and a
+        // change of the scan type go through), so that its answer, once the
+        // levels are rebuilt, finds the step it belongs in (decision 210).
+        let unconverted = !photo.frozen && doc.is_raw_negative() && doc.conversion.is_none();
         if failed {
             photo.starting = None;
         }
@@ -2729,7 +2767,13 @@ impl Session {
                 renderer: Arc::downgrade(&photo.renderer),
             });
         }
-        photo.state.set_edits_wait(photo.starting.is_some());
+        photo
+            .state
+            .set_edits_wait(match (&photo.starting, unconverted) {
+                (Some(_), _) => EditsWait::Auto,
+                (None, true) => EditsWait::Unconverted,
+                (None, false) => EditsWait::No,
+            });
     }
 
     /// *Auto* pressed again or *Detect*: the same job and the same wait as
@@ -2787,7 +2831,7 @@ impl Session {
             return;
         }
         open.starting = None;
-        open.state.set_edits_wait(false);
+        open.state.set_edits_wait(EditsWait::No);
         open.end_drag();
         match (mode, result) {
             (AutoMode::Start, Ok(answer)) => {
@@ -2804,7 +2848,9 @@ impl Session {
                     .edit(|doc| doc.conversion = Some(answer.conversion));
                 open.auto_note = None;
             }
-            (_, Err(_)) => open.auto_note = Some(crate::notices::AUTO_FAILED_TEXT.to_string()),
+            (_, Err(_)) => {
+                open.auto_note = Some((version, crate::notices::AUTO_FAILED_TEXT.to_string()));
+            }
         }
         self.after_change(now);
     }

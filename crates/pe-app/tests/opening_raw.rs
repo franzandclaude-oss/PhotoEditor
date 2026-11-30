@@ -222,6 +222,8 @@ fn auto_runs_once_only() {
     let scan = negative(&w, "once.tif", 256, 208, true);
     open_converted(&mut w, &scan);
     assert_eq!(asked(&w), 1);
+    let first = conversion(&w);
+    assert!(first.is_some());
     let other = other_scan(&w);
     w.open(&other);
     w.open(&scan);
@@ -232,7 +234,11 @@ fn auto_runs_once_only() {
     w.act(Action::Redo);
     w.pump_for(150);
     assert_eq!(asked(&w), 1, "no second Auto");
-    assert!(!w.state().can_undo() || conversion(&w).is_some());
+    // The conversion Auto set is still the one, in the copy as well.
+    assert_eq!(conversion(&w), first, "the copy keeps Auto's numbers");
+    w.act(Action::SwitchVersion(0));
+    assert_eq!(conversion(&w), first, "and so does the first version");
+    assert_eq!(asked(&w), 1);
 }
 
 // -------------------------------------------------------------- edits wait
@@ -241,7 +247,10 @@ fn auto_runs_once_only() {
 fn edits_wait_while_auto_works() {
     let mut w = World::new();
     let scan = negative(&w, "wait.tif", 256, 212, true);
-    // Something a copy could come from.
+    // Something a copy could come from: an edited photo opened before.
+    let before = other_scan(&w);
+    w.open(&before);
+    w.act(tone_edit());
     w.jobs.hold(JobKind::Auto);
     w.open(&scan);
     w.settle("Auto to be asked", |w| w.jobs.waiting(JobKind::Auto) >= 1);
@@ -280,10 +289,11 @@ fn edits_wait_while_auto_works() {
         "a preset",
         Action::ApplySettings(GroupValues::from_tone(&tone, &[Group::Levels], false)),
     );
+    // The previous photo's curves are there to copy: only the gate stops it.
     refused(
         &mut w,
         "Copy from previous",
-        Action::CopyFromPrevious(vec![]),
+        Action::CopyFromPrevious(vec![Group::Levels]),
     );
     refused(&mut w, "Undo", Action::Undo);
     refused(&mut w, "Redo", Action::Redo);
@@ -660,14 +670,7 @@ fn an_unmarked_scan_marked_raw_by_hand_shows_both() {
         pe_app::notices::notice_text(Notice::RawNegativeNotMarked)
             .is_some_and(|t| t == RAW_NOT_MARKED_TEXT)
     );
-    assert!(
-        photo
-            .badges
-            .iter()
-            .any(|b| b == BASE_ESTIMATED_TEXT || b == AUTO_FAILED_TEXT),
-        "{:?}",
-        photo.badges
-    );
+    assert_eq!(photo.badges, vec![BASE_ESTIMATED_TEXT.to_string()]);
 }
 
 // ------------------------------------------------------ changing the type
@@ -873,4 +876,250 @@ fn a_relative_start_path_still_lists_the_folder() {
     let folder = path.parent().unwrap();
     assert!(!folder.as_os_str().is_empty());
     assert_eq!(folder, std::env::current_dir().unwrap());
+}
+
+// ------------------------------------------------ the Task 8 check's fixes
+
+/// A developed scan opened, flipped to raw negative while the levels can't
+/// be rebuilt: the negative has no conversion and Auto can't be asked yet.
+fn flipped_with_a_failed_rebuild(w: &mut World, name: &str) {
+    let scan = w.scan(name, 300, 232);
+    w.open(&scan);
+    w.pump_for(100);
+    w.jobs.fail(JobKind::Rebuild, "there is no room");
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.film.scan_type = ScanType::RawNegative;
+    })));
+    w.pump_for(300);
+}
+
+fn tone_edit() -> Action {
+    Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.tone.levels.master.gamma = 1.3;
+    }))
+}
+
+#[test]
+fn a_raw_negative_with_no_conversion_takes_no_edit_after_a_failed_rebuild() {
+    let mut w = World::new();
+    flipped_with_a_failed_rebuild(&mut w, "devr.tif");
+    assert_eq!(conversion(&w), None);
+    let gamma = doc(&w).tone.levels.master.gamma;
+    refused(&mut w, "a tone edit", tone_edit());
+    assert_eq!(doc(&w).tone.levels.master.gamma, gamma);
+    refused(&mut w, "a new version", Action::AddVersion("x".into()));
+    refused(
+        &mut w,
+        "Copy from previous",
+        Action::CopyFromPrevious(vec![]),
+    );
+}
+
+#[test]
+fn undo_after_a_failed_rebuild_goes_back_to_the_developed_scan() {
+    let mut w = World::new();
+    flipped_with_a_failed_rebuild(&mut w, "devu.tif");
+    assert!(w.state().can_undo());
+    w.act(Action::Undo);
+    assert_eq!(w.state().doc().film.scan_type, ScanType::DevelopedPositive);
+    assert!(w.state().can_redo());
+    w.act(Action::Redo);
+    assert_eq!(w.state().doc().film.scan_type, ScanType::RawNegative);
+    assert_eq!(asked(&w), 0, "Auto was never asked");
+}
+
+#[test]
+fn changing_the_scan_type_back_works_after_a_failed_rebuild() {
+    let mut w = World::new();
+    flipped_with_a_failed_rebuild(&mut w, "devb.tif");
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.film.scan_type = ScanType::DevelopedPositive;
+    })));
+    assert_eq!(w.state().doc().film.scan_type, ScanType::DevelopedPositive);
+    // Edits are open again.
+    w.act(tone_edit());
+    assert_eq!(doc(&w).tone.levels.master.gamma, 1.3);
+}
+
+#[test]
+fn undo_after_a_failed_rebuild_then_a_retry_asks_auto_once() {
+    let mut w = World::new();
+    flipped_with_a_failed_rebuild(&mut w, "devr2.tif");
+    // The edit is refused: nothing lands on the unconverted negative.
+    w.act(tone_edit());
+    w.jobs.heal(JobKind::Rebuild);
+    w.act(Action::RetryRebuild);
+    converted(&mut w);
+    assert_eq!(asked(&w), 1);
+    // Auto's answer went into the flip's own step: one Undo goes back.
+    w.act(Action::Undo);
+    w.pump_for(400);
+    assert_eq!(asked(&w), 1, "Undo did not ask Auto again");
+    assert_eq!(w.state().doc().film.scan_type, ScanType::DevelopedPositive);
+    assert!(!w.state().can_undo(), "one Undo went all the way back");
+    assert!(w.state().can_redo(), "Redo is kept");
+    w.act(Action::Redo);
+    w.pump_for(200);
+    assert_eq!(w.state().doc().film.scan_type, ScanType::RawNegative);
+    assert!(conversion(&w).is_some());
+    assert_eq!(asked(&w), 1);
+}
+
+#[test]
+fn an_unconfirmed_raw_negative_can_be_left() {
+    let mut w = World::new();
+    let scan = negative(&w, "unc.tif", 256, 228, true);
+    let mut edits = edits_for(&scan, 0);
+    edits.versions[0].doc.film.scan_type = ScanType::RawNegative;
+    edits.fingerprint.sample_hash = "not this scan".into();
+    store_beside(&scan, &edits);
+    let before = fs::read(sidecar_path(&scan)).unwrap();
+    open_converted(&mut w, &scan);
+    assert!(!w.state().may_persist());
+    assert!(!w.state().dirty(), "Auto's answer alone is not a change");
+    let other = other_scan(&w);
+    w.act(Action::Open(other.clone()));
+    w.pump_for(300);
+    assert!(w.is_open(&other), "left without a word: {:?}", w.refusal());
+    assert_eq!(
+        fs::read(sidecar_path(&scan)).unwrap(),
+        before,
+        "nothing written"
+    );
+}
+
+#[test]
+fn keeping_the_edits_saves_autos_conversion() {
+    use pe_app::photo_state::Resolution;
+    let mut w = World::new();
+    let scan = negative(&w, "keep.tif", 256, 232, true);
+    let mut edits = edits_for(&scan, 0);
+    edits.versions[0].doc.film.scan_type = ScanType::RawNegative;
+    edits.fingerprint.sample_hash = "not this scan".into();
+    store_beside(&scan, &edits);
+    open_converted(&mut w, &scan);
+    w.act(Action::Resolve(Resolution::KeepEdits));
+    w.save();
+    assert_eq!(stored(&scan).current_doc().conversion, conversion(&w));
+    assert!(conversion(&w).is_some());
+    let other = other_scan(&w);
+    w.act(Action::Open(other.clone()));
+    w.pump_for(300);
+    assert!(w.is_open(&other));
+}
+
+#[test]
+fn starting_again_on_an_unconfirmed_raw_negative_asks_auto_again() {
+    use pe_app::photo_state::Resolution;
+    let mut w = World::new();
+    let scan = negative(&w, "fresh.tif", 256, 236, true);
+    let mut edits = edits_for(&scan, 0);
+    edits.versions[0].doc.film.scan_type = ScanType::RawNegative;
+    edits.fingerprint.sample_hash = "not this scan".into();
+    store_beside(&scan, &edits);
+    open_converted(&mut w, &scan);
+    assert_eq!(asked(&w), 1);
+    w.act(Action::Resolve(Resolution::StartAgain));
+    w.pump_for(300);
+    converted(&mut w);
+    assert_eq!(asked(&w), 2, "the fresh start works Auto out again");
+}
+
+fn an_export_request(dest: PathBuf) -> pe_app::session::ExportRequest {
+    use pe_engine::{Destination, ExportFormat, ExportSize, ExportSpec, OutputProfile};
+    pe_app::session::ExportRequest {
+        spec: ExportSpec {
+            format: ExportFormat::Tiff {
+                sixteen_bit: true,
+                lzw: true,
+            },
+            size: ExportSize::Original,
+            profile: OutputProfile::Source,
+        },
+        details: Default::default(),
+        include_details: false,
+        dest,
+        expected: Destination::Absent,
+    }
+}
+
+#[test]
+fn export_waits_while_auto_works() {
+    let mut w = World::new();
+    let scan = negative(&w, "exp.tif", 256, 240, true);
+    w.jobs.hold(JobKind::Auto);
+    w.open(&scan);
+    w.settle("Auto asked", |w| w.jobs.waiting(JobKind::Auto) >= 1);
+    let dest = w.root.path().join("out.tif");
+    let meta = w.state().export_meta().clone();
+    let revision = w.state().revision;
+    w.act(Action::Export(an_export_request(dest.clone())));
+    w.act(Action::SetExportMeta(pe_io::ExportMeta {
+        camera: Some("held".into()),
+        ..Default::default()
+    }));
+    w.pump_for(300);
+    assert_eq!(w.refusal(), Some(Refusal::Working));
+    assert!(w.session.view().exports.last.is_none(), "nothing exported");
+    assert!(!dest.exists(), "the unconverted negative was not exported");
+    assert_eq!(w.state().export_meta(), &meta, "no export details kept");
+    assert_eq!(w.state().revision, revision);
+    assert_eq!(
+        load_folder_memory(&w.dirs().config, &w.scans()).last_export_folder,
+        None,
+        "no folder memory written"
+    );
+    w.act(Action::SavePreset {
+        name: "held".into(),
+        groups: vec![Group::Levels],
+    });
+    assert_eq!(w.refusal(), Some(Refusal::Working));
+    w.jobs.release(JobKind::Auto);
+    converted(&mut w);
+
+    // After Auto's answer export works.
+    w.act(Action::Export(an_export_request(dest.clone())));
+    w.settle("the export", |w| w.session.view().exports.last.is_some());
+    assert!(dest.exists());
+}
+
+#[test]
+fn auto_pressed_again_failing_says_so_once() {
+    let mut w = World::new();
+    let scan = negative(&w, "twice.tif", 256, 236, true);
+    // The first Auto fails too: the base is the plain default, which
+    // already carries the badge.
+    w.jobs.fail_nth(JobKind::Auto, 0, "nothing");
+    w.jobs.fail_nth(JobKind::Auto, 1, "nothing");
+    open_converted(&mut w, &scan);
+    assert_eq!(badges(&w), vec![AUTO_FAILED_TEXT.to_string()]);
+    w.act(Action::AutoAgain);
+    w.pump_for(400);
+    let shown = badges(&w);
+    assert_eq!(
+        shown.iter().filter(|t| **t == AUTO_FAILED_TEXT).count(),
+        1,
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn the_failed_auto_note_belongs_to_its_version() {
+    let mut w = World::new();
+    let scan = negative(&w, "note.tif", 256, 238, true);
+    open_converted(&mut w, &scan);
+    w.act(Action::AddVersion("b".into()));
+    w.pump_for(100);
+    w.jobs.fail_nth(JobKind::Auto, 1, "nothing");
+    w.act(Action::AutoAgain);
+    w.pump_for(400);
+    assert!(badges(&w).contains(&AUTO_FAILED_TEXT.to_string()));
+    w.act(Action::SwitchVersion(0));
+    assert!(
+        !badges(&w).contains(&AUTO_FAILED_TEXT.to_string()),
+        "version a's badges: {:?}",
+        badges(&w)
+    );
+    w.act(Action::SwitchVersion(1));
+    assert!(badges(&w).contains(&AUTO_FAILED_TEXT.to_string()));
 }

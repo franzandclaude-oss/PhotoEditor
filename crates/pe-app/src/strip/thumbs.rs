@@ -91,12 +91,16 @@ pub fn make_thumb(path: &Path, cache_dir: &Path) -> Thumb {
     let from_edits = sidecar_modified
         .and_then(|_| load_preview(&sidecar))
         .and_then(|bytes| decode_checked(&bytes))
-        .map(|thumb| thumb.marked(has_no_conversion_yet(&sidecar)));
+        .map(|thumb| thumb.marked(edits_without_conversion(&sidecar).unwrap_or(false)));
     let thumb = match from_edits {
         Some(thumb) => thumb,
-        // The scan as it is.
+        // The scan as it is. Edits with no preview still say whether a
+        // conversion is stored: the mark follows them, not the scan alone.
         None => match from_scan(path) {
-            Ok(thumb) => thumb,
+            Ok(thumb) => match sidecar_modified.and_then(|_| edits_without_conversion(&sidecar)) {
+                Some(mark) => thumb.marked(mark),
+                None => thumb,
+            },
             Err(EngineError::Io(IoError::Busy)) => return Thumb::Busy,
             Err(_) => return Thumb::Unreadable,
         },
@@ -128,16 +132,15 @@ impl Thumb {
 }
 
 /// Whether the edits file at `sidecar` is for a raw negative that has no
-/// conversion yet: a stage 2 file, or one saved between a change of scan
-/// type and Auto's answer. A file that can't be read says nothing is
-/// missing. A conversion Auto could not work out is a saved conversion.
-fn has_no_conversion_yet(sidecar: &Path) -> bool {
+/// conversion yet (`Some(true)`): a stage 2 file, or one saved between a change of scan
+/// type and Auto's answer. `None` for a file that can't be read. A conversion Auto could not work out is a saved conversion.
+fn edits_without_conversion(sidecar: &Path) -> Option<bool> {
     match pe_sidecar::load(sidecar) {
         Ok(pe_sidecar::Loaded::Ok(edits)) => {
             let doc = edits.current_doc();
-            doc.is_raw_negative() && doc.conversion.is_none()
+            Some(doc.is_raw_negative() && doc.conversion.is_none())
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -474,6 +477,36 @@ mod tests {
         let sidecar = Sidecar::new(fingerprint, doc);
         let preview = solid_jpeg(300, 200, [10, 100, 10]);
         pe_sidecar::save(&sidecar_path(scan), &sidecar, Some(&preview)).unwrap();
+    }
+
+    /// As `raw_edits`, but the edits file holds no preview.
+    fn raw_edits_without_preview(scan: &Path, conversion: Option<pe_engine::Conversion>) {
+        let mut doc = EditDoc::default();
+        doc.film.scan_type = pe_engine::ScanType::RawNegative;
+        doc.conversion = conversion;
+        let fingerprint = Fingerprint {
+            file_len: 0,
+            width: 1,
+            height: 1,
+            sample_hash: String::new(),
+        };
+        pe_sidecar::save(&sidecar_path(scan), &Sidecar::new(fingerprint, doc), None).unwrap();
+    }
+
+    /// M4: edits that hold a conversion but no preview do not mark the
+    /// thumbnail made from the scan "not yet converted".
+    #[test]
+    fn a_stored_conversion_without_a_preview_is_not_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let done = dir.path().join("done.tif");
+        fs::write(&done, hdri_raw(300, 212)).unwrap();
+        raw_edits_without_preview(&done, Some(pe_engine::Conversion::default()));
+        assert!(!unconverted(&make_thumb(&done, cache.path())));
+        let waiting = dir.path().join("waiting.tif");
+        fs::write(&waiting, hdri_raw(300, 214)).unwrap();
+        raw_edits_without_preview(&waiting, None);
+        assert!(unconverted(&make_thumb(&waiting, cache.path())));
     }
 
     /// Call C14: a raw negative is marked "not yet converted" until it
