@@ -112,7 +112,7 @@ impl Window {
             text_had_keyboard: false,
             reveal: None,
             conversion_panel: ToolPanel {
-                title: "Negative Conversion",
+                title: crate::panels::conversion::TITLE,
                 open: true,
             },
         };

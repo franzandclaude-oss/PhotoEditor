@@ -785,8 +785,9 @@ impl PhotoEditorApp {
                                     let view = ConversionView {
                                         conversion,
                                         gray,
-                                        working: photo.working.is_some()
-                                            || doc.conversion.is_none(),
+                                        working: photo.working.is_some(),
+                                        unconverted: photo.working.is_none()
+                                            && doc.conversion.is_none(),
                                     };
                                     (conversion_header, conversion_change) =
                                         conversion_panel(ui, conversion_open, &view);

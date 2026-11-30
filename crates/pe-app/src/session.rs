@@ -2843,7 +2843,12 @@ impl Session {
             return;
         };
         photo.remembered.roll = Some(RollSetting {
-            conversion,
+            // Stored on: the roll setting is a conversion to use, whatever
+            // the switch said when it was stored.
+            conversion: Conversion {
+                on: true,
+                ..conversion
+            },
             film: doc.film.film,
             ticks: (doc.film.souped, doc.film.redscale, doc.film.cross_processed),
             channels: photo.scan.level0.channels,

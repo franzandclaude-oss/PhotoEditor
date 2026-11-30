@@ -1589,3 +1589,43 @@ fn an_inferred_base_is_estimated_never_border() {
     };
     assert_eq!(auto_of(&spec).conversion.base_from, BaseFrom::Border);
 }
+
+/// The edge of decision 218's rule, documented (`NEAR_BARE` = 0.95 stays):
+/// bare light at 0.94, or a clear black-and-white base at 0.94, with no
+/// evidence, falls just under it and keeps `Border`. The base is read at
+/// 0.94 either way; nothing here can tell bare light from film.
+#[test]
+fn the_near_bare_edge_is_at_0_95() {
+    let bare = NegSpec {
+        holder: Holder::Open(10),
+        bare: 0.94,
+        ..NegSpec::new(480, 360, [0.6, 0.4, 0.2])
+    };
+    let r = auto_of(&bare);
+    eprintln!(
+        "bare 0.94: {:?} {:?}",
+        r.conversion.base_from, r.conversion.base
+    );
+    assert_eq!(r.conversion.base_from, BaseFrom::Border, "bare light 0.94");
+    assert!(near(f64::from(r.conversion.base[0]), 0.94, 0.01));
+
+    let bw = NegSpec {
+        border: [24; 4],
+        channels: 1,
+        ..NegSpec::new(480, 360, [0.94; 3])
+    };
+    let r = auto_of(&bw);
+    eprintln!(
+        "bw 0.94: {:?} {:?}",
+        r.conversion.base_from, r.conversion.base
+    );
+    assert_eq!(r.conversion.base_from, BaseFrom::Border, "bw base 0.94");
+    assert!(near(f64::from(r.conversion.base[0]), 0.94, 0.01));
+    // And the same black-and-white border at 0.96 is inferred.
+    let bw = NegSpec {
+        base: [0.96; 3],
+        ..bw
+    };
+    let r = auto_of(&bw);
+    assert_eq!(r.conversion.base_from, BaseFrom::Estimated, "bw base 0.96");
+}

@@ -98,6 +98,14 @@ impl Window {
         self.run(Vec::new());
     }
 
+    /// A click on the panel header's on/off switch: the widget just left
+    /// of the Reset button in the header row.
+    fn click_switch(&mut self) {
+        let reset = self.in_panel("Reset");
+        self.click(egui::pos2(reset.left() - 17.0, reset.center().y));
+        self.run(Vec::new());
+    }
+
     /// A click on the panel's own `what`.
     fn click_in_panel(&mut self, what: &str) {
         let at = self.in_panel(what).center();
@@ -195,22 +203,34 @@ fn typing_a_number_is_one_step() {
 #[test]
 fn off_shows_the_negative_and_on_brings_it_back() {
     let mut w = Window::with_raw_negative(3);
+    // A tone tool is set: it stays applied while the conversion is off.
+    w.app.session.act(
+        Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.tone.saturation.on = true;
+            doc.tone.saturation.saturation = 60.0;
+        })),
+        Instant::now(),
+    );
+    w.run(Vec::new());
     let doc_on = std::sync::Arc::clone(w.app.session.view().photo.unwrap().state.doc());
-    let mut effects = Vec::new();
-    w.app
-        .conversion_header(PanelChange::On(false), &mut effects);
-    assert!(!w.conversion().on);
+    w.click_switch();
+    assert!(!w.conversion().on, "the drawn switch turned it off");
     let doc_off = std::sync::Arc::clone(w.app.session.view().photo.unwrap().state.doc());
-    // The renderer: converted pixels differ from the negative's, and with
-    // the conversion off the picture is the scan's own values.
     let view = w.app.session.view();
     let photo = view.photo.as_ref().unwrap();
     let sample = |doc: &EditDoc| photo.renderer.sample_both(doc, 0, 80, 64, 2).unwrap();
     let (on, off) = (sample(&doc_on), sample(&doc_off));
     assert_ne!(on.tone, off.tone, "off draws something else");
     assert_eq!(off.conversion, None, "off: no conversion at work");
+    let mut off_plain = (*doc_off).clone();
+    off_plain.tone.saturation.saturation = 0.0;
+    assert_ne!(
+        off.tone,
+        sample(&off_plain).tone,
+        "the tone tool is still applied while off"
+    );
     drop(view);
-    w.app.conversion_header(PanelChange::On(true), &mut effects);
+    w.click_switch();
     assert!(w.conversion().on);
     assert_eq!(**w.app.session.view().photo.unwrap().state.doc(), *doc_on);
 }
@@ -270,7 +290,7 @@ fn auto_again_is_one_undo_step_and_keeps_the_adjustments() {
     );
     w.run(Vec::new());
     let before = w.conversion();
-    w.click_text("Auto");
+    w.click_in_panel("Auto");
     w.settled();
     let after = w.conversion();
     assert_ne!(after.shadows, before.shadows, "the points were worked out");
@@ -296,7 +316,7 @@ fn detect_changes_only_the_base() {
     );
     w.run(Vec::new());
     let before = w.conversion();
-    w.click_text("Detect");
+    w.click_in_panel("Detect");
     w.settled();
     let after = w.conversion();
     assert_eq!(after.base_from, BaseFrom::Border);
@@ -322,7 +342,8 @@ fn use_for_this_roll_writes_the_roll_setting_once() {
     assert_eq!(w.app.session.folder_writes_asked(), 0);
     w.app.session.act(
         Action::Edit(Box::new(|doc: &mut EditDoc| {
-            doc.conversion.as_mut().unwrap().exposure = 0.5
+            let c = doc.conversion.as_mut().unwrap();
+            c.exposure = 0.5;
         })),
         Instant::now(),
     );
@@ -330,7 +351,7 @@ fn use_for_this_roll_writes_the_roll_setting_once() {
     // Sliders and edits write nothing.
     assert_eq!(w.app.session.folder_writes_asked(), 0);
     let kept = w.conversion();
-    w.click_text("Use for this roll");
+    w.click_in_panel("Use for this roll");
     assert_eq!(w.app.session.folder_writes_asked(), 1, "one file write");
     crate::test_support::wait_until("the roll setting to be written", || {
         crate::export::folder_memory::load_folder_memory(&config, &scans)
@@ -340,7 +361,14 @@ fn use_for_this_roll_writes_the_roll_setting_once() {
     let roll = crate::export::folder_memory::load_folder_memory(&config, &scans)
         .roll
         .unwrap();
-    assert_eq!(roll.conversion, kept);
+    assert_eq!(
+        roll.conversion,
+        Conversion {
+            on: true,
+            ..kept.clone()
+        },
+        "stored on"
+    );
     assert_eq!(roll.channels, 3);
     // It says so in the top bar.
     let view = w.app.session.view();
@@ -354,7 +382,34 @@ fn use_for_this_roll_writes_the_roll_setting_once() {
         "the top bar says so"
     );
     drop(view);
-    assert!(!w.can_undo() || w.conversion() == kept, "not an edit");
+    // Stored on whatever the switch said: with the conversion off, too.
+    w.app.session.act(
+        Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.conversion.as_mut().unwrap().on = false
+        })),
+        Instant::now(),
+    );
+    w.app.session.act(Action::UseForRoll, Instant::now());
+    assert_eq!(w.app.session.folder_writes_asked(), 2);
+    crate::test_support::wait_until("the second write", || {
+        let memory = crate::export::folder_memory::load_folder_memory(&config, &scans);
+        memory.roll.is_some_and(|r| r.conversion.on)
+    });
+    w.app.session.act(Action::Undo, Instant::now());
+    // Not an edit: the one Undo takes back the exposure edit made before.
+    w.app.session.act(Action::Undo, Instant::now());
+    assert!(
+        w.conversion().on,
+        "Undo took back the switch edit, not the roll"
+    );
+    while w.can_undo() {
+        w.app.session.act(Action::Undo, Instant::now());
+    }
+    assert_eq!(
+        w.conversion().exposure,
+        0.0,
+        "and the exposure edit before it"
+    );
 }
 
 /// Waits for a histogram of the document on screen to be drawn.
@@ -444,7 +499,7 @@ fn the_panel_says_so_while_auto_works() {
     let mut w = Window::with_raw_negative(3);
     assert!(!w.drawn(WORKING_TEXT));
     w.jobs.hold_nth(crate::worker::JobKind::Auto, 1);
-    w.click_text("Auto");
+    w.click_in_panel("Auto");
     for _ in 0..50 {
         w.run(Vec::new());
         if w.jobs.reached_nth(crate::worker::JobKind::Auto, 1) {
@@ -460,4 +515,18 @@ fn the_panel_says_so_while_auto_works() {
         !w.drawn(WORKING_TEXT),
         "and it is gone when Auto has answered"
     );
+}
+
+/// A typed exposure is rounded to the nearest 0.05, not cut short.
+#[test]
+fn a_typed_exposure_is_rounded_to_the_nearest_step() {
+    for (typed, want) in [("0.33", 0.35), ("-0.38", -0.40), ("0.37", 0.35)] {
+        let mut w = Window::with_raw_negative(3);
+        let at = w.text("0.00").expect("the exposure number").center();
+        w.click(at);
+        w.run(Vec::new());
+        w.type_and_enter(typed);
+        let got = w.conversion().exposure;
+        assert!((got - want).abs() < 1e-5, "{typed}: {got}");
+    }
 }

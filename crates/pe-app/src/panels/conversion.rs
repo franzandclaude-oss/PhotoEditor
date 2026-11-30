@@ -19,6 +19,10 @@ pub const TITLE: &str = "Negative Conversion";
 /// What the panel says while Auto works (call C9).
 pub const WORKING_TEXT: &str = "Working out the conversion…";
 
+/// What the panel says when there is no conversion and Auto is not working
+/// (the scan's levels could not be rebuilt, so Auto cannot be asked).
+pub const UNCONVERTED_TEXT: &str = "No conversion yet: the scan couldn't be prepared. Try again";
+
 /// Which end of the tonal range a balance moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
@@ -63,6 +67,8 @@ pub struct ConversionView<'a> {
     pub gray: bool,
     /// Auto is working: the panel is greyed and says so.
     pub working: bool,
+    /// There is no conversion and nothing is working on one.
+    pub unconverted: bool,
 }
 
 const RED: [Color32; 3] = [
@@ -236,22 +242,38 @@ pub fn conversion_panel(
     panel: &mut ToolPanel,
     view: &ConversionView,
 ) -> (Option<PanelChange>, Option<ConversionChange>) {
-    let unavailable = view.working.then_some(WORKING_TEXT);
+    let unavailable = match (view.working, view.unconverted) {
+        (true, _) => Some(WORKING_TEXT),
+        (false, true) => Some(UNCONVERTED_TEXT),
+        (false, false) => None,
+    };
     let (header, body) = tool_panel_with(ui, panel, view.conversion.on, unavailable, |ui| {
         conversion_ui(ui, view)
     });
     (header, body.flatten())
 }
 
-/// Changes the open document's conversion, if it has one, and keeps it
-/// valid: a balance moves the points the picture is drawn with, so the
-/// span and reach rules are met before the edit lands.
+/// Changes the open document's conversion, if it has one.
 fn edit_conversion(f: impl FnOnce(&mut Conversion) + 'static) -> impl FnOnce(&mut EditDoc) {
     move |doc: &mut EditDoc| {
         if let Some(c) = doc.conversion.as_mut() {
             f(c);
-            c.make_valid();
         }
+    }
+}
+
+/// Sets a balance as far toward `value` as the stored points allow: a
+/// balance moves the points the picture is drawn with, and the span and
+/// reach rules must hold for the conversion to be saved. Beyond what they
+/// allow the balance stops (the stored points are never moved), so going
+/// back toward 0 restores the picture exactly.
+fn set_balance_held(c: &mut Conversion, which: ConversionSlider, value: f32) {
+    let old = value_of(c, which);
+    let mut at = value;
+    set_value(c, which, at);
+    while c.validate().is_err() && at != old {
+        at += (old - at).signum();
+        set_value(c, which, at);
     }
 }
 
@@ -269,7 +291,10 @@ pub fn conversion_change_actions(
             dragging,
         } => {
             let value = clamp_value(&range_of(which), value);
-            let edit = edit_conversion(move |c| set_value(c, which, value));
+            let edit = edit_conversion(move |c| match which {
+                ConversionSlider::Balance(..) => set_balance_held(c, which, value),
+                _ => set_value(c, which, value),
+            });
             set_actions(dragging, drag, tag_of(which), new_token, edit)
         }
         ConversionChange::ResetOne(which) => {
@@ -360,14 +385,16 @@ mod tests {
         assert_eq!(doc.conversion.unwrap().contrast, 100.0);
         for zone in [Zone::Shadows, Zone::Highlights] {
             for ch in 0..3 {
-                let doc = doc_after(
-                    ConversionChange::Set {
-                        which: ConversionSlider::Balance(zone, ch),
-                        value: -250.0,
-                        dragging: false,
-                    },
-                    false,
-                );
+                // Room for the full balance either way.
+                let mut doc = EditDoc {
+                    conversion: Some(Conversion {
+                        shadows: [0.5; 3],
+                        highlights: [1.5; 3],
+                        ..Conversion::neutral([0.3, 0.15, 0.056], BaseFrom::Border)
+                    }),
+                    ..EditDoc::default()
+                };
+                apply_balance(&mut doc, zone, ch, -250.0);
                 let c = doc.conversion.unwrap();
                 let (own, other) = match zone {
                     Zone::Shadows => (c.shadow_balance, c.highlight_balance),
@@ -383,38 +410,85 @@ mod tests {
 
     /// A balance moves the points the picture is drawn with; the edit must
     /// leave the conversion in a state that can be saved.
+    fn apply_balance(doc: &mut EditDoc, zone: Zone, ch: usize, value: f32) {
+        let actions = conversion_change_actions(
+            ConversionChange::Set {
+                which: ConversionSlider::Balance(zone, ch),
+                value,
+                dragging: false,
+            },
+            &mut DragDriver::default(),
+            || None,
+        );
+        for action in actions {
+            if let Action::Edit(edit) = action {
+                edit(doc);
+            }
+        }
+    }
+
+    /// A balance moves the points the picture is drawn with. It is held
+    /// where the stored points allow (the edit is refused beyond that, not
+    /// carried out by moving the stored points), so the conversion can
+    /// always be saved and dragging back restores the picture exactly.
     #[test]
-    fn a_balance_at_either_end_keeps_the_conversion_valid() {
+    fn a_balance_is_held_where_the_stored_points_allow() {
         for zone in [Zone::Shadows, Zone::Highlights] {
             for value in [-100.0, 100.0] {
                 for ch in 0..3 {
+                    let original = Conversion {
+                        shadows: [0.02; 3],
+                        highlights: [0.15; 3],
+                        ..Conversion::neutral([0.3, 0.15, 0.056], BaseFrom::Border)
+                    };
                     let mut doc = EditDoc {
-                        conversion: Some(Conversion {
-                            shadows: [0.02; 3],
-                            highlights: [0.15; 3],
-                            ..Conversion::neutral([0.3, 0.15, 0.056], BaseFrom::Border)
-                        }),
+                        conversion: Some(original.clone()),
                         ..EditDoc::default()
                     };
-                    let actions = conversion_change_actions(
-                        ConversionChange::Set {
-                            which: ConversionSlider::Balance(zone, ch),
-                            value,
-                            dragging: false,
-                        },
-                        &mut DragDriver::default(),
-                        || None,
-                    );
-                    for action in actions {
-                        if let Action::Edit(edit) = action {
-                            edit(&mut doc);
-                        }
-                    }
-                    let c = doc.conversion.unwrap();
+                    apply_balance(&mut doc, zone, ch, value);
+                    let c = doc.conversion.clone().unwrap();
                     assert!(c.validate().is_ok(), "{zone:?} {ch} {value}: {c:?}");
+                    assert_eq!(
+                        (c.shadows, c.highlights),
+                        (original.shadows, original.highlights),
+                        "the stored points never move"
+                    );
+                    apply_balance(&mut doc, zone, ch, 0.0);
+                    assert_eq!(
+                        doc.conversion.unwrap(),
+                        original,
+                        "{zone:?} {ch} {value}: back to 0 restores it exactly"
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn dragging_a_balance_to_the_end_and_back_restores_the_conversion() {
+        let original = Conversion {
+            shadows: [0.02; 3],
+            ..Conversion::neutral([0.3, 0.15, 0.056], BaseFrom::Border)
+        };
+        let mut doc = EditDoc {
+            conversion: Some(original.clone()),
+            ..EditDoc::default()
+        };
+        let mut drag = DragDriver::default();
+        for value in [-30.0, -100.0, -60.0, 0.0] {
+            let change = ConversionChange::Set {
+                which: ConversionSlider::Balance(Zone::Shadows, 0),
+                value,
+                dragging: true,
+            };
+            for action in conversion_change_actions(change, &mut drag, || Some(token())) {
+                if let Action::Edit(edit) | Action::EditDrag { edit, .. } = action {
+                    edit(&mut doc);
+                }
+            }
+            assert!(doc.conversion.as_ref().unwrap().validate().is_ok());
+        }
+        assert_eq!(doc.conversion.unwrap(), original);
     }
 
     #[test]
@@ -512,5 +586,38 @@ mod tests {
         );
         conversion_header_edit(PanelChange::On(true))(&mut doc);
         assert!(doc.conversion.unwrap().on);
+    }
+
+    /// The panel drawn: Auto working and no conversion with nothing working
+    /// say different things.
+    #[test]
+    fn the_panel_tells_working_from_unconverted() {
+        use crate::panels::slider::test_support::Frames;
+        let conversion = Conversion::default();
+        for (working, unconverted, want) in [
+            (true, false, Some(WORKING_TEXT)),
+            (false, true, Some(UNCONVERTED_TEXT)),
+            (false, false, None),
+        ] {
+            let mut frames = Frames::new();
+            let view = ConversionView {
+                conversion: &conversion,
+                gray: false,
+                working,
+                unconverted,
+            };
+            let mut panel = ToolPanel {
+                title: TITLE,
+                open: true,
+            };
+            let shown = std::cell::RefCell::new(Vec::new());
+            let ctx_texts = frames.run_texts(|ui| {
+                conversion_panel(ui, &mut panel, &view);
+            });
+            shown.borrow_mut().extend(ctx_texts);
+            let has = |t: &str| shown.borrow().iter().any(|s| s == t);
+            assert_eq!(has(WORKING_TEXT), want == Some(WORKING_TEXT));
+            assert_eq!(has(UNCONVERTED_TEXT), want == Some(UNCONVERTED_TEXT));
+        }
     }
 }

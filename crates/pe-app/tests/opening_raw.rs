@@ -1226,11 +1226,19 @@ fn roll_of(base: [f32; 3], from: BaseFrom, ticks: (bool, bool, bool)) -> RollSet
 fn a_reused_roll_base_keeps_its_source() {
     let plain = film(FilmKind::ColourNegative, false, false, false);
     let souped = film(FilmKind::ColourNegative, true, false, false);
-    for (from, want, badge) in [
-        (BaseFrom::Estimated, BaseFrom::Estimated, true),
-        (BaseFrom::Border, BaseFrom::Roll, false),
-        (BaseFrom::Picked, BaseFrom::Roll, false),
+    for (from, want, text) in [
+        (
+            BaseFrom::Estimated,
+            BaseFrom::Estimated,
+            Some(BASE_ESTIMATED_TEXT),
+        ),
+        // Auto could not measure when it was stored: that goes with it.
+        (BaseFrom::Default, BaseFrom::Default, Some(AUTO_FAILED_TEXT)),
+        (BaseFrom::Border, BaseFrom::Roll, None),
+        (BaseFrom::Picked, BaseFrom::Roll, None),
     ] {
+        let badge = text.is_some();
+        let has_badge = |w: &World| text.is_some_and(|t| badges(w).contains(&t.to_string()));
         // The no-border fallback (ordinary film).
         let mut w = World::new();
         remember(
@@ -1247,7 +1255,7 @@ fn a_reused_roll_base_keeps_its_source() {
         assert_eq!(got.base, [0.4, 0.2, 0.08], "{from:?}");
         assert_eq!(got.base_from, want, "fallback, roll from {from:?}");
         assert_eq!(
-            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            has_badge(&w),
             badge,
             "fallback, roll from {from:?}: the badge"
         );
@@ -1257,7 +1265,7 @@ fn a_reused_roll_base_keeps_its_source() {
         w.open(&scan);
         assert_eq!(conversion(&w).unwrap().base_from, want, "reopened");
         assert_eq!(
-            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            has_badge(&w),
             badge,
             "reopened, roll from {from:?}: the badge"
         );
@@ -1278,7 +1286,7 @@ fn a_reused_roll_base_keeps_its_source() {
         assert_eq!(got.base, [0.4, 0.2, 0.08], "{from:?}");
         assert_eq!(got.base_from, want, "special film, roll from {from:?}");
         assert_eq!(
-            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            has_badge(&w),
             badge,
             "special film, roll from {from:?}: the badge"
         );
@@ -1288,7 +1296,7 @@ fn a_reused_roll_base_keeps_its_source() {
         w.open(&scan);
         assert_eq!(conversion(&w).unwrap().base_from, want, "reopened");
         assert_eq!(
-            badges(&w).contains(&BASE_ESTIMATED_TEXT.to_string()),
+            has_badge(&w),
             badge,
             "special film reopened, roll from {from:?}: the badge"
         );

@@ -72,10 +72,13 @@ pub enum BaseFrom {
 impl BaseFrom {
     /// What a base reused from the roll setting reads as: the roll's own,
     /// where it was only estimated (an estimate does not become a
-    /// measurement by being kept: S3-ENG-2), otherwise `Roll`.
+    /// measurement by being kept: S3-ENG-2), and likewise the plain default
+    /// (Auto couldn't measure: that badge goes with the base), otherwise
+    /// `Roll`.
     pub fn as_rolled(self) -> BaseFrom {
         match self {
             BaseFrom::Estimated => BaseFrom::Estimated,
+            BaseFrom::Default => BaseFrom::Default,
             _ => BaseFrom::Roll,
         }
     }

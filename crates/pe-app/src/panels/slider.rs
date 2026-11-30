@@ -289,7 +289,9 @@ pub fn slider_row(
             let div = f64::from(range.divisor);
             drag_value = drag_value
                 .custom_formatter(move |n, _| format!("{:.2}", n / div))
-                .custom_parser(move |text| text.trim().parse::<f64>().ok().map(|v| v * div));
+                .custom_parser(move |text| {
+                    text.trim().parse::<f64>().ok().map(|v| (v * div).round())
+                });
         }
         // A number that wraps may be typed past the ends: the row wraps it.
         let drag_value = match range.wraps {
@@ -352,6 +354,32 @@ pub mod test_support {
             let full = self.ctx.run_ui(input, |ui| out = Some(show(ui)));
             full.drop_without_applying_deltas();
             out.unwrap()
+        }
+    }
+
+    impl Frames {
+        /// One frame; the texts it drew.
+        pub fn run_texts(&mut self, mut show: impl FnMut(&mut Ui)) -> Vec<String> {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                ..Default::default()
+            };
+            let full = self.ctx.run_ui(input, |ui| show(ui));
+            let mut texts = Vec::new();
+            fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, texts)),
+                    _ => {}
+                }
+            }
+            for clipped in &full.shapes {
+                walk(&clipped.shape, &mut texts);
+            }
+            full.drop_without_applying_deltas();
+            texts
         }
     }
 

@@ -78,7 +78,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         text_had_keyboard: false,
         reveal: None,
         conversion_panel: ToolPanel {
-            title: "Negative Conversion",
+            title: crate::panels::conversion::TITLE,
             open: true,
         },
     };
