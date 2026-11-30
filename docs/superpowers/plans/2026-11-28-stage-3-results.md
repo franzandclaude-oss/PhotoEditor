@@ -268,7 +268,7 @@ On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop/Milestone check`), release b
 
 On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop\Milestone check`), release build at `3391ec1`. **All four pass.**
 
-1. **Opens as a positive:** yes. Ste did not time it; he reports it passes the under 6 s target.
-2. **Souped ticked, closed, reopened:** the Souped badge is still there after the reopen.
-3. **Export and reopen:** the exported file matches the app.
+1. **Opens as a positive:** yes, in under 6 s (Ste, by eye; not timed more closely).
+2. **Souped ticked, closed, reopened:** the Souped badge is still there after the reopen. Once Souped was ticked, both badges (Souped, and "No film border found") showed in the app.
+3. **Export and reopen:** the exported file matches the app. Neither badge is in the exported file, as expected (badges are drawn by the app, not part of the image).
 4. **Auto alone:** a fair starting point.
