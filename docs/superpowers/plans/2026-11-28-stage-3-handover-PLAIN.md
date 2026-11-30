@@ -46,7 +46,7 @@ The plain-English companion to `2026-11-28-stage-3-handover.md`. Started 28 Nove
 
 ## A question for you (job 9)
 
-**What "30 a second on the Mac" should mean.** The window sends at most 8 picture tiles to the screen per refresh, a stage 2 rule that keeps the window smooth. A typical photo at full-window size is 12 to 16 tiles, so each update takes two refreshes: **on a 60 Hz screen that caps any drag at exactly 30 a second**, however fast the drawing is. The conversion reaches that cap every time.
+**What "30 a second on the Mac" should mean.** **Your answer (30 November): put it to the outside reviewer in the milestone review pack; you'll discuss it with them.** The window sends at most 8 picture tiles to the screen per refresh, a stage 2 rule that keeps the window smooth. A typical photo at full-window size is 12 to 16 tiles, so each update takes two refreshes: **on a 60 Hz screen that caps any drag at exactly 30 a second**, however fast the drawing is. The conversion reaches that cap every time.
 **Billy recommends:** count "30" as "at the screen's cap". Keep the small shortfall with tone edits set (28.6 to 29 on your 35 mm scan) as already accepted in stage 2. The alternative is to raise the 8-tile rule, which could make the window less smooth; it isn't in this plan.
 
 ## Your decisions of 28 November, in one place
