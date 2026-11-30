@@ -18,3 +18,18 @@ The full numbers are in `2026-11-28-stage-3-results.md`. Job 1's results are exp
 **What changed in the app:** nothing. The time is in the drawing limit and in stage 2's tone edits, not in the conversion. The question about what "30 a second" should mean is in the handover's plain version.
 
 **Still to do for job 9:** the same numbers on the laptop (PC step 35), then your milestone check on both computers.
+
+## Job 9 on the laptop (PC step 35, 30 November)
+
+**What was measured.** The same drags as on the Mac, on the laptop plugged in, with your 35 mm scan and the three made-up ones. Your 120 scan isn't on the laptop, so it was left out. The laptop's screen is 60 Hz, so there were no 120 Hz runs.
+
+**One check failed.** Out of 1,264 tests, one has a 30-second time limit that the laptop can't meet. The laptop is busy the whole time, not frozen, and a faster build passes in about 21 seconds. Billy on the Mac will look at it.
+
+**What it found.**
+
+- **Every drag beats the target of 15 updates a second.** The slowest is your 35 mm scan with tone edits set, at about 19 a second (the Mac managed 29).
+- **With no other edits,** the laptop draws a little too slowly to stay sharp while you drag. So the app shows the next sharpness down while you move, which lets it update more often (about 57 to 59 a second, against the Mac's 30).
+- **The long strips with tone edits set** stay sharp but update 30 times a second, against the Mac's 59.
+- **Opening** (file already in memory): a sharp positive in 0.2 to 0.6 seconds. A first open straight after a restart is still to be timed.
+- **Memory:** under 0.8 GB for the strips. The limit is 2.5 GB.
+- **Getting the conversion ready for each new setting** takes about 4 thousandths of a second, four times the Mac's. Three times out of 36 drags it went just over the 10 thousandths allowed.

@@ -207,3 +207,45 @@ The sampled resident memory (every 20 ms) and the system's high-water mark (`get
 ### Step 3
 
 Nothing changed. Every drag with no tone set is at its view's ceiling; with tone set the time is the stage 2 tone stage (Task 1, decision 199). Numbers reported, target not relaxed: **with tone set, the 35 mm frame's conversion drag is 28.6 to 29.0 a second on this Mac at 60 Hz (drawn one level coarser)**.
+
+## Task 9: PC step 35
+
+30 November, at `c6f3719` (code as at `d5bb1ab`). Release build of `redraw_bench` and `make_raw`. Raw output: `Desktop\Claude\t9\out-<scan>-<setup>.txt` (outside the repository, not kept).
+
+**Machine:** the laptop, AMD Ryzen 5 5500U with Radeon graphics, 12 logical cores (11 drawing tiles). The bench's first line: **7.9 GB of RAM; tile cache 993 MB, scans and levels 1986 MB** (Windows reports 7.4 GiB). Screen 1920 × 1080 at **60 Hz** (so there are no 120 Hz runs). **Power: on mains** for all runs (98 % at the start).
+
+**Gates.** fmt, clippy (`-D warnings`; the bench's Windows `PeakWorkingSetSize` code builds and works) and licences pass; golden images unchanged. `cargo test --workspace --no-fail-fast`: **1263 passed, 1 failed, 8 ignored**. The failure is `develop.rs` `many_tiles_during_a_conversion_drag_on_a_small_pool`: it hits its 30 s deadline every time (five of five alone), with both pool threads busy throughout (19.9 CPU-seconds in 10 s), and passes in release in 20.4 s and 21.7 s. It is too slow on the laptop, not frozen. Written down in the handover and not fixed on the PC; Ste chose to go on with the speed runs.
+
+**Scans.** `64_Bit_HDRi_RAW.tif` (35 mm, Ste's) and the three generated ones. `64BitRAW_Task7_negative.tif` is not on the laptop, so Ste's 120 scan was not run.
+
+### Results
+
+Edits drawn a second for the three drags (exposure / contrast / red black point), all at 60 Hz. No edit in any run was drawn with a part missing.
+
+| Scan | Fit (level, tiles; ceiling) | No tone (coarser) | Tone set (coarser) | Split view (coarser) | Single redraw, tone / none |
+|---|---|---|---|---|---|
+| 35 mm raw (Ste's) | 1, 15; 30 (coarser level 6 tiles, 60) | 58.8 / 59.0 / 59.0 (all but 2) | **18.8 / 18.8 / 18.8** (all but 2) | 58.8 / 59.0 / 58.8 (all but 2 or 3) | 155 / 23 ms |
+| 120 frame (generated) | 2, 12; 30 (coarser level 4 tiles, 60) | 57.0 / 44.2 / 55.0 (276, 154, 256 of 285, 221, 275) | 28.6 / 26.8 / 27.2 (all but 2) | 58.4 / 57.4 / 38.2 (288, 278, 103 of 292, 287, 191) | 102 / 16 ms |
+| 120 three-frame strip | 4, 3; 60 | 59.8 / 59.8 / 59.8 (none) | **30.0 / 30.0 / 30.0** (none) | 59.8 / 59.8 / 59.8 (none) | 21–24 / 4–5 ms |
+| 35 mm six-frame strip | 4, 4; 60 | 59.8 / 59.8 / 59.8 (none) | **30.0 / 30.0 / 30.0** (none) | 59.8 / 59.8 / 59.8 (none) | 23 / 4–5 ms |
+
+| Scan | Open to first sharp converted view (file already in memory) | Peak memory after open → at end (system high-water mark) | Plan build, median (longest) |
+|---|---|---|---|
+| 35 mm raw | 0.23–0.52 s (0.52, 0.23, 0.23) | 217–219 → 231–232 MB | 3.6–4.0 ms (10.4) |
+| 120 frame | 0.30–0.35 s | 369 → 372–373 MB | 3.7–4.0 ms (7.7) |
+| 120 three-frame strip | 0.50–0.55 s | 761 → 761 MB | 3.7–4.0 ms (6.2) |
+| 35 mm six-frame strip | 0.58–0.60 s | 756 → 756 MB | 3.7–4.6 ms (13.6) |
+
+The sampled working set (every 20 ms) and Windows' own high-water mark (`PeakWorkingSetSize`) agreed to within 25 MB in every run.
+
+**A first open from disk** (item 5, after a restart): to be added.
+
+### Reading it
+
+- **The 15 a second target is met everywhere.** The lowest is the 35 mm frame with tone set, 18.8 a second.
+- **No tone set, the frames run faster than on the Mac, by drawing coarser.** A sharp redraw here takes about 50 ms (35 mm frame) or 33 ms (120 frame), so decision 65 sends most of the drag one level down, where the ceiling is 60. The Mac stayed sharp at its ceiling of 30. The 120 frame is between the two: in some drags it went coarser only part of the way (44.2, and 38.2 in a split view).
+- **Tone set, the 35 mm frame is 18.8 a second, against the Mac's 28.6 to 29.0.** Even at the coarser level each edit takes 50 ms (three 60 Hz frames). The whole sharp redraw is 155 ms, against the Mac's 122. As on the Mac, the cost is the stage 2 tone stage (Task 1, decision 199), not the conversion: with no tone, the same redraw is 23 ms.
+- **The strips with tone set stay sharp but give 30 a second, against the Mac's 59.** A sharp edit takes 33 ms (two frames) because the redraw, about 23 ms, no longer fits in one 16.7 ms frame. It never reaches the 42 ms rule, so the drag doesn't go coarser.
+- **Split view** changes little, except one 120-frame drag (38.2) that stayed sharp for longer.
+- **Peak memory: under 0.8 GB for both strips**, against the 2.5 GB limit, with the laptop's smaller budgets.
+- **Plan build: median about 3.8 ms, four times the Mac's 0.95.** The longest went over Task 4's 10 ms three times in 36 drags (10.4, 10.3 and 13.6 ms). The builds are timed off the frame thread while tiles are drawing, so they share the cores with tile work.
