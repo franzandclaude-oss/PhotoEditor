@@ -99,13 +99,21 @@
 //!    border-like candidate kept out of the estimate (it may be bare light).
 //!    The provisional base `P` is the clearest of the agreeing candidates.
 //!
-//!    **What R2 still can't see** (bare light never stored as the base):
-//!    bare light straight against the picture on two or more sides with no
-//!    rebate showing anywhere, unclipped and unblurred, agrees across the
-//!    sides and is read as the border. Film makes this only when a single
-//!    frame is cut through the picture at both ends and the holder hides
-//!    its long edges; or when the rebate is too thin to resolve at the
-//!    level read (fewer than [`EDGE_LINES`] lines: the check's M2).
+//!    **What R2 can't see** (decision 209, by Billy; it amends 206): bare
+//!    light against the picture on two or more sides (opposite or
+//!    adjacent), with no rebate anywhere in the scan, is read as border.
+//!    Real cases: film exposed across the sprocket holes; trimmed film; a
+//!    single frame cut through the picture at both ends with the long
+//!    edges hidden; a rebate too thin to resolve ([`EDGE_LINES`] lines at
+//!    the level read). The plan's named R2 test (open margin, no film
+//!    border) is held only where the bare light is clipped. With no
+//!    evidence, agreeing sides are not all taken: film has one base and
+//!    bare light is the clearest level, so a side clearer than the densest
+//!    agreeing side by [`LINE_BIN`] in every channel (exact means) is
+//!    dropped as bare light, and the rest, if two or more, are read.
+//!    Documented cost: two rebates that differ by [`LINE_BIN`] or more in
+//!    every channel, with no evidence, are estimated, not read. Safe under
+//!    R2: the estimate is near the clearer (true) rebate, never bare light.
 //! 2. **With `P`**, pixels are classed: **open** where clipped, or clearer
 //!    than `P` by more than [`EDGE_STEP`] in every channel; **opaque** where
 //!    the transmission is under 2 % of `P` in every channel. Per line again,
@@ -131,7 +139,10 @@
 //!    have evidence of their own, the clearest. Film is never clearer than
 //!    its base; a denser border is fog or an edge effect (Ste reads his base
 //!    by hand from the clearest border). With no such side, the median of
-//!    every side's border pixels. `Border`, when nothing in the film inside the border (the level less
+//!    every side's border pixels. "Within the band" compares the 0.02-binned
+//!    medians.
+//!
+//!    `Border`, when nothing in the film inside the border (the level less
 //!    holder and border, less a 2 % margin) says the base is too dense: at
 //!    most 0.1 % of its pixels open by `P` without being clipped, and no
 //!    channel's 0.1st percentile of density below `-REBATE_BAND` (film is
@@ -967,7 +978,8 @@ struct Candidate {
     /// Evidence on its own side that it is film (decision 205): film for
     /// certain, or straight inside an opaque holder.
     evidence: bool,
-    /// Where it ends, in lines from the side.
+    /// Where it starts and ends, in lines from the side.
+    from: usize,
     to: usize,
 }
 
@@ -1171,6 +1183,7 @@ fn step1(
                 border_like: like,
                 film: inside_bare || holed,
                 evidence: inside_bare || holed || inside_opaque,
+                from: p.from,
                 to: p.to,
             }
         });
@@ -1798,15 +1811,58 @@ fn from_lines<T: Px>(img: &Img<T>, level: u8) -> Result<FromLines, EngineError> 
     // (bare light is the clearest level of all, so the band is not it). A
     // clearest band at the scan's own edge, unclipped, with nothing beyond
     // it, is unproven: it is kept out, and the base is estimated.
-    let clipped_light: u64 = (0..rows.n)
+    let clipped_all: u64 = (0..rows.n)
         .map(|l| rows.flagged(l))
         .chain((0..cols.n).map(|l| cols.flagged(l)))
         .sum();
+    // The agreeing candidates' own lines don't count: a candidate clipped
+    // within itself is the very thing in question, not evidence about it.
+    let own_clipped: u64 = agreed
+        .iter()
+        .filter_map(|&s| steps[s].candidate.map(|c| (s, c)))
+        .map(|(s, c)| {
+            let (a, b) = sides[s].range(c.from, c.to);
+            (a..b).map(|l| sides[s].lines.flagged(l)).sum::<u64>()
+        })
+        .sum();
+    let clipped_light = clipped_all.saturating_sub(own_clipped);
     let evidence = clipped_light >= MIN_SAMPLED
         || clearer_band
         || agreed
             .iter()
             .any(|&s| steps[s].candidate.is_some_and(|c| c.evidence));
+    // Decision 208: with no evidence, film has one base and bare light is the
+    // clearest level, so an agreeing side whose exact mean is clearer than the
+    // densest agreeing side by a bin in every channel is bare light: left out.
+    if !evidence && agreed.len() >= 2 {
+        let exact = |s: usize| -> Option<[f64; 3]> {
+            let c = steps[s].candidate?;
+            let mut sum = [0.0f64; 3];
+            let mut n = 0.0;
+            for i in c.from..c.to {
+                let d = sides[s].mean_density(i)?;
+                for (t, v) in sum.iter_mut().zip(d) {
+                    *t += v;
+                }
+                n += 1.0;
+            }
+            Some(sum.map(|v| v / n))
+        };
+        let ex: Vec<(usize, [f64; 3])> = agreed
+            .iter()
+            .filter_map(|&s| exact(s).map(|e| (s, e)))
+            .collect();
+        if let Some(&(_, dense)) = ex
+            .iter()
+            .max_by(|a, b| mean(a.1, ch).total_cmp(&mean(b.1, ch)))
+        {
+            agreed.retain(|&s| {
+                ex.iter()
+                    .find(|(t, _)| *t == s)
+                    .is_none_or(|(_, e)| (0..ch).any(|c| dense[c] - e[c] < LINE_BIN))
+            });
+        }
+    }
     // Decision 207: two or more sides agreeing are credible on their own.
     // Roll film carries unexposed rebate along its long edges (outside the
     // camera gate), so bare light meets the picture only at a cut end, never

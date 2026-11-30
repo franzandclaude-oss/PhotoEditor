@@ -383,6 +383,148 @@ fn auto_ignores_an_open_holder_and_sprocket_holes() {
     }
 }
 
+/// A film base as clear as `t` (neutral), and a coloured one.
+fn clear_films(t: f32) -> [(&'static str, [f32; 3]); 2] {
+    [("neutral", [t; 3]), ("coloured", [t, t * 0.9, t * 0.8])]
+}
+
+/// The physical form with a clear base (decision 208): bare light at the
+/// cut end(s), the rebate along the long edges, the film only a little
+/// denser than bare light. One end or both, never bare light as the base.
+#[test]
+fn auto_reads_a_clear_base_beside_bare_light_at_the_cut_ends() {
+    let cases: [(f32, &[f32]); 3] = [
+        (0.99, &[0.80, 0.85, 0.90, 0.93]),
+        (0.95, &[0.82, 0.90]),
+        (0.45, &[0.37, 0.38, 0.40, 0.42]),
+    ];
+    for (bare, bases) in cases {
+        for &t in bases {
+            for (film, base) in clear_films(t) {
+                for (ends, patch) in [
+                    (
+                        "both ends",
+                        (|x: u32| !(30..450).contains(&x)) as fn(u32) -> bool,
+                    ),
+                    ("one end", |x: u32| x < 30),
+                ] {
+                    let what = format!("bare {bare}, base {t} {film}, bare light at {ends}");
+                    let spec = NegSpec {
+                        border: [0, 24, 0, 24],
+                        bare,
+                        ..NegSpec::new(480, 360, base)
+                    };
+                    let r = open_patched(&spec, &|x, y, c, v| {
+                        if patch(x) {
+                            bare_value(bare, x, y, c) as u16
+                        } else {
+                            v
+                        }
+                    });
+                    let result = start(&r, &raw_doc(3));
+                    let held = NegSpec {
+                        holder: Holder::Open(30),
+                        ..spec.clone()
+                    };
+                    assert_base(&result, &held, &what);
+                    let m = result.measured;
+                    assert!(m.x0 >= 30, "{what}: {m:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Unequal rebates and no evidence: two long-edge borders, one denser than
+/// the other in every channel. Within a bin (0.015, 0.02) they agree: the
+/// border is read. By 0.03 (at least `LINE_BIN`) the clearer one can't be
+/// told from bare light, so it is dropped, one side is left, and the base is
+/// estimated. That is decision 208's documented cost; it is safe under R2:
+/// the estimate is never bare light, within 2 % of the film's true (clearer)
+/// base and clearer than the denser rebate.
+#[test]
+fn auto_reads_unequal_rebates_without_evidence() {
+    for base in [
+        [0.305f32, 0.15, 0.056],
+        [0.85, 0.85, 0.85],
+        [0.40, 0.36, 0.32],
+    ] {
+        for step in [0.015f64, 0.02, 0.03] {
+            let dense = 10f64.powf(-step);
+            let spec = NegSpec {
+                border: [0, 24, 0, 24],
+                ..NegSpec::new(480, 360, base)
+            };
+            let r = open_patched(&spec, &|_, y, _, v| {
+                if y >= 360 - 24 {
+                    (f64::from(v) * dense).round() as u16
+                } else {
+                    v
+                }
+            });
+            let what = format!("unequal rebates by {step}, base {base:?}");
+            let result = start(&r, &raw_doc(3));
+            let conv = &result.conversion;
+            if step < 0.025 {
+                assert_eq!(conv.base_from, BaseFrom::Border, "{what}: {conv:?}");
+                for (c, &b) in base.iter().enumerate() {
+                    let (got, film) = (f64::from(conv.base[c]), f64::from(b));
+                    assert!(
+                        got <= film * 1.01 && got >= film * dense * 0.99,
+                        "{what}: base {:?}",
+                        conv.base
+                    );
+                }
+            } else {
+                assert_eq!(conv.base_from, BaseFrom::Estimated, "{what}: {conv:?}");
+                for (c, &b) in base.iter().enumerate() {
+                    let (got, film) = (f64::from(conv.base[c]), f64::from(b));
+                    // The film's true base is the clearer rebate's.
+                    assert!(
+                        near(got, film, 0.02) && got > film * dense,
+                        "{what}: base {:?}, film {film}",
+                        conv.base
+                    );
+                    assert!(got < 0.5 * (1.0 + film), "{what}: bare light");
+                }
+            }
+            conv.validate().unwrap();
+        }
+    }
+}
+
+/// Bare light clipped only within itself, one side, no border anywhere
+/// (decision 208, I1): the clipped pixels are the candidate's own, not
+/// evidence about it. Never `Border`, never bare light as the base.
+#[test]
+fn auto_does_not_count_a_candidates_own_clipping_as_evidence() {
+    for bare in [0.99f32, 0.95] {
+        for share in [3u32, 10] {
+            let base = [0.305f32, 0.15, 0.056];
+            let spec = NegSpec {
+                bare,
+                ..NegSpec::new(480, 360, base)
+            };
+            let r = open_patched(&spec, &|x, y, c, v| {
+                if x < 60 {
+                    let h = (x.wrapping_mul(2_246_822_519) ^ y.wrapping_mul(3_266_489_917)) % 100;
+                    if h < share {
+                        65535
+                    } else {
+                        bare_value(bare, x, y, c) as u16
+                    }
+                } else {
+                    v
+                }
+            });
+            let what = format!("bare {bare}, {share} % clipped, one side, no border");
+            let result = start(&r, &raw_doc(3));
+            let conv = &result.conversion;
+            assert_eq!(conv.base_from, BaseFrom::Estimated, "{what}: {conv:?}");
+        }
+    }
+}
+
 #[test]
 fn auto_never_estimates_bare_light() {
     for bare in BARES {
