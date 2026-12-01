@@ -167,3 +167,11 @@ Open a copy of a **raw negative colour scan** with the Mac build.
 8. **Panel off.** Press Black, then turn the panel switch off. The cursor should go back to normal.
 
 Tell Billy which steps pass. After that comes one short step for the laptop.
+
+### Job 11 hand check so far (1 December, Mac, copy of the 35 mm raw scan; paused)
+
+**Passed:** step 1 (Pick base, Black, White all there). Step 2: Pick base on the film border (the top edge) set the base ("Film base: picked"); Undo took it back. Step 3: clicking the left strip (it is picture, a single exposure of a double exposure) was refused with "That isn't film border: it is darker than the border of this scan". Step 4: Black on a dark tree darkened the shadows and the histogram moved; Black stayed armed.
+
+**Not done:** the Esc check and one-step Cmd+Z for Black; steps 5 to 8. The "whole scan shows while picking" part of step 2 can't be seen on this scan (no trim yet, and the trim tool comes in Task 12).
+
+**Mishap:** a keyboard Cmd+Z sent by Billy may have reached Capture One instead of PhotoEditor. Ste to check Capture One's Edit menu. Billy uses mouse clicks only until the app is confirmed in front.
