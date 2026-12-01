@@ -185,3 +185,12 @@ You did all eight steps and **all pass**. Billy built the app and opened it; the
 ### Job 11 on the Mac too (1 December, evening)
 
 Billy also ran it on the Mac with mouse clicks only, on a copy of the 35 mm raw scan. **Pass:** the three buttons; Pick base on the border (then Undo); the not-a-border refusal; Black (one Undo puts it fully back); White; the wrong-way-round refusal ("That point isn't darker than the white point: set the white point first", picture unchanged); panel off puts the eyedropper down. Not checked on the Mac (you did them on the laptop): the Esc key, and the buttons idle while Auto works (Auto is too quick to catch). One thing to know: White on a dark spot is accepted when the black point is still at zero. That is right, the white point is still above the black.
+
+## Job 12: the trim handles on the picture (built 1 December, not yet checked by you)
+
+**What it does.** A *Trim…* button (in the Negative Conversion panel for raw negatives, in Film Setup for raw positives). Press it and the picture zooms out to the whole scan, the part outside the trim goes dim, and eight little squares appear on the edges and corners. Drag a square to move that edge. Enter or *Done* keeps the trim (one Undo step); Esc leaves it as it was; *No trim* puts the handles back to the scan's edges, so Enter then removes the trim. Space-drag or middle-drag still moves the picture around.
+
+**How it was checked.** An independent check found one real gap (raw positives had no button); it is fixed, plus some tests made stricter. The Mac has 1,365 tests passing, none failing. Nothing has been tried by a real mouse yet.
+
+**Next.** Your hand check on copies (steps coming), then a laptop test run, then job 13 (film stocks).
+
