@@ -128,3 +128,16 @@ Tell Billy which steps pass and which don't. After that comes one short step for
 Steps 1 to 9 and 11 passed in the real app (the picture, undo steps, typed numbers, the colour-balance round trip, Off/On, Reset, Use for this roll, the missing profile picker). Step 10 (grey raw negative) was **not tried by eye**: Ste has no black-and-white raw negative yet. The automated test for it passes. **Owed:** look at a grey raw negative when Ste has one (the panel appears, no Red/Green/Blue balance rows).
 
 Two small things seen: "Saved as this roll's setting" shows in the notices pop-up, not as its own top-bar message; and step 9's "next scan starts with the roll setting" couldn't be told apart, because both test scans were copies of the same file.
+
+## Job 10: what I found on the PC (1 December)
+
+I ran the hand check myself on the PC with a copy of your 35 mm raw scan. The tests also pass here (1,294 pass, none fail).
+
+**Worked:** the panel shows in the right place; the sliders change the picture live and one Undo reverses a drag; typing 0.33 gives 0.35; the Red Shadows slider returns the picture to exactly how it was; the on/off switch works; Reset works; there is no profile picker.
+
+**Not fully checked:**
+- **Auto and Detect:** on this scan they change nothing (the film base is only a guess here), so I could not see them make an undo step.
+- **Use for this roll:** the "Saved as this roll's setting" message appears in the notices menu, not on the bar itself. The next scan did not copy the exposure. That is how it is designed: ordinary film only passes on the film base, and a guessed base is never passed on. Only souped, redscale and cross-processed film pass on the whole setting. I have not tried it with a souped scan yet.
+- **Black-and-white negative:** I have no grey raw negative on this PC, so I could not check that the colour rows disappear. Please copy one over when you can.
+
+**A question for you:** pressing Reset turns this scan dark blue, because it also throws away what Auto worked out. Pressing Auto brings it back. Should Reset leave Auto's work alone?

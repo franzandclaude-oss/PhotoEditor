@@ -223,3 +223,17 @@ Unchanged so far: see the stage 2 handover's table. Task 14 adds any new ones.
 **Task 10 after the Opus check (`de686d4`, Mac 1312/0/14, pushed).** Fixed: balance clamping (round trip exact), `as_rolled(Default)` stays Default, the unconverted panel text (`UNCONVERTED_TEXT`), exposure typing rounds, roll setting stores `on: true`, edge tests for 218 (0.94 stays Border, B&W 0.96 Estimated). Open for the outside reviewer: dim-scanner gap, whether an Estimated near-bare base should fall to the roll base, decision 201 wording. Next: Ste's Mac hand check (steps in the PLAIN handover), then a PC step, then Task 11.
 
 **Task 10 Mac hand check (1 December, run by Billy on copies, release build at `de686d4`):** steps 1-9 and 11 pass; step 10 (grey raw negative) owed, no scan yet (automated test `balance_rows_are_hidden_for_a_grey_scan` passes). Notes: the roll-saved message appears in the notices pop-up; the roll-reuse step could not be told apart on two copies of one file. PC step still to do before Task 11.
+
+## Task 10: PC gates and hand check (1 December, PC, at `ba767c2`)
+
+**Gates (PC):** fmt and clippy (`-D warnings`) pass; `git diff --exit-code crates/pe-engine/tests/golden/` gives no output; `cargo test --workspace --no-fail-fast`: **1294 passed, 0 failed, 8 ignored** (Mac 1312/0/14). `many_tiles_during_a_conversion_drag_on_a_small_pool` passed this time.
+
+**Hand check (Billy drove the app from PowerShell; release build in a separate target dir; copy of `64_Bit_HDRi_RAW.tif` in `Desktop\T10check`).** Steps are the 11 in the PLAIN handover.
+- **Pass:** 1 (panel under Film Setup, above Colour Balance; the "absent on a positive" half not run), 2 (swatch, "Film base: estimated"), 3 (live drag, one undo), 4 (typing 0.33 gives 0.35, one undo), 5 (Red Shadows drag stops at -42; back at 0 the picture is pixel-identical to the start: 0 of ~182,000 sampled pixels differ), 7 (off shows the raw negative, on is pixel-identical), 8 (sliders neutral, base kept), 11 (no profile picker in Film Setup).
+- **Step 6, partly:** Auto kept Exposure and Contrast, and after Reset it restored the good picture. On this scan Auto and Detect alone changed nothing (same estimated base), so no undo step was added and "one Cmd+Z step" was not seen. Needs a scan with a measured base.
+- **Step 9, half:** "Saved as this roll's setting" shows as a notice in the notices menu, not as plain top-bar text (the notice count goes 1 to 2). A second scan from the same folder opened at Exposure 0.00. By the code this is as designed (`starting_conversion`, `roll_base`): for ordinary film only the base is handed on, and an estimated base is never replaced; the whole conversion is handed on only for special film. The PLAIN wording ("starts with that setting") is looser than that. Not yet tested with a souped copy.
+- **Step 10, not run:** no grey raw negative on the PC. Switching Film to black-and-white on this 3-channel scan keeps the R/G/B rows (the rule is about 1-channel scans).
+- **For Ste to decide:** Reset on this scan gives a dark blue picture (the stored Auto levels go with it); Auto brings the good picture back. The spec ("sliders neutral, base stays") is met, but it looks alarming. Keep, or make Reset leave Auto's tone and colour points?
+- **Small note:** a second app was already running when the build started, which blocks `cargo build --release` (exe locked); a separate `--target-dir` avoids it.
+
+**Next:** test step 9 with a souped copy; step 10 when a grey raw negative is copied over; then the PC step for Task 10 and Task 11.
