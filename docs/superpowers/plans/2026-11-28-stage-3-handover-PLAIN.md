@@ -248,3 +248,7 @@ You scanned two black-and-white raw negatives into `samples\Raw`: a normal frame
 ### Job 12: two fixes after the hand checks (1 December)
 
 You said yes to both. **1.** Turning the Negative Conversion tick box off now closes the trim handles (nothing is kept). **2.** The Pick base, Black and White eyedroppers now always say something when they can't do their job: "That changes nothing" (you clicked the same border twice), "That click wasn't on the picture", "Couldn't read that point", and so on. This is the likely cause of the silent end on the thin-border Soup scan, but I could not reproduce it exactly, so please try it again there. The Mac has 1,369 tests passing, none failing. Next: the laptop test run on this version.
+
+### What to do on the laptop now (PC step 40, job 12)
+
+Close the app, then ask Billy on the laptop to "do PC step 40 in the stage 3 handover". It fetches the latest version, runs the five checks (formatting, code quality, licences, reference pictures, all tests) and reports. The Mac has 1,369 tests passing; expect about 1,351 on the laptop (a few tests only run on the Mac), none failing. One thing for you to try after: on the copy of the Soup scan, press Pick base and click the thin border a few times. Each click should now say something (or set the base), never do nothing.
