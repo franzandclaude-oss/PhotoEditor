@@ -142,3 +142,5 @@ I ran the hand check myself on the PC with a copy of your 35 mm raw scan. The te
 
 **A question for you:** pressing Reset turns this scan dark blue, because it also throws away what Auto worked out. Pressing Auto brings it back. Should Reset leave Auto's work alone?
 **Next:** your answer on the Reset question above, then job 11, the eyedroppers. The laptop checks for job 10 are already done.
+
+**Reset question answered (1 December):** Ste said leave it as it is. Reset stays as built (decision 219).
