@@ -38,7 +38,7 @@ use crate::photo_state::{EditsStore, OpenOutcome, PhotoState, RebuildId, Rebuild
 use crate::settings_presets::{SettingsPreset, list_presets, preset_folder, save_preset};
 use crate::strip::listing::try_list_scans;
 use crate::strip::thumbs::{Thumb, make_thumb};
-use crate::tools::{PurposeKind, SamplePurpose, ToolUse};
+use crate::tools::{ConversionDropper, PurposeKind, SamplePurpose, ScannerSample, ToolUse};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pe_color::IccProfile;
@@ -399,6 +399,9 @@ pub enum Done {
         seq: u64,
         purpose: SamplePurpose,
         trace: ToneTrace,
+        /// The scanner product (and, for the film base, the border check's
+        /// median) for a conversion eyedropper; `None` for the others.
+        scanner: Option<Box<ScannerSample>>,
     },
     /// Auto's answer for the job asked with the same fields: its result,
     /// or why it could not be worked out.
@@ -719,6 +722,9 @@ struct Histograms {
     running: bool,
 }
 
+/// A median transmission, with the photo and opening it is for.
+type MedianKept = ((PhotoId, u64), [f32; 3]);
+
 /// A sample asked for the curve marker and not yet started.
 struct SampleJob {
     photo: PhotoId,
@@ -798,6 +804,10 @@ struct Shared {
     export_presets: Mutex<Vec<ExportPresetAnswer>>,
     histograms: Mutex<Histograms>,
     markers: Mutex<Markers>,
+    /// The film border's median transmission of the open photo's last
+    /// Auto (or of one worked out for the base eyedropper), with the
+    /// photo and opening it is for (Task 11). Only the newest is kept.
+    median: Mutex<Option<MedianKept>>,
     tiles_rendered: AtomicU64,
     before_tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
@@ -898,6 +908,7 @@ impl Worker {
             export_presets: Mutex::new(Vec::new()),
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
+            median: Mutex::new(None),
             tiles_rendered: AtomicU64::new(0),
             before_tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
@@ -1174,6 +1185,10 @@ impl Worker {
                         let renderer = renderer.upgrade().ok_or("the photo was closed")?;
                         renderer
                             .auto_conversion(&doc, mode, roll_base, align, current.as_deref())
+                            .inspect(|answer| {
+                                *lock(&shared.median) =
+                                    Some(((photo, opening), answer.median_transmission));
+                            })
                             .map(Box::new)
                             .map_err(|err| err.to_string())
                     });
@@ -1733,9 +1748,40 @@ fn make_marker_samples(shared: &Arc<Shared>) {
 fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
     shared.before_job(JobKind::Sample, job.photo).ok()?;
     let renderer = job.renderer.upgrade()?;
-    let trace = renderer
-        .sample(&job.doc, job.level, job.at[0], job.at[1], SAMPLE_RADIUS)
+    let base = job.purpose == SamplePurpose::Conversion(ConversionDropper::Base);
+    // The film base is picked on the whole scan, untrimmed and unturned, at
+    // level 0: the click is a level 0 source pixel (Task 11). The reply is
+    // still for the photo's own document, which is what judges it.
+    let whole;
+    let (doc, level) = if base {
+        whole = Arc::new(EditDoc {
+            geometry: pe_engine::Geometry::default(),
+            ..(*job.doc).clone()
+        });
+        (&whole, 0)
+    } else {
+        (&job.doc, job.level)
+    };
+    let products = renderer
+        .sample_both(doc, level, job.at[0], job.at[1], SAMPLE_RADIUS)
         .ok()?;
+    let scanner = match job.purpose {
+        SamplePurpose::Conversion(_) => {
+            let median = match base {
+                // Never on the window's thread: kept from this opening's
+                // last Auto, or worked out once, by Auto's own measurement
+                // without applying anything.
+                true => median_of(shared, &renderer, &job),
+                false => None,
+            };
+            Some(Box::new(ScannerSample {
+                scanner: products.scanner,
+                conversion: products.conversion,
+                median,
+            }))
+        }
+        _ => None,
+    };
     Some(Done::Sampled {
         photo: job.photo,
         opening: job.opening,
@@ -1744,8 +1790,25 @@ fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
         tool_use: job.tool_use,
         seq: job.seq,
         purpose: job.purpose,
-        trace,
+        trace: products.tone,
+        scanner,
     })
+}
+
+/// The 50th percentile of transmission of the film border check, for the
+/// photo and opening of `job`.
+fn median_of(shared: &Shared, renderer: &Renderer, job: &SampleJob) -> Option<[f32; 3]> {
+    let key = (job.photo, job.opening);
+    if let Some((kept, median)) = *lock(&shared.median)
+        && kept == key
+    {
+        return Some(median);
+    }
+    let answer = renderer
+        .auto_conversion(&job.doc, AutoMode::Start, None, false, None)
+        .ok()?;
+    *lock(&shared.median) = Some((key, answer.median_transmission));
+    Some(answer.median_transmission)
 }
 
 /// The scan's whole-file hash. `None` if the check was stopped.

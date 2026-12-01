@@ -16,8 +16,9 @@ use crate::session::{Action, Effect, Session};
 use crate::view::viewer::ImageClick;
 use pe_engine::encode::{decode, encode_f64};
 use pe_engine::{
-    Curve, Curves, EditDoc, Levels, LevelsChannel, MAX_CURVE_POINTS, Overlay, Tone, ToneTrace,
-    colour::luminance_f32,
+    BALANCE_DENSITY, BASE_MIN, BaseFrom, Conversion, ConversionError, ConversionTrace, Curve,
+    Curves, DENSITY_MAX, EditDoc, Levels, LevelsChannel, MAX_CURVE_POINTS, Overlay, Tone,
+    ToneTrace, colour::luminance_f32,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -48,10 +49,42 @@ pub enum CurveChannel {
     Blue,
 }
 
+/// The conversion's three eyedroppers (Task 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversionDropper {
+    /// Click the film border: the base becomes the square's mean.
+    Base,
+    /// Click what should be black: each channel's black point is set so
+    /// that the sample's `t` is 0.
+    Black,
+    /// The same for white, `t` = 1.
+    White,
+}
+
+/// What a scanner-side sample gives (`Renderer::sample_both`'s scanner
+/// product), with the film-border check's median when it is the film
+/// base that is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScannerSample {
+    /// The mean of the scanner values of the square, one per channel.
+    pub scanner: [f32; 3],
+    /// The conversion's working of `scanner`; `None` when there is no
+    /// conversion plan (it is off).
+    pub conversion: Option<ConversionTrace>,
+    /// The 50th percentile of transmission of the measured area (Auto's
+    /// `median_transmission`), for the base eyedropper's check; `None` if it
+    /// could not be worked out.
+    pub median: Option<[f32; 3]>,
+}
+
 /// What a sample is for, with what was picked when it was asked (S2-M3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SamplePurpose {
     Eyedropper(ToolKind, Eyedropper),
+    /// The Negative Conversion panel's film base, black and white
+    /// eyedroppers (stage 3, Task 11). One of the eyedroppers, so at most
+    /// one is armed (it shares [`PurposeKind::Eyedropper`]).
+    Conversion(ConversionDropper),
     CurveMarker(CurveChannel),
     CurvePoint {
         channel: CurveChannel,
@@ -71,7 +104,7 @@ pub enum PurposeKind {
 impl SamplePurpose {
     pub fn kind(&self) -> PurposeKind {
         match self {
-            SamplePurpose::Eyedropper(..) => PurposeKind::Eyedropper,
+            SamplePurpose::Eyedropper(..) | SamplePurpose::Conversion(_) => PurposeKind::Eyedropper,
             SamplePurpose::CurveMarker(_) => PurposeKind::CurveMarker,
             SamplePurpose::CurvePoint { .. } => PurposeKind::CurvePoint,
         }
@@ -89,7 +122,12 @@ pub struct LiveToolUse {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageTool {
     None,
-    Eyedropper { panel: ToolKind, which: Eyedropper },
+    Eyedropper {
+        panel: ToolKind,
+        which: Eyedropper,
+    },
+    /// The Negative Conversion panel's eyedropper (Task 11).
+    Conversion(ConversionDropper),
     CurvePoint,
 }
 
@@ -185,6 +223,155 @@ pub fn levels_eyedropper(
     }
 }
 
+/// What the conversion eyedroppers say when they turn a point down.
+pub const BLACK_NOT_DARKER: &str =
+    "That point isn't darker than the white point: set the white point first";
+pub const WHITE_NOT_LIGHTER: &str =
+    "That point isn't lighter than the black point: set the black point first";
+pub const CLEARER_THAN_BASE: &str = "That point is clearer than the film base: pick the base again";
+pub const TOO_DENSE: &str = "That point is too dark to be the black point";
+pub const NOT_BORDER: &str = "That isn't film border: it is darker than the border of this scan";
+pub const NO_BORDER_CHECK: &str = "Couldn't check that point against the scan's border. Try again";
+pub const CANT_USE: &str = "That point can't be used for the conversion";
+
+/// Sets the black (or white) point of every channel of `conv` so that the
+/// sample's `t` is 0 (or 1), the balances unchanged and the other end kept.
+/// Refused, changing nothing, where `make_valid` would have to move the
+/// point (the plan's three sentences).
+pub fn conversion_end(
+    conv: &mut Conversion,
+    which: ConversionDropper,
+    trace: &ConversionTrace,
+    channels: usize,
+) -> Result<(), &'static str> {
+    if which == ConversionDropper::Base {
+        return Err(CANT_USE);
+    }
+    let n = channels.clamp(1, 3);
+    if trace.density[..n].iter().any(|d| !d.is_finite()) {
+        return Err(CANT_USE);
+    }
+    // A sample clearer than the base has a density below zero (the read
+    // grid's half step is let through).
+    if trace.density[..n]
+        .iter()
+        .any(|d| (d * 1000.0).round() < 0.0)
+    {
+        return Err(CLEARER_THAN_BASE);
+    }
+    let mut candidate = conv.clone();
+    for c in 0..3 {
+        let d = trace.density[c.min(n - 1)];
+        match which {
+            ConversionDropper::Black => {
+                let balance =
+                    f64::from(candidate.shadow_balance[c]) / 100.0 * f64::from(BALANCE_DENSITY);
+                let stored = d - balance;
+                // Below zero once its balance is taken off: the sample is
+                // clearer than the base allows (f32 noise is let through).
+                if stored < -1.0e-6 {
+                    return Err(CLEARER_THAN_BASE);
+                }
+                let stored = stored.max(0.0) as f32;
+                if stored > DENSITY_MAX {
+                    return Err(TOO_DENSE);
+                }
+                candidate.shadows[c] = stored;
+            }
+            ConversionDropper::White | ConversionDropper::Base => {
+                let balance =
+                    f64::from(candidate.highlight_balance[c]) / 100.0 * f64::from(BALANCE_DENSITY);
+                candidate.highlights[c] = (d - balance) as f32;
+                // The densest sample sits at the reach, and rounding the
+                // stored value to f32 can tip it a last bit past: step it
+                // down (not a move of the point in any sense that shows).
+                let reach = candidate.reachable_density(c);
+                for _ in 0..64 {
+                    if candidate.effective_ends(c).1 <= reach {
+                        break;
+                    }
+                    candidate.highlights[c] = candidate.highlights[c].next_down();
+                }
+            }
+        }
+    }
+    match candidate.validate() {
+        Ok(()) => {
+            *conv = candidate;
+            Ok(())
+        }
+        Err(ConversionError::Span { .. }) => Err(match which {
+            ConversionDropper::Black => BLACK_NOT_DARKER,
+            ConversionDropper::White | ConversionDropper::Base => WHITE_NOT_LIGHTER,
+        }),
+        Err(ConversionError::BlackBelowZero { .. }) => Err(CLEARER_THAN_BASE),
+        Err(_) => Err(CANT_USE),
+    }
+}
+
+/// The film base eyedropper: the base becomes the sample's mean scanner
+/// values, `Picked`, made valid for it (as *Detect* does; a new base moves
+/// what a white can reach). Refused when the sample is darker than the
+/// median of the measured area in any channel.
+pub fn pick_base(
+    conv: &mut Conversion,
+    sample: &ScannerSample,
+    channels: usize,
+) -> Result<(), &'static str> {
+    let n = channels.clamp(1, 3);
+    let median = sample.median.ok_or(NO_BORDER_CHECK)?;
+    if sample.scanner[..n].iter().any(|v| !v.is_finite()) {
+        return Err(CANT_USE);
+    }
+    if (0..n).any(|c| sample.scanner[c] < median[c]) {
+        return Err(NOT_BORDER);
+    }
+    let mut candidate = Conversion {
+        base: std::array::from_fn(|c| sample.scanner[c.min(n - 1)].clamp(BASE_MIN, 1.0)),
+        base_from: BaseFrom::Picked,
+        ..conv.clone()
+    };
+    candidate.make_valid();
+    *conv = candidate;
+    Ok(())
+}
+
+/// What the window does with a conversion eyedropper's sample: the edit it
+/// makes against the document as it is when made, or what the top bar says
+/// about a point that can't be used.
+pub fn handle_conversion_sample(
+    doc: &EditDoc,
+    gray: bool,
+    dropper: ConversionDropper,
+    sample: ScannerSample,
+) -> SampleOutcome {
+    let Some(current) = &doc.conversion else {
+        return SampleOutcome::Nothing;
+    };
+    let n = if gray { 1 } else { 3 };
+    let work = move |conv: &mut Conversion| match dropper {
+        ConversionDropper::Base => pick_base(conv, &sample, n),
+        ConversionDropper::Black | ConversionDropper::White => match &sample.conversion {
+            Some(trace) => conversion_end(conv, dropper, trace, n),
+            None => Err(CANT_USE),
+        },
+    };
+    // Said before the edit is made, from the document as it is.
+    if dropper != ConversionDropper::Base && sample.conversion.is_none() {
+        return SampleOutcome::Nothing;
+    }
+    let mut probe = current.clone();
+    match work(&mut probe) {
+        Err(why) => SampleOutcome::Message(why),
+        Ok(()) => SampleOutcome::Edit(Box::new(move |doc| {
+            // Worked out again on the document it is made on.
+            if let Some(conv) = doc.conversion.as_mut() {
+                let _ = work(conv);
+            }
+        })),
+    }
+}
+
 /// What a current reply to a sample comes to.
 pub enum SampleOutcome {
     /// An edit to make, worked out on the document it is given when it is
@@ -248,6 +435,9 @@ pub fn handle_sample(
                 curves_eyedropper(&mut doc.tone.curves, gray, which, &trace);
             }))
         }
+        // A conversion eyedropper works from the scanner product, not the
+        // tone trace: see `handle_conversion_sample`.
+        SamplePurpose::Conversion(_) => SampleOutcome::Nothing,
         SamplePurpose::CurveMarker(channel) => SampleOutcome::Marker {
             channel,
             input: curve_input(&trace, channel, gray),
@@ -494,6 +684,9 @@ pub fn levels_change_actions(
 pub fn image_tool(uses: &[LiveToolUse], on_image: bool) -> ImageTool {
     match eyedropper_in_use(uses) {
         Some((_, panel, which)) => ImageTool::Eyedropper { panel, which },
+        None if let Some((_, dropper)) = conversion_dropper_in_use(uses) => {
+            ImageTool::Conversion(dropper)
+        }
         None if on_image
             || uses
                 .iter()
@@ -509,6 +702,14 @@ pub fn image_tool(uses: &[LiveToolUse], on_image: bool) -> ImageTool {
 pub fn eyedropper_in_use(uses: &[LiveToolUse]) -> Option<(ToolUse, ToolKind, Eyedropper)> {
     uses.iter().find_map(|used| match used.purpose {
         SamplePurpose::Eyedropper(panel, which) => Some((used.id, panel, which)),
+        _ => None,
+    })
+}
+
+/// The conversion eyedropper in use, if there is one: its use and which.
+pub fn conversion_dropper_in_use(uses: &[LiveToolUse]) -> Option<(ToolUse, ConversionDropper)> {
+    uses.iter().find_map(|used| match used.purpose {
+        SamplePurpose::Conversion(which) => Some((used.id, which)),
         _ => None,
     })
 }
@@ -550,8 +751,12 @@ pub fn take_samples(
 ) -> Taken {
     let mut sampled = Vec::new();
     effects.retain(|effect| match effect {
-        Effect::Sampled { purpose, trace } => {
-            sampled.push((*purpose, *trace));
+        Effect::Sampled {
+            purpose,
+            trace,
+            scanner,
+        } => {
+            sampled.push((*purpose, *trace, scanner.clone()));
             false
         }
         _ => true,
@@ -561,7 +766,7 @@ pub fn take_samples(
         made: Vec::new(),
         selected: None,
     };
-    for (purpose, trace) in sampled {
+    for (purpose, trace, scanner) in sampled {
         let (doc, gray) = {
             let view = session.view();
             let Some(photo) = &view.photo else {
@@ -572,12 +777,28 @@ pub fn take_samples(
                 photo.scan.level0.channels == 1,
             )
         };
-        match handle_sample(&doc, gray, purpose, trace) {
+        let outcome = match (purpose, scanner) {
+            (SamplePurpose::Conversion(dropper), Some(scanner)) => {
+                handle_conversion_sample(&doc, gray, dropper, *scanner)
+            }
+            (SamplePurpose::Conversion(_), None) => SampleOutcome::Nothing,
+            _ => handle_sample(&doc, gray, purpose, trace),
+        };
+        // The film base is picked once: the click's reply, taken or turned
+        // down, puts the trimmed view back (the use ends).
+        let one_shot = purpose == SamplePurpose::Conversion(ConversionDropper::Base);
+        match outcome {
             SampleOutcome::Edit(edit) => {
                 taken.note = NoteChange::Clear;
                 effects.extend(session.act(Action::Edit(edit), now));
             }
-            SampleOutcome::Message(why) => taken.note = NoteChange::Say(why),
+            SampleOutcome::Message(why) => match purpose {
+                // The top bar says it, not the note under a panel's buttons.
+                SamplePurpose::Conversion(_) => {
+                    effects.extend(session.act(Action::Refused(why), now));
+                }
+                _ => taken.note = NoteChange::Say(why),
+            },
             SampleOutcome::Marker { channel, input } => {
                 curve.reading = Some((channel, input));
             }
@@ -608,6 +829,18 @@ pub fn take_samples(
                 curve.hold(token, grab.index, start_out);
             }
             SampleOutcome::Nothing => {}
+        }
+        if one_shot {
+            let live = session.view().photo.and_then(|photo| {
+                photo
+                    .tool_uses
+                    .iter()
+                    .find(|used| used.purpose == purpose)
+                    .map(|used| used.id)
+            });
+            if let Some(id) = live {
+                effects.extend(session.act(Action::EndToolUse(id), now));
+            }
         }
     }
     taken

@@ -73,7 +73,7 @@ fn sampled(w: &World) -> Vec<(SamplePurpose, ToneTrace)> {
     w.effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Sampled { purpose, trace } => Some((*purpose, *trace)),
+            Effect::Sampled { purpose, trace, .. } => Some((*purpose, *trace)),
             _ => None,
         })
         .collect()

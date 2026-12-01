@@ -530,3 +530,60 @@ fn a_typed_exposure_is_rounded_to_the_nearest_step() {
         assert!((got - want).abs() < 1e-5, "{typed}: {got}");
     }
 }
+
+/// Task 11, in the window: the base button shows the whole scan (the trim
+/// cut the border away), a real click on the border picks the base, the
+/// trimmed view comes back, and the trim is as it was.
+#[test]
+fn the_base_button_shows_the_whole_scan_and_a_click_on_the_border_picks_it() {
+    let mut w = Window::with_raw_negative(3);
+    let trim = Trim {
+        x0: 40,
+        y0: 40,
+        x1: 120,
+        y1: 110,
+    };
+    w.app.session.act(
+        Action::Edit(Box::new(move |doc: &mut EditDoc| {
+            doc.geometry.trim = Some(trim);
+            let c = doc.conversion.as_mut().unwrap();
+            c.base = [0.9; 3];
+            c.base_from = BaseFrom::Default;
+            c.make_valid();
+        })),
+        Instant::now(),
+    );
+    w.run(Vec::new());
+    w.run(Vec::new());
+    assert!(!w.app.viewer.shows_whole_scan());
+    w.click_in_panel("Pick base");
+    w.run(Vec::new());
+    w.run(Vec::new());
+    assert!(w.app.viewer.shows_whole_scan(), "the whole scan is on show");
+    // A pixel of the left border, which the trim has cut away.
+    let at = w.app.viewer.screen_of([8.5, 60.5]).expect("drawn");
+    w.click(at);
+    for _ in 0..200 {
+        if w.conversion().base_from == BaseFrom::Picked {
+            break;
+        }
+        w.run(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let c = w.conversion();
+    assert_eq!(c.base_from, BaseFrom::Picked);
+    assert!((c.base[0] - 0.3).abs() < 0.01, "{:?}", c.base);
+    w.run(Vec::new());
+    w.run(Vec::new());
+    assert!(!w.app.viewer.shows_whole_scan(), "the trimmed view is back");
+    let view = w.app.session.view();
+    let photo = view.photo.unwrap();
+    assert_eq!(photo.state.doc().geometry.trim, Some(trim));
+    assert!(
+        photo
+            .tool_uses
+            .iter()
+            .all(|used| !matches!(used.purpose, SamplePurpose::Conversion(_))),
+        "the pick is done"
+    );
+}

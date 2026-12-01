@@ -6,10 +6,11 @@
 use crate::before_after::{Compare, Shown, Stream, before_use, sides};
 use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
-use crate::tools::ImageTool;
+use crate::tools::{ConversionDropper, ImageTool};
 use crate::view::gpu_tiles::TextureAlloc;
 use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
+use crate::view::whole_scan::WholeScanView;
 use crate::worker::{TileFailure, Worker};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Stroke, pos2, vec2,
@@ -222,6 +223,28 @@ pub struct ImageClick {
     pub at: [u32; 2],
 }
 
+/// The level 0 source pixel (unturned) under `screen`, for a scan of `scan`
+/// pixels shown under `geometry`; none when the press is not on the
+/// picture. With a geometry that has no trim, this is the pixel of the
+/// whole scan, border and all (the film base eyedropper, Task 11).
+pub fn source_under(
+    t: &ViewTransform,
+    screen: [f32; 2],
+    scan: [u32; 2],
+    geometry: &Geometry,
+) -> Option<[u32; 2]> {
+    let scan = (scan[0], scan[1]);
+    let placed0 = geometry.placed(scan, 0, scan);
+    let (image_w, image_h) = placed0.output_size();
+    let [x, y] = t.image_at(screen);
+    let inside = |v: f32, size: u32| v >= 0.0 && v < size as f32;
+    if !inside(x, image_w) || !inside(y, image_h) {
+        return None;
+    }
+    let (sx, sy) = placed0.source_of(x as u32, y as u32);
+    Some([sx, sy])
+}
+
 /// The pixel of `level` under `screen` (physical pixels of the viewport),
 /// for a scan of `scan` pixels at level 0 shown under `geometry` (the kept
 /// part, turned); none when the press is not on the picture. The pixel is
@@ -418,6 +441,12 @@ pub struct Viewer {
     /// resets it here; another photo, version or layout is dropped by the
     /// tile view itself when it next sees the kept stream.
     before_kept: bool,
+    /// The whole scan, untrimmed, while the film base eyedropper is armed
+    /// (Task 11).
+    whole: WholeScanView,
+    /// Where the picture was drawn in the last frame, in points, and the
+    /// points' scale (for tests that point at the picture).
+    last_rect: Option<(Rect, f32)>,
 }
 
 impl Viewer {
@@ -433,7 +462,27 @@ impl Viewer {
             histograms: HistogramAsk::default(),
             compare: Compare::default(),
             before_kept: false,
+            whole: WholeScanView::default(),
+            last_rect: None,
         }
+    }
+
+    /// Where `image` (a point of the picture on show, in level 0 pixels,
+    /// turned) is on screen, in points, as of the last frame.
+    #[doc(hidden)]
+    pub fn screen_of(&self, image: [f32; 2]) -> Option<egui::Pos2> {
+        let (rect, ppp) = self.last_rect?;
+        let t = self.placement.transform?;
+        Some(pos2(
+            rect.min.x + (t.offset[0] + image[0] * t.zoom) / ppp,
+            rect.min.y + (t.offset[1] + image[1] * t.zoom) / ppp,
+        ))
+    }
+
+    /// Whether the whole-scan view is in use.
+    #[doc(hidden)]
+    pub fn shows_whole_scan(&self) -> bool {
+        self.whole.is_kept()
     }
 
     /// Whether the before-and-after split view is open.
@@ -534,7 +583,17 @@ impl Viewer {
         if viewport[0] < 1.0 || viewport[1] < 1.0 {
             return ViewerOutput::default();
         }
-        let doc = photo.state.doc();
+        // The film base eyedropper shows the whole scan, untrimmed, by the
+        // kept whole-scan view; the saved trim never changes.
+        let whole_scan = matches!(tool, ImageTool::Conversion(ConversionDropper::Base));
+        let whole_doc = match whole_scan {
+            true => Some(self.whole.get(photo.state.doc())),
+            false => {
+                self.whole.release();
+                None
+            }
+        };
+        let doc: &Arc<EditDoc> = whole_doc.as_ref().unwrap_or(photo.state.doc());
         let renderer = photo.renderer;
         let (w, h) = renderer.output_size(doc, 0);
         let image = [w, h];
@@ -631,7 +690,11 @@ impl Viewer {
         let visible = |level: u8| visible_tiles(renderer, doc, &t, viewport, level);
         let view_moved = self.last_view != Some((t, viewport));
         self.last_view = Some((t, viewport));
-        let shown = self.compare.shown(held);
+        // Before and after are never drawn under different layouts.
+        let shown = match whole_scan {
+            true => Shown::After,
+            false => self.compare.shown(held),
+        };
         let before = before_use(shown, &mut self.before_kept);
         let outcome = self.tiles.frame(
             &FrameInput {
@@ -662,6 +725,8 @@ impl Viewer {
         let wanted = self
             .histograms
             .after_frame(&outcome, doc)
+            // The whole scan's histogram is not the photo's.
+            .filter(|_| !whole_scan)
             .map(|doc| HistogramFor {
                 photo: photo.state.photo,
                 opening: photo.generation,
@@ -775,12 +840,54 @@ impl Viewer {
             );
         }
         self.placement.transform = Some(t);
+        self.last_rect = Some((rect, ppp));
+
+        // The trim, as a dimmed outline on the whole scan.
+        if whole_scan && let Some(trim) = photo.state.doc().geometry.trim {
+            let (sw, sh) = (photo.scan.level0.width, photo.scan.level0.height);
+            let a = doc.geometry.output_of(trim.x0, trim.y0, sw, sh);
+            let b = doc.geometry.output_of(
+                trim.x1.saturating_sub(1),
+                trim.y1.saturating_sub(1),
+                sw,
+                sh,
+            );
+            let (x0, x1) = (a.0.min(b.0) as f32, a.0.max(b.0) as f32 + 1.0);
+            let (y0, y1) = (a.1.min(b.1) as f32, a.1.max(b.1) as f32 + 1.0);
+            let at = |i: usize, v: f32| t.offset[i] + v * t.zoom;
+            let inner = to_points([at(0, x0), at(1, y0), at(0, x1), at(1, y1)]);
+            let dim = Color32::from_black_alpha(130);
+            for part in [
+                Rect::from_min_max(rect.min, pos2(rect.max.x, inner.min.y)),
+                Rect::from_min_max(pos2(rect.min.x, inner.max.y), rect.max),
+                Rect::from_min_max(
+                    pos2(rect.min.x, inner.min.y),
+                    pos2(inner.min.x, inner.max.y),
+                ),
+                Rect::from_min_max(
+                    pos2(inner.max.x, inner.min.y),
+                    pos2(rect.max.x, inner.max.y),
+                ),
+            ] {
+                let part = part.intersect(rect);
+                if part.is_positive() {
+                    painter.rect_filled(part, 0.0, dim);
+                }
+            }
+            painter.rect_stroke(
+                inner,
+                0.0,
+                Stroke::new(1.5, Color32::from_white_alpha(220)),
+                egui::StrokeKind::Middle,
+            );
+        }
 
         // An image tool in use (an eyedropper, or the on-image curve point):
         // the cursor says so, and a press on the photo asks for a sample
         // there. Whatever the tool, the pixel under the pointer is told, for
         // the curve marker (Task 14).
         let mut click = None;
+        let mut click_source = None;
         let mut hover = None;
         // Only the after picture takes them: not while `\` is held, not on
         // the before side of the split, nor on its divider.
@@ -793,10 +900,14 @@ impl Viewer {
             let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
             let scan = [photo.scan.level0.width, photo.scan.level0.height];
             let under = click_on_image(&t, screen, scan, &doc.geometry, level_for(t.zoom, levels));
-            if matches!(tool, ImageTool::Eyedropper { .. } | ImageTool::CurvePoint) {
+            if matches!(
+                tool,
+                ImageTool::Eyedropper { .. } | ImageTool::Conversion(_) | ImageTool::CurvePoint
+            ) {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
                     click = under;
+                    click_source = source_under(&t, screen, scan, &doc.geometry);
                 }
             }
             hover = under;
@@ -807,6 +918,7 @@ impl Viewer {
         ViewerOutput {
             wanted,
             click,
+            click_source,
             hover,
             span,
         }
@@ -829,6 +941,9 @@ pub struct ViewerOutput {
     pub wanted: Option<HistogramFor>,
     /// Where the photo was pressed for an image tool.
     pub click: Option<ImageClick>,
+    /// The level 0 source pixel (unturned) of `click`: the film base
+    /// eyedropper's, which is placed in the whole scan.
+    pub click_source: Option<[u32; 2]>,
     /// The pixel under the pointer, when it is over the photo (not while
     /// Space is held, which pans).
     pub hover: Option<ImageClick>,
@@ -1095,6 +1210,47 @@ mod tests {
     /// holds the clicked scan pixel (the nearest kept one where the level
     /// rounds the trim inward), in the level's own trimmed picture; and
     /// nothing outside the trimmed picture, though still on the scan.
+    /// The film base eyedropper's click, on the whole scan, at every turn:
+    /// the level 0 source pixel under the pointer, whatever the turn, even
+    /// where a trim would have cut it away.
+    #[test]
+    fn a_press_on_the_whole_scan_gives_the_source_pixel_at_every_turn() {
+        for (src_w, src_h) in [(7u32, 5u32), (6, 4), (160, 128)] {
+            for turns in 0..4u8 {
+                let geometry = Geometry {
+                    quarter_turns: turns,
+                    trim: None,
+                };
+                let (out_w, out_h) = geometry.output_size(src_w, src_h);
+                let t = ViewTransform::actual_pixels([out_w, out_h], [900.0, 700.0]);
+                for sy in 0..src_h {
+                    for sx in 0..src_w {
+                        let (ox, oy) = geometry.output_of(sx, sy, src_w, src_h);
+                        let screen = [
+                            t.offset[0] + (ox as f32 + 0.5) * t.zoom,
+                            t.offset[1] + (oy as f32 + 0.5) * t.zoom,
+                        ];
+                        assert_eq!(
+                            source_under(&t, screen, [src_w, src_h], &geometry),
+                            Some([sx, sy]),
+                            "turn {turns} pixel {sx},{sy}"
+                        );
+                    }
+                }
+                // Off the picture is nothing.
+                assert_eq!(
+                    source_under(
+                        &t,
+                        [t.offset[0] - 1.0, t.offset[1]],
+                        [src_w, src_h],
+                        &geometry
+                    ),
+                    None
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_press_with_a_trim_gives_the_level_pixel_inside_the_trimmed_picture() {
         let scan = (137u32, 111u32);

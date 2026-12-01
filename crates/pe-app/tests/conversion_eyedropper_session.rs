@@ -1,0 +1,256 @@
+//! The conversion eyedroppers through a real `Session` and the real
+//! worker (stage 3, Task 11): the film base reaches the border outside the
+//! trim, the picture is refused, and a late reply never makes an edit
+//! (the rules of stage 2's image tools, S2-M3 and S2-M3-R1).
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::*;
+use pe_app::session::{Action, Effect, Refusal};
+use pe_app::tools::{
+    ConversionDropper, CurveTools, NOT_BORDER, SamplePurpose, ToolUse, take_samples as take_now,
+};
+use pe_app::worker::JobKind;
+use pe_engine::{BaseFrom, Conversion, EditDoc, Trim};
+
+const BASE: SamplePurpose = SamplePurpose::Conversion(ConversionDropper::Base);
+const BLACK: SamplePurpose = SamplePurpose::Conversion(ConversionDropper::Black);
+const WHITE: SamplePurpose = SamplePurpose::Conversion(ConversionDropper::White);
+const FILM_BASE: [f32; 3] = [0.3, 0.15, 0.056];
+
+/// A 160 x 128 raw negative with a 28 pixel film border, open and
+/// converted.
+fn open_negative() -> World {
+    let mut w = World::new();
+    let spec = pe_testkit::NegSpec {
+        border: [28; 4],
+        ..pe_testkit::NegSpec::new(160, 128, FILM_BASE)
+    };
+    let path = w.scans().join("neg.tif");
+    pe_testkit::negative_to_file(&spec, &path).unwrap();
+    w.open(&path);
+    w.settle("Auto's answer", |w| {
+        let view = w.session.view();
+        view.photo
+            .is_some_and(|p| p.state.doc().conversion.is_some() && p.working.is_none())
+    });
+    w
+}
+
+fn conversion(w: &World) -> Conversion {
+    w.state().doc().conversion.clone().unwrap()
+}
+
+fn uses(w: &World) -> Vec<(ToolUse, SamplePurpose)> {
+    w.session
+        .view()
+        .photo
+        .map(|p| p.tool_uses.iter().map(|u| (u.id, u.purpose)).collect())
+        .unwrap_or_default()
+}
+
+fn begin(w: &mut World, purpose: SamplePurpose) -> ToolUse {
+    w.act(Action::BeginToolUse(purpose));
+    uses(w)
+        .into_iter()
+        .find(|(_, p)| *p == purpose)
+        .unwrap_or_else(|| panic!("{purpose:?} did not begin"))
+        .0
+}
+
+/// A press at the level-0 source pixel `at`.
+fn ask(w: &mut World, tool_use: ToolUse, purpose: SamplePurpose, at: [u32; 2]) {
+    w.act(Action::Sample {
+        tool_use,
+        purpose,
+        level: 0,
+        at,
+    });
+}
+
+fn wait_replies(w: &mut World, n: u64) {
+    w.settle("a sample's reply", |w| w.session.sample_results() >= n);
+}
+
+/// What the window does with the replies that came (its own code).
+fn take(w: &mut World) {
+    take_now(
+        &mut w.session,
+        &mut w.effects,
+        w.now,
+        &mut CurveTools::default(),
+    );
+}
+
+fn sampled(w: &World) -> usize {
+    w.effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Sampled { .. }))
+        .count()
+}
+
+/// One whole click: arm, press, wait for the reply, take it. Gives what
+/// the top bar says, if anything.
+fn click(w: &mut World, purpose: SamplePurpose, at: [u32; 2]) -> Option<Refusal> {
+    let results = w.session.sample_results();
+    let tool = begin(w, purpose);
+    ask(w, tool, purpose, at);
+    wait_replies(w, results + 1);
+    take(w);
+    w.session.view().refusal
+}
+
+fn near(a: [f32; 3], b: [f32; 3], tolerance: f32) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance * y)
+}
+
+fn set_conversion_base_elsewhere(w: &mut World) {
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        let c = doc.conversion.as_mut().unwrap();
+        c.base = [0.9, 0.9, 0.9];
+        c.base_from = BaseFrom::Default;
+        c.make_valid();
+    })));
+}
+
+#[test]
+fn the_base_eyedropper_reaches_the_border_outside_the_trim() {
+    for turns in 0..4u8 {
+        let mut w = open_negative();
+        set_conversion_base_elsewhere(&mut w);
+        // A trim that cuts the border away.
+        let trim = Trim {
+            x0: 40,
+            y0: 40,
+            x1: 120,
+            y1: 110,
+        };
+        w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+            doc.geometry.trim = Some(trim);
+            doc.geometry.quarter_turns = turns;
+        })));
+        // The border, in level 0 source pixels (unturned): its left edge.
+        let said = click(&mut w, BASE, [8, 60]);
+        assert_eq!(said, None, "turn {turns}");
+        let c = conversion(&w);
+        assert_eq!(c.base_from, BaseFrom::Picked, "turn {turns}");
+        assert!(near(c.base, FILM_BASE, 0.03), "turn {turns}: {:?}", c.base);
+        let doc = w.state().doc();
+        assert_eq!(doc.geometry.trim, Some(trim), "the trim never changes");
+        assert_eq!(doc.geometry.quarter_turns, turns);
+    }
+}
+
+#[test]
+fn the_base_eyedropper_refuses_the_picture() {
+    let mut w = open_negative();
+    let mut refused = 0;
+    for y in (40..90).step_by(10) {
+        for x in (40..120).step_by(10) {
+            let before = (**w.state().doc()).clone();
+            let said = click(&mut w, BASE, [x, y]);
+            if said == Some(Refusal::Dropper(NOT_BORDER)) {
+                refused += 1;
+                assert_eq!(**w.state().doc(), before, "nothing changed at {x},{y}");
+            }
+        }
+    }
+    assert!(refused > 0, "some of the picture is darker than its median");
+}
+
+#[test]
+fn a_base_sample_after_a_switch_makes_no_edit() {
+    let mut w = open_negative();
+    set_conversion_base_elsewhere(&mut w);
+    let tool = begin(&mut w, BASE);
+    w.jobs.hold(JobKind::Sample);
+    ask(&mut w, tool, BASE, [8, 60]);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    w.act(Action::AddVersion("second".into()));
+    assert!(uses(&w).is_empty(), "the switch ended the use");
+    let before = (**w.state().doc()).clone();
+    w.jobs.release(JobKind::Sample);
+    w.pump_for(300);
+    take(&mut w);
+    assert_eq!(**w.state().doc(), before, "the late sample made no edit");
+    assert_eq!(sampled(&w), 0);
+}
+
+#[test]
+fn a_base_eyedropper_click_completes_after_release() {
+    let mut w = open_negative();
+    set_conversion_base_elsewhere(&mut w);
+    let before = conversion(&w);
+    let tool = begin(&mut w, BASE);
+    w.jobs.hold(JobKind::Sample);
+    ask(&mut w, tool, BASE, [8, 60]);
+    w.settle("the sample to start", |w| {
+        w.jobs.waiting(JobKind::Sample) == 1
+    });
+    w.pump_for(30);
+    assert_eq!(conversion(&w), before, "nothing yet");
+    w.jobs.release(JobKind::Sample);
+    wait_replies(&mut w, 1);
+    take(&mut w);
+    assert_eq!(conversion(&w).base_from, BaseFrom::Picked);
+    // The pick is done: the use ended, so the trimmed view comes back.
+    assert!(uses(&w).is_empty());
+    // One undo step.
+    w.act(Action::Undo);
+    assert_eq!(conversion(&w), before);
+}
+
+#[test]
+fn the_eyedroppers_are_off_while_auto_works() {
+    let mut w = open_negative();
+    // One armed when Auto is pressed is put down.
+    let _tool = begin(&mut w, BLACK);
+    w.jobs.hold(JobKind::Auto);
+    w.act(Action::AutoAgain);
+    assert!(
+        uses(&w)
+            .iter()
+            .all(|(_, p)| !matches!(p, SamplePurpose::Conversion(_))),
+        "Auto put the eyedropper down"
+    );
+    // None can be armed while it works.
+    for purpose in [BASE, BLACK, WHITE] {
+        w.act(Action::BeginToolUse(purpose));
+        assert!(uses(&w).is_empty(), "{purpose:?} armed during Auto");
+    }
+    assert_eq!(w.session.view().refusal, Some(Refusal::Working));
+    w.jobs.release(JobKind::Auto);
+}
+
+#[test]
+fn a_black_or_white_click_is_one_undo_step_or_is_turned_down() {
+    let mut w = open_negative();
+    let start = conversion(&w);
+    for purpose in [BLACK, WHITE] {
+        let mut made = 0;
+        for y in (40..90).step_by(25) {
+            for x in (40..120).step_by(20) {
+                let before = conversion(&w);
+                let said = click(&mut w, purpose, [x, y]);
+                let after = conversion(&w);
+                assert!(
+                    after.validate().is_ok(),
+                    "{purpose:?} at {x},{y}: {after:?}"
+                );
+                if after != before {
+                    made += 1;
+                    w.act(Action::Undo);
+                    assert_eq!(conversion(&w), before, "one Undo takes it back");
+                } else {
+                    assert!(matches!(said, Some(Refusal::Dropper(_)) | None), "{said:?}");
+                }
+            }
+        }
+        assert!(made > 0, "{purpose:?} set something somewhere");
+    }
+    assert_eq!(conversion(&w), start, "every pick was undone");
+}

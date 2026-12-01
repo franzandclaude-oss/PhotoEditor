@@ -1,8 +1,8 @@
 //! The Negative Conversion panel (stage 3, Task 10): the film base and
 //! where it came from, *Detect* and *Auto*, exposure, contrast, and the
 //! shadow and highlight balances. Drawn for a raw negative only, after Film
-//! Setup. The film-base, black and white eyedroppers (Task 11), *Trim…*
-//! (Task 12) and the film stock (Task 13) are not here yet.
+//! Setup, with the film-base, black and white eyedroppers (Task 11).
+//! *Trim…* (Task 12) and the film stock (Task 13) are not here yet.
 
 use crate::drag::{DragDriver, DragToken};
 use crate::panels::slider::{
@@ -10,6 +10,7 @@ use crate::panels::slider::{
 };
 use crate::panels::tool_panel::{PanelChange, ToolPanel, tool_panel_with};
 use crate::session::Action;
+use crate::tools::ConversionDropper;
 use eframe::egui::{self, Color32, Ui};
 use pe_engine::{BaseFrom, Conversion, EditDoc};
 
@@ -58,6 +59,9 @@ pub enum ConversionChange {
     /// *Use for this roll*: store this conversion as the folder's roll
     /// setting.
     UseForRoll,
+    /// An eyedropper button (Task 11): to use it, or to put it down. The
+    /// window knows which is in use.
+    Eyedropper(ConversionDropper),
 }
 
 /// What the panel shows, read from the open photo.
@@ -69,6 +73,8 @@ pub struct ConversionView<'a> {
     pub working: bool,
     /// There is no conversion and nothing is working on one.
     pub unconverted: bool,
+    /// The eyedropper in use, drawn pressed in (Task 11).
+    pub dropper: Option<ConversionDropper>,
 }
 
 const RED: [Color32; 3] = [
@@ -159,6 +165,21 @@ fn event_of(
     }
 }
 
+/// One eyedropper button: pressed in while it is the one in use.
+fn dropper_button(
+    ui: &mut Ui,
+    view: &ConversionView,
+    which: ConversionDropper,
+    label: &str,
+    hint: &str,
+    change: &mut Option<ConversionChange>,
+) {
+    let button = egui::Button::new(label).selected(view.dropper == Some(which));
+    if ui.add(button).on_hover_text(hint).clicked() {
+        *change = Some(ConversionChange::Eyedropper(which));
+    }
+}
+
 /// The panel's body.
 pub fn conversion_ui(ui: &mut Ui, view: &ConversionView) -> Option<ConversionChange> {
     let mut change = None;
@@ -169,6 +190,14 @@ pub fn conversion_ui(ui: &mut Ui, view: &ConversionView) -> Option<ConversionCha
         ui.label(format!("Film base: {}", source_label(c.base_from)));
     });
     ui.horizontal(|ui| {
+        dropper_button(
+            ui,
+            view,
+            ConversionDropper::Base,
+            "Pick base",
+            "Click the film border (it shows the whole scan). Esc puts it down.",
+            &mut change,
+        );
         if ui
             .button("Detect")
             .on_hover_text("Read the film base from the border again (the base only)")
@@ -225,6 +254,29 @@ pub fn conversion_ui(ui: &mut Ui, view: &ConversionView) -> Option<ConversionCha
             }
         }
     }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(c.on, |ui| {
+            dropper_button(
+                ui,
+                view,
+                ConversionDropper::Black,
+                "Black",
+                "Click what should be black. Sets the black point, before contrast and \
+                 exposure. Esc puts it down.",
+                &mut change,
+            );
+            dropper_button(
+                ui,
+                view,
+                ConversionDropper::White,
+                "White",
+                "Click what should be white. Sets the white point, before exposure. \
+                 Esc puts it down.",
+                &mut change,
+            );
+        });
+    });
     ui.add_space(6.0);
     if ui
         .button("Use for this roll")
@@ -306,6 +358,8 @@ pub fn conversion_change_actions(
         ConversionChange::Auto => vec![Action::AutoAgain],
         ConversionChange::Detect => vec![Action::DetectBase],
         ConversionChange::UseForRoll => vec![Action::UseForRoll],
+        // The window takes the eyedropper buttons itself.
+        ConversionChange::Eyedropper(_) => Vec::new(),
     }
 }
 
@@ -605,6 +659,7 @@ mod tests {
                 gray: false,
                 working,
                 unconverted,
+                dropper: None,
             };
             let mut panel = ToolPanel {
                 title: TITLE,

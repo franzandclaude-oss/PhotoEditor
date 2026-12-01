@@ -34,7 +34,7 @@ use crate::photo_state::{
 };
 use crate::save_queue::{PreviewSource, QueueStatus, SaveAck, SaveFailure, SaveQueue};
 use crate::settings_presets::{Group, GroupValues};
-use crate::tools::{LiveToolUse, SamplePurpose, ToolUse};
+use crate::tools::{LiveToolUse, SamplePurpose, ScannerSample, ToolUse};
 use crate::worker::{Done, ExportFailure, Job, LoadedPhoto, PhotoId, VerifyFailure, Worker};
 use pe_color::IccProfile;
 use pe_engine::{
@@ -89,6 +89,10 @@ pub enum Action {
         level: u8,
         at: [u32; 2],
     },
+    /// A conversion eyedropper turned a point down: say why on the top bar
+    /// (Task 11). Not an edit; the news stays until the user does
+    /// something else.
+    Refused(&'static str),
     Undo,
     Redo,
     AddVersion(String),
@@ -245,6 +249,7 @@ impl fmt::Debug for Action {
             Action::EndToolUse(_) => "EndToolUse",
             Action::EndImageTools => "EndImageTools",
             Action::Sample { .. } => "Sample",
+            Action::Refused(_) => "Refused",
             Action::Undo => "Undo",
             Action::Redo => "Redo",
             Action::AddVersion(_) => "AddVersion",
@@ -303,6 +308,8 @@ pub enum Effect {
     Sampled {
         purpose: SamplePurpose,
         trace: ToneTrace,
+        /// The scanner product, for the conversion eyedroppers.
+        scanner: Option<Box<ScannerSample>>,
     },
 }
 
@@ -366,6 +373,8 @@ pub enum Refusal {
     TooLarge,
     /// Auto is working out the conversion: edits wait (Task 8, call C10).
     Working,
+    /// A conversion eyedropper turned a point down, and says why (Task 11).
+    Dropper(&'static str),
 }
 
 /// Something the user is told above the picture.
@@ -792,6 +801,7 @@ struct PendingSample {
     seq: u64,
     purpose: SamplePurpose,
     trace: ToneTrace,
+    scanner: Option<Box<ScannerSample>>,
 }
 
 /// A profile file the user chose, being read. Its result is used only if
@@ -1131,7 +1141,10 @@ impl Session {
         // samples follow the pointer and are not that (Task 14).
         if !matches!(
             action,
-            Action::BeginToolUse(_) | Action::EndToolUse(_) | Action::Sample { .. }
+            Action::BeginToolUse(_)
+                | Action::EndToolUse(_)
+                | Action::Sample { .. }
+                | Action::Refused(_)
         ) {
             self.refusal = None;
         }
@@ -1342,6 +1355,7 @@ impl Session {
                     });
                 }
             }
+            Action::Refused(why) => self.refusal = Some(Refusal::Dropper(why)),
             Action::EndToolUse(id) => {
                 if let Some(photo) = &mut self.open {
                     photo.tool_uses.retain(|used| used.live.id != id);
@@ -1620,6 +1634,7 @@ impl Session {
             .map(|reply| Effect::Sampled {
                 purpose: reply.purpose,
                 trace: reply.trace,
+                scanner: reply.scanner,
             })
             .collect()
     }
@@ -2355,6 +2370,7 @@ impl Session {
                 seq,
                 purpose,
                 trace,
+                scanner,
             } => {
                 self.sample_results += 1;
                 self.sampled.push(PendingSample {
@@ -2366,6 +2382,7 @@ impl Session {
                     seq,
                     purpose,
                     trace,
+                    scanner,
                 });
             }
             Done::Auto {
@@ -2785,6 +2802,13 @@ impl Session {
                 current,
                 renderer: Arc::downgrade(&photo.renderer),
             });
+        }
+        // The conversion eyedroppers are off while Auto works (Task 11): one
+        // armed when it starts is put down.
+        if photo.starting.is_some() {
+            photo
+                .tool_uses
+                .retain(|used| !matches!(used.live.purpose, SamplePurpose::Conversion(_)));
         }
         photo
             .state

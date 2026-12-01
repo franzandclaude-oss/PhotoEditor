@@ -22,7 +22,8 @@ use crate::panels::bw_toning::{
     toning_change_actions, toning_header_edit, toning_offered, toning_panel,
 };
 use crate::panels::conversion::{
-    ConversionView, conversion_change_actions, conversion_header_edit, conversion_panel,
+    ConversionChange, ConversionView, conversion_change_actions, conversion_header_edit,
+    conversion_panel,
 };
 use crate::panels::curves::{
     CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
@@ -49,8 +50,9 @@ use crate::shortcuts::{Command, PanelTarget, take_commands_while};
 use crate::strip::listing::neighbour;
 use crate::strip::ui::{RELIST_EVERY, Strip};
 use crate::tools::{
-    self, ClippingControl, CurveTools, NoteChange, SamplePurpose, ToolUse, escape_actions,
-    eyedropper_in_use, image_tool, levels_change_actions,
+    self, ClippingControl, ConversionDropper, CurveTools, NoteChange, SamplePurpose, ToolUse,
+    conversion_dropper_in_use, escape_actions, eyedropper_in_use, image_tool,
+    levels_change_actions,
 };
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, ViewOptions, Viewer};
@@ -192,6 +194,7 @@ fn refusal_text(refusal: Refusal) -> &'static str {
         Refusal::NotNow => "That can't be done right now.",
         Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
         Refusal::Working => "Working out the conversion. Wait a moment, then try again.",
+        Refusal::Dropper(why) => why,
     }
 }
 
@@ -645,6 +648,7 @@ impl PhotoEditorApp {
         let mut histogram_change = None;
         let mut settings_changes: Vec<SettingsChange> = Vec::new();
         let eyedropper_use: Option<(ToolUse, ToolKind, Eyedropper)>;
+        let conversion_use: Option<(ToolUse, ConversionDropper)>;
         {
             let session = self.session.view();
             let Some(photo) = &session.photo else {
@@ -676,6 +680,7 @@ impl PhotoEditorApp {
             let levels_graph = levels_shown.map(|now| now.histogram);
             let levels_graph_current = levels_shown.is_none_or(|now| now.current);
             eyedropper_use = eyedropper_in_use(&photo.tool_uses);
+            conversion_use = conversion_dropper_in_use(&photo.tool_uses);
             // *On image* goes down, as the eyedroppers do, with Curves
             // switched off (an Undo, say) or another photo or version.
             self.curve_tools.keep_armed(
@@ -788,6 +793,7 @@ impl PhotoEditorApp {
                                         working: photo.working.is_some(),
                                         unconverted: photo.working.is_none()
                                             && doc.conversion.is_none(),
+                                        dropper: conversion_use.map(|(_, which)| which),
                                     };
                                     (conversion_header, conversion_change) =
                                         conversion_panel(ui, conversion_open, &view);
@@ -899,7 +905,9 @@ impl PhotoEditorApp {
         if let Some(change) = conversion_header {
             self.conversion_header(change, effects);
         }
-        if let Some(change) = conversion_change {
+        if let Some(ConversionChange::Eyedropper(which)) = conversion_change {
+            self.conversion_dropper_button(which, conversion_use, effects);
+        } else if let Some(change) = conversion_change {
             let actions =
                 conversion_change_actions(change, &mut self.drag, || self.session.drag_token());
             for action in actions {
@@ -1048,6 +1056,16 @@ impl PhotoEditorApp {
                 {
                     self.act(Action::EndToolUse(used), effects);
                 }
+                let conversion = self
+                    .session
+                    .view()
+                    .photo
+                    .and_then(|photo| conversion_dropper_in_use(&photo.tool_uses));
+                if self.curve_tools.on_image
+                    && let Some((used, _)) = conversion
+                {
+                    self.act(Action::EndToolUse(used), effects);
+                }
             }
             Some(CurvesChange::Edit(edit)) => {
                 self.curves.made(&edit);
@@ -1182,6 +1200,27 @@ impl PhotoEditorApp {
             _ => {
                 self.curve_tools.on_image = false;
                 Action::BeginToolUse(SamplePurpose::Eyedropper(panel, which))
+            }
+        };
+        self.act(action, effects);
+    }
+
+    /// The button of a conversion eyedropper (Task 11): the one in use puts
+    /// itself down; another takes it up in its place (the session ends the
+    /// old use: the eyedroppers are one choice). Not while Auto works: the
+    /// session turns the use away and says why.
+    fn conversion_dropper_button(
+        &mut self,
+        which: ConversionDropper,
+        in_use: Option<(ToolUse, ConversionDropper)>,
+        effects: &mut Vec<Effect>,
+    ) {
+        self.eyedropper_note = None;
+        let action = match in_use {
+            Some((used, current)) if current == which => Action::EndToolUse(used),
+            _ => {
+                self.curve_tools.on_image = false;
+                Action::BeginToolUse(SamplePurpose::Conversion(which))
             }
         };
         self.act(action, effects);
@@ -1631,6 +1670,7 @@ impl eframe::App for PhotoEditorApp {
 
         let mut histogram_wanted = None;
         let mut pressed_for = None;
+        let mut pressed_conversion = None;
         let mut curve_press = None;
         let mut hover = None;
         let mut span = 0.0;
@@ -1669,6 +1709,20 @@ impl eframe::App for PhotoEditorApp {
                         // A press on the photo with an eyedropper in use:
                         // sample there, at the level on screen.
                         pressed_for = out.click.zip(eyedropper);
+                        // Or with a conversion eyedropper: the film base
+                        // at the level 0 source pixel of the whole scan,
+                        // black and white at the level on screen.
+                        pressed_conversion = conversion_dropper_in_use(&photo.tool_uses)
+                            .zip(out.click)
+                            .map(|((use_id, which), click)| {
+                                let (level, at) = match which {
+                                    ConversionDropper::Base => {
+                                        (0, out.click_source.unwrap_or(click.at))
+                                    }
+                                    _ => (click.level, click.at),
+                                };
+                                (use_id, which, level, at)
+                            });
                         // Or with the on-image tool: a curve point.
                         curve_press = out.click.filter(|_| eyedropper.is_none() && on_image);
                         hover = out.hover;
@@ -1693,6 +1747,16 @@ impl eframe::App for PhotoEditorApp {
                 purpose: SamplePurpose::Eyedropper(panel, which),
                 level: click.level,
                 at: click.at,
+            };
+            self.act(action, &mut effects);
+        }
+
+        if let Some((tool_use, which, level, at)) = pressed_conversion {
+            let action = Action::Sample {
+                tool_use,
+                purpose: SamplePurpose::Conversion(which),
+                level,
+                at,
             };
             self.act(action, &mut effects);
         }
