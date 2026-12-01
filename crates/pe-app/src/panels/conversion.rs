@@ -5,6 +5,7 @@
 //! *Trim…* (Task 12) and the film stock (Task 13) are not here yet.
 
 use crate::drag::{DragDriver, DragToken};
+use crate::panels::film_setup::{TrimClick, trim_row};
 use crate::panels::slider::{
     EXPOSURE, PERCENT, Range, SliderEvent, clamp_value, set_actions, slider_row,
 };
@@ -63,11 +64,7 @@ pub enum ConversionChange {
     /// window knows which is in use.
     Eyedropper(ConversionDropper),
     /// *Trim…* (Task 12): the trim tool, to use it or to put it down.
-    Trim,
-    /// *No trim*: the handles go back to the scan's edges.
-    TrimNone,
-    /// *Done*: commit the trim made.
-    TrimDone,
+    Trim(TrimClick),
 }
 
 /// What the panel shows, read from the open photo.
@@ -288,37 +285,9 @@ pub fn conversion_ui(ui: &mut Ui, view: &ConversionView) -> Option<ConversionCha
         });
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(view.trim_offered, |ui| {
-            let button = egui::Button::new("Trim\u{2026}").selected(view.trimming);
-            if ui
-                .add(button)
-                .on_hover_text(
-                    "Trim the picture by hand: shows the whole scan with handles on the \
-                     edges. Enter or Done keeps it, Esc leaves it as it was.",
-                )
-                .clicked()
-            {
-                change = Some(ConversionChange::Trim);
-            }
-        });
-        if view.trimming {
-            if ui
-                .button("No trim")
-                .on_hover_text("Put the handles back at the scan's edges")
-                .clicked()
-            {
-                change = Some(ConversionChange::TrimNone);
-            }
-            if ui
-                .button("Done")
-                .on_hover_text("Keep this trim (Enter)")
-                .clicked()
-            {
-                change = Some(ConversionChange::TrimDone);
-            }
-        }
-    });
+    if let Some(click) = trim_row(ui, view.trim_offered, view.trimming) {
+        change = Some(ConversionChange::Trim(click));
+    }
     ui.add_space(6.0);
     if ui
         .button("Use for this roll")
@@ -401,10 +370,7 @@ pub fn conversion_change_actions(
         ConversionChange::Detect => vec![Action::DetectBase],
         ConversionChange::UseForRoll => vec![Action::UseForRoll],
         // The window takes the eyedropper buttons itself.
-        ConversionChange::Eyedropper(_)
-        | ConversionChange::Trim
-        | ConversionChange::TrimNone
-        | ConversionChange::TrimDone => Vec::new(),
+        ConversionChange::Eyedropper(_) | ConversionChange::Trim(_) => Vec::new(),
     }
 }
 

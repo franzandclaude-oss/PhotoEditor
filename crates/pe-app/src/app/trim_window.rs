@@ -151,6 +151,9 @@ fn the_whole_scan_view_goes_sharp_and_stays() {
     assert_eq!(w.app.viewer.generation(), generation, "still the same");
     assert_eq!(w.app.viewer.zoom(), zoom);
     assert_eq!(w.at(0.0, 0.0), corner, "the picture did not move");
+    // And the handle did move, so the stillness is not for want of a drag.
+    w.enter();
+    assert_eq!(w.trim(), Some(Trim { x0: 30, ..SAVED }));
 }
 
 #[test]
@@ -195,10 +198,12 @@ fn no_trim_takes_it_off_in_one_step() {
 fn leaving_the_handles_at_the_edges_saves_no_trim() {
     let mut w = Window::with_raw_negative(3);
     let before = w.doc();
+    let could_undo = w.can_undo();
     w.start_trim();
     w.enter();
     assert!(!w.trimming());
     assert_eq!(w.doc(), before, "no trim yet, none made, no step");
+    assert_eq!(w.can_undo(), could_undo, "no undo step was added");
 }
 
 #[test]
@@ -273,10 +278,6 @@ fn a_switch_while_trimming_changes_nothing() {
     let before = w.doc();
     w.drag(w.at(10.0, 64.0), w.at(30.0, 64.0));
     let a = w.current_photo();
-    // The next photo in the folder.
-    w.press(Key::Escape, false);
-    w.start_trim();
-    w.drag(w.at(10.0, 64.0), w.at(30.0, 64.0));
     let b = w
         .app
         .strip
@@ -299,11 +300,15 @@ fn a_switch_while_trimming_changes_nothing() {
     w.enter();
     assert_eq!(w.trim(), None, "the other photo has no trim");
     // And the first photo was not trimmed either.
-    w.app.open(a);
+    w.app.open(a.clone());
     for _ in 0..200 {
         w.run(Vec::new());
+        if w.current_photo() == a {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert_eq!(w.current_photo(), a);
     assert_eq!(w.doc().geometry.trim, before.geometry.trim);
 }
 
@@ -508,4 +513,121 @@ fn another_tool_or_closing_the_panel_puts_the_trim_down() {
     assert!(!w.app.conversion_panel.open, "the panel folded");
     assert!(!w.trimming(), "closing the panel ended it");
     assert_eq!(w.trim(), Some(SAVED));
+}
+
+/// A raw positive, with Film Setup unfolded (Levels folded, so it is
+/// within the window).
+fn raw_positive() -> Window {
+    let mut w = Window::with_raw_negative(3);
+    w.app.session.act(
+        Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.film.scan_type = pe_engine::ScanType::RawPositive
+        })),
+        Instant::now(),
+    );
+    w.app.levels_panel.open = false;
+    w.run(Vec::new());
+    w.run(Vec::new());
+    w.click_text("Film Setup");
+    w.run(Vec::new());
+    w
+}
+
+#[test]
+fn a_raw_positive_is_trimmed_from_film_setup() {
+    let mut w = raw_positive();
+    let before = w.doc();
+    let could_undo = w.can_undo();
+    w.click_text(TRIM);
+    for _ in 0..4 {
+        w.run(Vec::new());
+    }
+    assert!(w.trimming(), "the tool started from Film Setup");
+    assert!(w.app.viewer.shows_whole_scan());
+    // No trim yet: the handles start at the scan's edges.
+    w.drag(w.at(0.0, 64.0), w.at(20.0, 64.0));
+    w.click_text("Done");
+    let want = Trim {
+        x0: 20,
+        y0: 0,
+        x1: 160,
+        y1: 128,
+    };
+    assert_eq!(w.trim(), Some(want));
+    assert!(!w.trimming());
+    w.app.session.act(Action::Undo, Instant::now());
+    assert_eq!(w.doc(), before, "one undo step");
+    assert_eq!(w.can_undo(), could_undo);
+}
+
+#[test]
+fn closing_film_setup_puts_the_trim_down_without_committing() {
+    let mut w = raw_positive();
+    w.click_text(TRIM);
+    for _ in 0..4 {
+        w.run(Vec::new());
+    }
+    assert!(w.trimming());
+    w.drag(w.at(0.0, 64.0), w.at(20.0, 64.0));
+    w.click_text("Film Setup");
+    // The panel folds over a few frames.
+    for _ in 0..30 {
+        w.run(Vec::new());
+    }
+    assert!(!w.trimming(), "folding Film Setup ended it");
+    assert_eq!(w.trim(), None, "nothing was committed");
+    w.enter();
+    assert_eq!(w.trim(), None);
+}
+
+#[test]
+fn no_trim_tool_on_a_developed_scan() {
+    let mut w = Window::with_raw_negative(3);
+    w.app.session.act(
+        Action::Edit(Box::new(|doc: &mut EditDoc| {
+            doc.film.scan_type = pe_engine::ScanType::DevelopedPositive
+        })),
+        Instant::now(),
+    );
+    w.app.levels_panel.open = false;
+    w.run(Vec::new());
+    w.run(Vec::new());
+    w.click_text("Film Setup");
+    w.run(Vec::new());
+    assert!(
+        w.text("Colour profile of the scan").is_some(),
+        "Film Setup is open"
+    );
+    assert!(w.text(TRIM).is_none(), "no Trim… row for a developed scan");
+    w.app
+        .session
+        .act(Action::BeginToolUse(SamplePurpose::Trim), Instant::now());
+    assert!(!w.trimming(), "the session turns it away");
+}
+
+#[test]
+fn pressing_space_mid_drag_does_not_make_the_handle_jump() {
+    let mut w = trimming();
+    let from = w.at(10.0, 64.0);
+    w.pointer(from, None);
+    w.pointer(from, Some(true));
+    w.pointer(w.at(30.0, 64.0), None);
+    let space = |pressed| egui::Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    w.run(vec![space(true)]);
+    w.pointer(w.at(60.0, 64.0), None);
+    w.run(vec![space(false)]);
+    w.pointer(w.at(90.0, 64.0), None);
+    w.pointer(w.at(90.0, 64.0), Some(false));
+    w.enter();
+    assert_eq!(
+        w.trim(),
+        Some(Trim { x0: 30, ..SAVED }),
+        "the handle stayed where it was when Space went down"
+    );
 }

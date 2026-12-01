@@ -28,7 +28,7 @@ use crate::panels::conversion::{
 use crate::panels::curves::{
     CurveEdit, CurvesChange, CurvesPanel, CurvesView, curve_edit_actions, curves_ui,
 };
-use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, film_setup_ui};
+use crate::panels::film_setup::{FilmSetupChange, FilmSetupView, TrimClick, film_setup_ui};
 use crate::panels::histogram::{HistogramChange, HistogramView, histogram_ui};
 use crate::panels::levels::{
     Eyedropper, LevelsChange, LevelsChannelPick, LevelsView, ToolKind, effective_pick, levels_ui,
@@ -136,6 +136,9 @@ pub struct PhotoEditorApp {
     /// trim as held (unturned, level 0 pixels); saved only by Enter or
     /// *Done* (Task 12).
     trim_held: Option<(ToolUse, pe_engine::Trim)>,
+    /// Whether the Film Setup panel was unfolded when last drawn: the trim
+    /// tool of a raw positive lives there (Task 12).
+    film_setup_open: bool,
 }
 
 #[cfg(test)]
@@ -287,6 +290,7 @@ impl PhotoEditorApp {
             held_key: HeldKey::default(),
             text_had_keyboard: false,
             reveal: None,
+            film_setup_open: false,
             trim_held: None,
             conversion_panel: ToolPanel {
                 title: crate::panels::conversion::TITLE,
@@ -649,6 +653,7 @@ impl PhotoEditorApp {
         let mut curves_header = None;
         let mut panel_change = None;
         let mut film_change = None;
+        let mut film_open = false;
         let mut conversion_header: Option<PanelChange> = None;
         let mut conversion_change = None;
         let mut balance_header: Option<PanelChange> = None;
@@ -684,6 +689,12 @@ impl PhotoEditorApp {
                 auto,
                 gray,
                 editable,
+                trim_offered: doc.film.scan_type == pe_engine::ScanType::RawPositive
+                    && crate::trim_tool::offered((
+                        photo.scan.level0.width,
+                        photo.scan.level0.height,
+                    )),
+                trimming: trim_in_use(&photo.tool_uses).is_some(),
             };
             let shown = photo.shown_histogram();
             let histogram = shown.map(|now| now.histogram);
@@ -782,9 +793,13 @@ impl PhotoEditorApp {
                                 levels_change = body.flatten();
                             });
                             ui.separator();
-                            egui::CollapsingHeader::new(egui::RichText::new("Film Setup").strong())
-                                .default_open(false)
-                                .show(ui, |ui| film_change = film_setup_ui(ui, &film));
+                            film_open = egui::CollapsingHeader::new(
+                                egui::RichText::new("Film Setup").strong(),
+                            )
+                            .default_open(false)
+                            .show(ui, |ui| film_change = film_setup_ui(ui, &film))
+                            .body_returned
+                            .is_some();
                             ui.add_space(6.0);
                             // After Film Setup, for every raw negative and
                             // nothing else (design 11.1, B15). While Auto
@@ -904,6 +919,7 @@ impl PhotoEditorApp {
         if let Some(HistogramChange::ShowClipping(on)) = histogram_change {
             self.clip.set_toggle(on);
         }
+        self.film_setup_open = film_open;
         if let Some(change) = panel_change {
             // A tool that is switched off has no eyedropper in use.
             if change == PanelChange::On(false) {
@@ -926,13 +942,8 @@ impl PhotoEditorApp {
         }
         if let Some(ConversionChange::Eyedropper(which)) = conversion_change {
             self.conversion_dropper_button(which, conversion_use, effects);
-        } else if let Some(
-            change @ (ConversionChange::Trim
-            | ConversionChange::TrimNone
-            | ConversionChange::TrimDone),
-        ) = conversion_change
-        {
-            self.trim_button(change, effects);
+        } else if let Some(ConversionChange::Trim(click)) = conversion_change {
+            self.trim_button(click, effects);
         } else if let Some(change) = conversion_change {
             let actions =
                 conversion_change_actions(change, &mut self.drag, || self.session.drag_token());
@@ -1011,6 +1022,10 @@ impl PhotoEditorApp {
             }
             Some(FilmSetupChange::ScanType(t)) => {
                 Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.scan_type = t))
+            }
+            Some(FilmSetupChange::Trim(click)) => {
+                self.trim_button(click, effects);
+                return;
             }
             Some(FilmSetupChange::Film(f)) => {
                 Action::Edit(Box::new(move |doc: &mut EditDoc| doc.film.film = f))
@@ -1276,7 +1291,7 @@ impl PhotoEditorApp {
     /// The trim tool's buttons (Task 12): *Trim…* takes it up or puts it
     /// down (as Esc: nothing is kept), *No trim* puts the handles at the
     /// scan's edges, *Done* keeps the trim made.
-    fn trim_button(&mut self, change: ConversionChange, effects: &mut Vec<Effect>) {
+    fn trim_button(&mut self, click: TrimClick, effects: &mut Vec<Effect>) {
         let (in_use, scan) = {
             let view = self.session.view();
             match &view.photo {
@@ -1287,23 +1302,23 @@ impl PhotoEditorApp {
                 None => return,
             }
         };
-        match (change, in_use) {
-            (ConversionChange::Trim, Some(used)) => {
+        match (click, in_use) {
+            (TrimClick::Toggle, Some(used)) => {
                 self.act(Action::EndToolUse(used), effects);
             }
-            (ConversionChange::Trim, None) => {
+            (TrimClick::Toggle, None) => {
                 self.eyedropper_note = None;
                 self.curve_tools.on_image = false;
                 self.act(Action::BeginToolUse(SamplePurpose::Trim), effects);
             }
-            (ConversionChange::TrimNone, Some(used)) => {
+            (TrimClick::Reset, Some(used)) => {
                 if let Some((held_use, held)) = &mut self.trim_held
                     && *held_use == used
                 {
                     *held = crate::trim_tool::starting(None, scan);
                 }
             }
-            (ConversionChange::TrimDone, Some(_)) => self.commit_trim(effects),
+            (TrimClick::Done, Some(_)) => self.commit_trim(effects),
             _ => {}
         }
     }
@@ -1358,7 +1373,13 @@ impl PhotoEditorApp {
         let used = {
             let view = self.session.view();
             view.photo.as_ref().and_then(|photo| {
-                let gone = !self.conversion_panel.open || !photo.state.doc().is_raw_negative();
+                // A raw negative's tool lives in the Negative Conversion
+                // panel, a raw positive's in Film Setup.
+                let gone = match photo.state.doc().film.scan_type {
+                    pe_engine::ScanType::RawNegative => !self.conversion_panel.open,
+                    pe_engine::ScanType::RawPositive => !self.film_setup_open,
+                    pe_engine::ScanType::DevelopedPositive => true,
+                };
                 trim_in_use(&photo.tool_uses).filter(|_| gone)
             })
         };

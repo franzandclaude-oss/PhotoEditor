@@ -959,7 +959,9 @@ impl Viewer {
                     ]
                 };
                 let screen = [inner.min.x, inner.min.y, inner.max.x, inner.max.y];
-                if !down {
+                // Space pans: a handle held when it goes down is let go, so
+                // it does not jump when Space is let go again.
+                if !down || space {
                     self.trim_grab = None;
                 }
                 if pressed

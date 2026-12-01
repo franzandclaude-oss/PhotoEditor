@@ -89,6 +89,61 @@ pub struct FilmSetupView {
     pub auto: Option<String>,
     pub gray: bool,
     pub editable: bool,
+    /// The *Trim…* row is shown: a raw positive of a scan with no side
+    /// under 64 (Task 12; a raw negative has it in its own panel, a
+    /// developed scan has no trim).
+    pub trim_offered: bool,
+    /// The trim tool is in use.
+    pub trimming: bool,
+}
+
+/// A press on the trim row's buttons (Task 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimClick {
+    /// *Trim…*: take the tool up, or put it down.
+    Toggle,
+    /// *No trim*: the handles go back to the scan's edges.
+    Reset,
+    /// *Done*: keep the trim made.
+    Done,
+}
+
+/// The trim row: *Trim…*, and while the tool is in use *No trim* and
+/// *Done*. Shared by the Negative Conversion panel and Film Setup.
+pub fn trim_row(ui: &mut eframe::egui::Ui, offered: bool, trimming: bool) -> Option<TrimClick> {
+    let mut click = None;
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(offered, |ui| {
+            let button = eframe::egui::Button::new("Trim\u{2026}").selected(trimming);
+            if ui
+                .add(button)
+                .on_hover_text(
+                    "Trim the picture by hand: shows the whole scan with handles on the \
+                     edges. Enter or Done keeps it, Esc leaves it as it was.",
+                )
+                .clicked()
+            {
+                click = Some(TrimClick::Toggle);
+            }
+        });
+        if trimming {
+            if ui
+                .button("No trim")
+                .on_hover_text("Put the handles back at the scan's edges")
+                .clicked()
+            {
+                click = Some(TrimClick::Reset);
+            }
+            if ui
+                .button("Done")
+                .on_hover_text("Keep this trim (Enter)")
+                .clicked()
+            {
+                click = Some(TrimClick::Done);
+            }
+        }
+    });
+    click
 }
 
 /// What the user changed in the panel.
@@ -99,6 +154,8 @@ pub enum FilmSetupChange {
     Profile(InputProfileChoice),
     /// *From file…*: pick a profile file.
     ProfileFromFile,
+    /// The trim row (Task 12).
+    Trim(TrimClick),
 }
 
 /// Draws the panel's controls. Returns what was changed, if anything.
@@ -161,6 +218,13 @@ pub fn film_setup_ui(ui: &mut eframe::egui::Ui, view: &FilmSetupView) -> Option<
                 });
                 ui.end_row();
             });
+
+        if view.trim_offered {
+            ui.add_space(4.0);
+            if let Some(click) = trim_row(ui, true, view.trimming) {
+                change = Some(FilmSetupChange::Trim(click));
+            }
+        }
 
         // A raw negative has no input profile: the conversion reads the
         // scanner's own values whatever profile is embedded (A4, C12), so
@@ -269,6 +333,8 @@ mod tests {
             auto: None,
             gray: false,
             editable: true,
+            trim_offered: false,
+            trimming: false,
         };
         let ctx = egui::Context::default();
         let mut time = 0.0;

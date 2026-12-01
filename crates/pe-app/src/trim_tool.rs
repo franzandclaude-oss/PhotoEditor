@@ -151,12 +151,16 @@ pub fn edge_at(seen: Seen, handle: Handle) -> [i64; 2] {
 pub fn hit(screen: [f32; 4], at: [f32; 2], reach: f32) -> Option<Handle> {
     let [x0, y0, x1, y1] = screen;
     let near = |v: f32, edge: f32| (v - edge).abs() <= reach;
-    let (l, r, t, b) = (
-        near(at[0], x0),
-        near(at[0], x1),
-        near(at[1], y0),
-        near(at[1], y1),
-    );
+    // Where the trim is narrower than two reaches both edges are near: the
+    // nearer one is taken.
+    let pick = |v: f32, lo: f32, hi: f32| match (near(v, lo), near(v, hi)) {
+        (true, true) => (
+            (v - lo).abs() <= (v - hi).abs(),
+            (v - lo).abs() > (v - hi).abs(),
+        ),
+        both => both,
+    };
+    let ((l, r), (t, b)) = (pick(at[0], x0, x1), pick(at[1], y0, y1));
     let within_x = at[0] >= x0 - reach && at[0] <= x1 + reach;
     let within_y = at[1] >= y0 - reach && at[1] <= y1 + reach;
     match (l, r, t, b) {
@@ -289,6 +293,41 @@ mod tests {
             moved([0, 0, 64, 64], Handle::Left, [50, 0], tiny),
             [0, 0, 64, 64]
         );
+    }
+
+    #[test]
+    fn a_trim_touching_an_edge_or_the_whole_scan_turns_back_at_every_turn() {
+        for (x0, y0, x1, y1) in [
+            (0, 20, 100, 110),
+            (10, 0, 100, 110),
+            (10, 20, 160, 110),
+            (10, 20, 100, 128),
+            (0, 0, 160, 128),
+            (0, 0, 64, 64),
+            (96, 64, 160, 128),
+        ] {
+            let trim = Trim { x0, y0, x1, y1 };
+            for turns in 0..4 {
+                let g = turned(turns);
+                let s = seen(&g, trim, SCAN);
+                let (w, h) = g.output_size(SCAN.0, SCAN.1);
+                assert!(s[0] >= 0 && s[1] >= 0 && s[2] <= w as i64 && s[3] <= h as i64);
+                assert_eq!(unturned(&g, s, SCAN), trim, "{trim:?} at turn {turns}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_trim_gives_the_nearer_handle() {
+        // 10 points wide: both side edges are within reach of the middle.
+        let screen = [100.0, 100.0, 110.0, 250.0];
+        assert_eq!(hit(screen, [102.0, 170.0], 8.0), Some(Handle::Left));
+        assert_eq!(hit(screen, [108.0, 170.0], 8.0), Some(Handle::Right));
+        assert_eq!(hit(screen, [101.0, 101.0], 8.0), Some(Handle::TopLeft));
+        assert_eq!(hit(screen, [109.0, 101.0], 8.0), Some(Handle::TopRight));
+        let flat = [100.0, 100.0, 300.0, 110.0];
+        assert_eq!(hit(flat, [200.0, 102.0], 8.0), Some(Handle::Top));
+        assert_eq!(hit(flat, [200.0, 108.0], 8.0), Some(Handle::Bottom));
     }
 
     #[test]

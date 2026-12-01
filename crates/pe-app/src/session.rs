@@ -1347,6 +1347,8 @@ impl Session {
                     // under the smallest trim, nor while Auto works.
                     && (purpose != SamplePurpose::Trim
                         || (photo.starting.is_none()
+                            && photo.state.doc().film.scan_type
+                                != pe_engine::ScanType::DevelopedPositive
                             && crate::trim_tool::offered((
                                 photo.scan.level0.width,
                                 photo.scan.level0.height,

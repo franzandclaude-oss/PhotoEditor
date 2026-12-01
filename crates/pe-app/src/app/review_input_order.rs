@@ -78,6 +78,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         text_had_keyboard: false,
         reveal: None,
         trim_held: None,
+        film_setup_open: false,
         conversion_panel: ToolPanel {
             title: crate::panels::conversion::TITLE,
             open: true,
