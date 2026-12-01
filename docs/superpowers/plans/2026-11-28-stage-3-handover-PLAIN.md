@@ -232,3 +232,15 @@ You scanned two black-and-white raw negatives into `samples\Raw`: a normal frame
 **Does not pass:** step 9, last item. Turning the Negative Conversion panel's switch off leaves the trim tool open (handles and *Trim…* still showing) while Black and White grey out. Not fixed yet; waiting for Ste's call.
 
 **Partly done:** 10 (with the split view on, pressing Trim… showed one picture; Billy did not see the split open first, and did not hold `\`); 14 (Pick base showed the whole scan with the trim as an outline and ended after one click; a click on a non-border was refused with the right message; Billy could not hit the very thin border strip with the mouse, so the "border outside the trim" click is covered only by the automated test). Not done: Space pressed in the middle of a handle drag (automated test only). The copy of the scan was left as a raw positive after the test.
+
+### Job 12 hand check, all 14 steps, on the laptop (1 December, Billy drove the mouse at your go-ahead, copies of the Soup scan and the other new grey scan)
+
+**Pass:** steps 1 to 8, 10, 11, 12, 13 and 14. In short: the handles drag smoothly, stop at the minimum gap and at the scan's edge, Space-drag moves the picture (even from a handle, and pressing Space in the middle of a handle drag lets go cleanly), Enter, Done and Esc do what they say with one Undo step, No trim works both ways, the split view closes when you press Trim…, the arrow keys don't change photo, and a turned photo's trim matches what you draw. For 13, a normal photo has no Trim…, and a photo marked Raw positive by hand gets Trim… in Film Setup and it works the same way (you had no raw positive to try). For 14, with the left border trimmed off `bw.tif`, Pick base showed the whole scan and a click on the trimmed-off border set the base ("Film base: picked").
+
+**Two things that differ from the steps (your call):**
+1. **Ctrl+Z while trimming** closes the trim tool and also undoes the trim you had set before, so the scan goes back to untrimmed. The step said it should keep the previous trim. The design only says an Undo never keeps a half-made trim, so this may be what you want.
+2. **The Negative Conversion tick box:** switching it off leaves the trim tool open (handles still showing). The Mac found the same. Collapsing the panel header does close it.
+
+**Not conclusive:** on the Soup scan the film border is only about 3 pixels thick on screen, and three Pick base clicks gave a refusal, a silent end with nothing set, and nothing at all. It is probably just too thin to hit at this zoom, but the silent end with no message is worth a look.
+
+**Also:** the trim tool was already open when Billy took over (you had probably clicked it). Billy had to rebuild the app twice during the day so it had the panel and then the trim.
