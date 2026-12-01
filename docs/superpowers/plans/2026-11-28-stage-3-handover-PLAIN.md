@@ -252,3 +252,11 @@ You said yes to both. **1.** Turning the Negative Conversion tick box off now cl
 ### What to do on the laptop now (PC step 40, job 12)
 
 Close the app, then ask Billy on the laptop to "do PC step 40 in the stage 3 handover". It fetches the latest version, runs the five checks (formatting, code quality, licences, reference pictures, all tests) and reports. The Mac has 1,369 tests passing; expect about 1,351 on the laptop (a few tests only run on the Mac), none failing. One thing for you to try after: on the copy of the Soup scan, press Pick base and click the thin border a few times. Each click should now say something (or set the base), never do nothing.
+
+### Laptop checks for job 12, and your Soup retry (1 December)
+
+**All checks pass.** Formatting, the code-quality check, licences and the reference pictures are fine, and **1,351 tests pass with none failing** (the Mac has 1,369; the difference is Mac-only tests, and Billy had worked out 1,351 beforehand).
+
+**Your Soup retry:** with Pick base armed, Billy clicked the thin border five times. **Every click now says something** ("That isn't film border: it is darker than the border of this scan"); none ends in silence any more. None of them could set the base: that border is only about 3 pixels thick on screen, too thin for the pick to read as border at this zoom. A thicker border (like `bw.tif`'s) works. Clicks above the picture say "That click wasn't on the picture" and leave Pick base ready.
+
+**Job 12 is finished on both computers**, apart from your decision on Ctrl+Z while trimming: it closes the trim tool and also undoes the trim you had before. Say if you want that changed. Next is job 13 (film stocks).
