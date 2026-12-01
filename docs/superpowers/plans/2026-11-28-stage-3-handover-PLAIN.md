@@ -144,3 +144,26 @@ I ran the hand check myself on the PC with a copy of your 35 mm raw scan. The te
 **Next:** your answer on the Reset question above, then job 11, the eyedroppers. The laptop checks for job 10 are already done.
 
 **Reset question answered (1 December):** Ste said leave it as it is. Reset stays as built (decision 219).
+
+## Job 11: the three eyedroppers (1 December)
+
+Job 11 is built and checked (code `3dcba74`, `6d8aa8e`; 1,334 tests pass, none fail). The Negative Conversion panel now has three buttons: **Pick base**, **Black** and **White**.
+
+- **Pick base:** click the film border (the clear orange or black edge around the picture). Pressing it shows the **whole scan**, even if you had trimmed the border away, with your trim drawn as a dim outline. One click, then the normal view returns.
+- **Black / White:** click something that should be pure black or pure white. Each stays on until you press Esc.
+- If a point can't work, nothing changes and the top bar says why.
+
+### Your Mac hand check (use COPIES of scans)
+
+Open a copy of a **raw negative colour scan** with the Mac build.
+
+1. **Buttons.** The panel shows Pick base, Black and White. Turn the panel's switch off: Black and White grey out.
+2. **Pick base.** Press it. The view should zoom out to the whole scan, border included. Click the border. The film base swatch changes, its label says it was picked, and the normal view comes back. Cmd+Z undoes it.
+3. **Not a border.** Press Pick base and click bright sky or a face. Nothing changes and the top bar says it isn't film border.
+4. **Black.** Press Black and click a dark part of the picture. That spot goes to black. Press Esc: the cursor goes back to normal. Cmd+Z undoes it in one step.
+5. **White.** The same with White on a bright part.
+6. **Wrong way round.** After step 5, press Black and click something *lighter* than your white. The top bar should say to set the white point first, and nothing changes.
+7. **While Auto works.** Press Auto and quickly try the buttons. They should do nothing until Auto finishes.
+8. **Panel off.** Press Black, then turn the panel switch off. The cursor should go back to normal.
+
+Tell Billy which steps pass. After that comes one short step for the laptop.
