@@ -194,3 +194,24 @@ Billy also ran it on the Mac with mouse clicks only, on a copy of the 35 mm raw 
 
 **Next.** Your hand check on copies (steps coming), then a laptop test run, then job 13 (film stocks).
 
+
+### Your Mac hand check for job 12 (use COPIES of scans)
+
+Open a copy of a **raw negative colour scan** with the Mac build, with the Negative Conversion panel open.
+
+1. **Start.** Press **Trim…**. The view zooms out to the whole scan, the outside of the trim is dim (with no trim yet, nothing is dim), and eight small squares sit on the edges and corners. The button looks pressed, and **No trim** and **Done** appear.
+2. **Drag an edge.** Drag the left-edge square inward. The edge follows the mouse smoothly and the picture does not jump or re-zoom while you drag. Try a corner too.
+3. **Limits.** Drag an edge all the way across the picture: it stops with a small gap (at least 64 pixels) and never goes outside the scan.
+4. **Move the picture.** Hold Space and drag, or drag with the middle button: the whole picture moves, even over a square. Press Space in the middle of a handle drag: the handle lets go, and nothing jumps when you release Space.
+5. **Keep it (Enter).** Press Enter. The tool closes, the normal view returns trimmed, and Cmd+Z takes the trim away in **one** step.
+6. **Esc.** Press Trim…, drag an edge, press Esc. Nothing changes: the old trim is still there.
+7. **Done button.** Press Trim…, drag, press **Done**. It keeps the trim, one Cmd+Z undoes it.
+8. **No trim.** With a trim set, press Trim…, press **No trim** (handles go back to the scan's edges, tool stays open), then Enter. The trim is gone; one Cmd+Z brings it back. (Pressing No trim then Esc leaves the old trim.)
+9. **Things that close it without keeping.** Press Trim…, drag, then try each of these in turn: Cmd+Z; switching to another photo; pressing Black or another tool; turning the panel switch off. Each should close the tool and keep the previous trim.
+10. **Split view.** Open the split view (before/after), then press Trim…: the split closes, and holding `\` does nothing while trimming.
+11. **Arrow keys.** While trimming, the left and right arrow keys must not change photo.
+12. **Turned photo.** Turn the photo a quarter turn, press Trim…, drag a corner. The corner you grab is the one you see, and after Enter the trim matches what you drew.
+13. **Raw positive.** Open a copy of a raw positive: **Film Setup** has Trim… and it works the same way. On an ordinary (developed) photo there is no Trim… button.
+14. **Pick base after a trim.** After setting a trim, press Pick base: the whole scan shows and the border (even if trimmed away) can be clicked.
+
+Tell Billy which steps pass. After that comes one short step for the laptop.
