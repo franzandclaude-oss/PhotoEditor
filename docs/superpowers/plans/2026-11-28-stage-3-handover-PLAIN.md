@@ -225,3 +225,12 @@ You scanned two black-and-white raw negatives into `samples\Raw`: a normal frame
 **One thing to look at:** on the rebuilt app, the souped copy showed an orange bar ("That isn't film border: it is darker than the border of this scan") and Undo was already switched on, though nobody clicked. Probably a left-over edits file from the first run, but not confirmed.
 
 **Parked for the end of the build:** the app opens with a console window; one added line fixes it (see the handover). The version is still 0.1.0 and the app doesn't show it.
+=======
+### Job 12 hand check run by Billy (1 December, Mac, release build at `f44f36f`, mouse and keys driven by Billy, copy of the 120 raw frame)
+
+**Pass:** 1 (Trim… shows the whole scan, handles, No trim and Done); 2 (edge and corner drags follow smoothly, no jump); 3 (an edge dragged across stops just short of the other side, about the 64-pixel gap); 4 (middle-drag and Space-drag pan over a handle without moving it); 5 (Enter keeps the trim, one Cmd+Z removes it and nothing more); 6 (Esc keeps the old state); 7 (Done keeps it, one Cmd+Z undoes it); 8 (No trim resets the handles and stays open; Enter then removes the trim, one Cmd+Z brings it back; No trim then Esc leaves the old trim); 9 (Cmd+Z, switching photo and pressing another tool all close the tool without keeping the drag); 11 (left arrow twice did not change photo); 12 (turned a quarter: the existing trim showed on the turned side, the corner dragged was the corner seen, Enter kept what was drawn); 13 (a raw positive has Trim… in Film Setup and it works with Done and one undo; a developed photo has none and its trim is cleared).
+
+**Does not pass:** step 9, last item. Turning the Negative Conversion panel's switch off leaves the trim tool open (handles and *Trim…* still showing) while Black and White grey out. Not fixed yet; waiting for Ste's call.
+
+**Partly done:** 10 (with the split view on, pressing Trim… showed one picture; Billy did not see the split open first, and did not hold `\`); 14 (Pick base showed the whole scan with the trim as an outline and ended after one click; a click on a non-border was refused with the right message; Billy could not hit the very thin border strip with the mouse, so the "border outside the trim" click is covered only by the automated test). Not done: Space pressed in the middle of a handle drag (automated test only). The copy of the scan was left as a raw positive after the test.
+>>>>>>> d69481e (docs: Task 12 Mac hand check run by Billy (results))
