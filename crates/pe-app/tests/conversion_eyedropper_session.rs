@@ -282,3 +282,85 @@ fn the_median_is_worked_out_once_for_a_photo_opened_with_a_saved_conversion() {
         "once, then kept"
     );
 }
+
+/// Task 12: the median is of the measured area, which is the trim when
+/// there is one, so a median kept for an older trim is not reused for a
+/// new one.
+#[test]
+fn a_median_from_an_older_trim_is_not_reused() {
+    let mut w = open_negative();
+    let path = w.state().scan_path.clone();
+    w.save();
+    w.restart();
+    w.open(&path);
+    assert_eq!(w.session.worker().medians_worked_out(), 0);
+    click(&mut w, BASE, [8, 60]);
+    click(&mut w, BASE, [8, 60]);
+    assert_eq!(
+        w.session.worker().medians_worked_out(),
+        1,
+        "once, then kept"
+    );
+    let trim = Trim {
+        x0: 20,
+        y0: 16,
+        x1: 130,
+        y1: 100,
+    };
+    w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+        doc.geometry.trim = Some(trim)
+    })));
+    click(&mut w, BASE, [8, 60]);
+    assert_eq!(
+        w.session.worker().medians_worked_out(),
+        2,
+        "the trim changed: worked out again"
+    );
+    click(&mut w, BASE, [8, 60]);
+    assert_eq!(
+        w.session.worker().medians_worked_out(),
+        2,
+        "kept for the new trim"
+    );
+}
+
+/// Task 12: the trim tool is not offered on a scan with a side under 64,
+/// and is on one with both sides 64 or more.
+#[test]
+fn no_trim_tool_on_a_scan_under_64() {
+    for (w_px, h_px, offered) in [(60, 50, false), (200, 63, false), (64, 64, true)] {
+        let mut w = World::new();
+        let spec = pe_testkit::NegSpec {
+            border: [6; 4],
+            ..pe_testkit::NegSpec::new(w_px, h_px, FILM_BASE)
+        };
+        let path = w.scans().join("small.tif");
+        pe_testkit::negative_to_file(&spec, &path).unwrap();
+        w.open(&path);
+        w.settle("the photo and Auto", |w| {
+            let view = w.session.view();
+            view.photo.is_some_and(|p| p.working.is_none())
+        });
+        w.act(Action::BeginToolUse(SamplePurpose::Trim));
+        let began = uses(&w).iter().any(|(_, p)| *p == SamplePurpose::Trim);
+        assert_eq!(began, offered, "{w_px} x {h_px}");
+        assert!(w.state().doc().geometry.trim.is_none());
+    }
+}
+
+/// Task 12: another tool, an Undo or a switch puts the trim tool down, and
+/// it is one choice with the eyedroppers.
+#[test]
+fn the_trim_tool_is_one_choice_with_the_eyedroppers() {
+    let mut w = open_negative();
+    begin(&mut w, SamplePurpose::Trim);
+    begin(&mut w, BLACK);
+    assert!(
+        uses(&w).iter().all(|(_, p)| *p != SamplePurpose::Trim),
+        "an eyedropper put it down"
+    );
+    begin(&mut w, SamplePurpose::Trim);
+    assert!(uses(&w).iter().all(|(_, p)| *p != BLACK));
+    w.act(Action::Undo);
+    assert!(uses(&w).is_empty(), "Undo put it down");
+}

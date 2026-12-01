@@ -85,6 +85,10 @@ pub enum SamplePurpose {
     /// eyedroppers (stage 3, Task 11). One of the eyedroppers, so at most
     /// one is armed (it shares [`PurposeKind::Eyedropper`]).
     Conversion(ConversionDropper),
+    /// The trim tool (Task 12). Never sampled: it is a use of the session's
+    /// like the eyedroppers, so that everything that puts an eyedropper
+    /// down puts it down, and so that it is one choice with them.
+    Trim,
     CurveMarker(CurveChannel),
     CurvePoint {
         channel: CurveChannel,
@@ -104,7 +108,9 @@ pub enum PurposeKind {
 impl SamplePurpose {
     pub fn kind(&self) -> PurposeKind {
         match self {
-            SamplePurpose::Eyedropper(..) | SamplePurpose::Conversion(_) => PurposeKind::Eyedropper,
+            SamplePurpose::Eyedropper(..) | SamplePurpose::Conversion(_) | SamplePurpose::Trim => {
+                PurposeKind::Eyedropper
+            }
             SamplePurpose::CurveMarker(_) => PurposeKind::CurveMarker,
             SamplePurpose::CurvePoint { .. } => PurposeKind::CurvePoint,
         }
@@ -128,6 +134,8 @@ pub enum ImageTool {
     },
     /// The Negative Conversion panel's eyedropper (Task 11).
     Conversion(ConversionDropper),
+    /// The trim tool (Task 12): the whole scan, with handles.
+    Trim,
     CurvePoint,
 }
 
@@ -437,7 +445,8 @@ pub fn handle_sample(
         }
         // A conversion eyedropper works from the scanner product, not the
         // tone trace: see `handle_conversion_sample`.
-        SamplePurpose::Conversion(_) => SampleOutcome::Nothing,
+        // The trim tool is never sampled.
+        SamplePurpose::Conversion(_) | SamplePurpose::Trim => SampleOutcome::Nothing,
         SamplePurpose::CurveMarker(channel) => SampleOutcome::Marker {
             channel,
             input: curve_input(&trace, channel, gray),
@@ -682,6 +691,9 @@ pub fn levels_change_actions(
 /// eyedropper first, then a curve point (`on_image`: the Curves panel's
 /// on-image button is pressed in, or a press is under way).
 pub fn image_tool(uses: &[LiveToolUse], on_image: bool) -> ImageTool {
+    if trim_in_use(uses).is_some() {
+        return ImageTool::Trim;
+    }
     match eyedropper_in_use(uses) {
         Some((_, panel, which)) => ImageTool::Eyedropper { panel, which },
         None if let Some((_, dropper)) = conversion_dropper_in_use(uses) => {
@@ -704,6 +716,12 @@ pub fn eyedropper_in_use(uses: &[LiveToolUse]) -> Option<(ToolUse, ToolKind, Eye
         SamplePurpose::Eyedropper(panel, which) => Some((used.id, panel, which)),
         _ => None,
     })
+}
+
+/// The trim tool's use, if the tool is in use (Task 12).
+pub fn trim_in_use(uses: &[LiveToolUse]) -> Option<ToolUse> {
+    uses.iter()
+        .find_map(|used| (used.purpose == SamplePurpose::Trim).then_some(used.id))
 }
 
 /// The conversion eyedropper in use, if there is one: its use and which.

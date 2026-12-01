@@ -7,6 +7,7 @@ use crate::before_after::{Compare, Shown, Stream, before_use, sides};
 use crate::session::{HistogramFor, PhotoView};
 use crate::shortcuts::Command;
 use crate::tools::{ConversionDropper, ImageTool};
+use crate::trim_tool::{self, Handle};
 use crate::view::gpu_tiles::TextureAlloc;
 use crate::view::pacing::{DrawKey, EditsDrawn, FrameInput, FrameOutcome, TileView};
 use crate::view::transform::ViewTransform;
@@ -17,7 +18,7 @@ use eframe::egui::{
 };
 use pe_color::IccProfile;
 use pe_engine::{
-    DisplayTile, EditDoc, GUTTER, Geometry, Placed, Renderer, TILE, TileId, level_for,
+    DisplayTile, EditDoc, GUTTER, Geometry, Placed, Renderer, TILE, TileId, Trim, level_for,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -38,6 +39,12 @@ pub const BACKGROUND: Color32 = Color32::from_gray(38);
 /// Half the width, in points, of the split divider's strip that can be
 /// grabbed.
 const DIVIDER_GRAB: f32 = 6.0;
+
+/// How far, in points, from a trim edge a press still takes its handle.
+const TRIM_REACH: f32 = 8.0;
+
+/// Half the side, in points, of a trim handle's square.
+const TRIM_HANDLE: f32 = 4.0;
 
 /// A small label on a dark ground, `pos` being its `anchor` corner.
 fn badge(painter: &egui::Painter, pos: egui::Pos2, anchor: Align2, text: &str) {
@@ -381,6 +388,9 @@ struct Layout {
     photo: u64,
     geometry: Geometry,
     size: [u32; 2],
+    /// The trim tool is in use: entering and leaving fit the view again
+    /// (Task 12); within it the view is kept.
+    trimming: bool,
 }
 
 /// Where the photo is on screen, and whether it is still fitted: until the
@@ -444,6 +454,9 @@ pub struct Viewer {
     /// The whole scan, untrimmed, while the film base eyedropper is armed
     /// (Task 11).
     whole: WholeScanView,
+    /// The trim handle held by the press under way, and how far the press
+    /// was from its edge, in pixels of the seen scan (Task 12).
+    trim_grab: Option<(Handle, [f32; 2])>,
     /// Where the picture was drawn in the last frame, in points, and the
     /// points' scale (for tests that point at the picture).
     last_rect: Option<(Rect, f32)>,
@@ -463,6 +476,7 @@ impl Viewer {
             compare: Compare::default(),
             before_kept: false,
             whole: WholeScanView::default(),
+            trim_grab: None,
             last_rect: None,
         }
     }
@@ -483,6 +497,12 @@ impl Viewer {
     #[doc(hidden)]
     pub fn shows_whole_scan(&self) -> bool {
         self.whole.is_kept()
+    }
+
+    /// Whether the before picture has been shown and is kept.
+    #[doc(hidden)]
+    pub fn shows_before(&self) -> bool {
+        self.before_kept
     }
 
     /// Whether the before-and-after split view is open.
@@ -574,7 +594,11 @@ impl Viewer {
         tool: ImageTool,
         options: ViewOptions,
     ) -> ViewerOutput {
-        let ViewOptions { clipping, held } = options;
+        let ViewOptions {
+            clipping,
+            held,
+            trim: held_trim,
+        } = options;
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, BACKGROUND);
@@ -585,7 +609,17 @@ impl Viewer {
         }
         // The film base eyedropper shows the whole scan, untrimmed, by the
         // kept whole-scan view; the saved trim never changes.
-        let whole_scan = matches!(tool, ImageTool::Conversion(ConversionDropper::Base));
+        let trimming = tool == ImageTool::Trim;
+        let whole_scan = trimming || matches!(tool, ImageTool::Conversion(ConversionDropper::Base));
+        // The split view closes while trimming, so before and after are
+        // never drawn under different layouts.
+        if trimming {
+            self.compare.split = false;
+            self.before_kept = false;
+        }
+        if !trimming {
+            self.trim_grab = None;
+        }
         let whole_doc = match whole_scan {
             true => Some(self.whole.get(photo.state.doc())),
             false => {
@@ -605,6 +639,7 @@ impl Viewer {
             photo: photo.generation,
             geometry: doc.geometry.clone(),
             size: image,
+            trimming,
         };
         let new_layout = self.layout.as_ref() != Some(&layout);
         if new_layout {
@@ -634,6 +669,7 @@ impl Viewer {
                     t.zoom_about(middle, clamped_factor(t.zoom, 1.0 / ZOOM_STEP, limits));
                     moved = true;
                 }
+                Command::ToggleSplit if trimming => {}
                 Command::ToggleSplit => {
                     if self.compare.toggle_split(held) {
                         self.before_kept = false;
@@ -842,20 +878,24 @@ impl Viewer {
         self.placement.transform = Some(t);
         self.last_rect = Some((rect, ppp));
 
-        // The trim, as a dimmed outline on the whole scan.
-        if whole_scan && let Some(trim) = photo.state.doc().geometry.trim {
-            let (sw, sh) = (photo.scan.level0.width, photo.scan.level0.height);
-            let a = doc.geometry.output_of(trim.x0, trim.y0, sw, sh);
-            let b = doc.geometry.output_of(
-                trim.x1.saturating_sub(1),
-                trim.y1.saturating_sub(1),
-                sw,
-                sh,
-            );
-            let (x0, x1) = (a.0.min(b.0) as f32, a.0.max(b.0) as f32 + 1.0);
-            let (y0, y1) = (a.1.min(b.1) as f32, a.1.max(b.1) as f32 + 1.0);
-            let at = |i: usize, v: f32| t.offset[i] + v * t.zoom;
-            let inner = to_points([at(0, x0), at(1, y0), at(0, x1), at(1, y1)]);
+        // The trim, as a dimmed outline on the whole scan: the saved one
+        // for the film base eyedropper, the one being made for the trim
+        // tool, which also has its handles.
+        let scan_size = (photo.scan.level0.width, photo.scan.level0.height);
+        let outline = match trimming {
+            true => held_trim,
+            false => photo.state.doc().geometry.trim.filter(|_| whole_scan),
+        };
+        let mut trim_out = None;
+        if let Some(trim) = outline {
+            let seen = trim_tool::seen(&doc.geometry, trim, scan_size);
+            let at = |i: usize, v: i64| t.offset[i] + v as f32 * t.zoom;
+            let inner = to_points([
+                at(0, seen[0]),
+                at(1, seen[1]),
+                at(0, seen[2]),
+                at(1, seen[3]),
+            ]);
             let dim = Color32::from_black_alpha(130);
             for part in [
                 Rect::from_min_max(rect.min, pos2(rect.max.x, inner.min.y)),
@@ -880,6 +920,89 @@ impl Viewer {
                 Stroke::new(1.5, Color32::from_white_alpha(220)),
                 egui::StrokeKind::Middle,
             );
+            if trimming {
+                // The handles: the corners and the middles of the edges.
+                let (cx, cy) = (inner.center().x, inner.center().y);
+                for p in [
+                    inner.left_top(),
+                    inner.right_top(),
+                    inner.left_bottom(),
+                    inner.right_bottom(),
+                    pos2(cx, inner.min.y),
+                    pos2(cx, inner.max.y),
+                    pos2(inner.min.x, cy),
+                    pos2(inner.max.x, cy),
+                ] {
+                    let square =
+                        Rect::from_center_size(p, vec2(TRIM_HANDLE * 2.0, TRIM_HANDLE * 2.0));
+                    painter.rect_filled(square, 1.0, Color32::WHITE);
+                    painter.rect_stroke(
+                        square,
+                        1.0,
+                        Stroke::new(1.0, Color32::BLACK),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                // A press on a handle moves it; Space-drag and middle-drag
+                // pan instead (a middle press is not the primary button's).
+                let (pressed, down, latest) = ui.input(|i| {
+                    (
+                        i.pointer.button_pressed(PointerButton::Primary),
+                        i.pointer.button_down(PointerButton::Primary),
+                        i.pointer.latest_pos(),
+                    )
+                });
+                let to_seen = |p: egui::Pos2| {
+                    [
+                        ((p.x - rect.min.x) * ppp - t.offset[0]) / t.zoom,
+                        ((p.y - rect.min.y) * ppp - t.offset[1]) / t.zoom,
+                    ]
+                };
+                let screen = [inner.min.x, inner.min.y, inner.max.x, inner.max.y];
+                if !down {
+                    self.trim_grab = None;
+                }
+                if pressed
+                    && !space
+                    && let Some(at) = response.hover_pos()
+                    && let Some(handle) = trim_tool::hit(screen, [at.x, at.y], TRIM_REACH)
+                {
+                    let edge = trim_tool::edge_at(seen, handle);
+                    let p = to_seen(at);
+                    self.trim_grab = Some((handle, [edge[0] as f32 - p[0], edge[1] as f32 - p[1]]));
+                }
+                if let (Some((handle, offset)), Some(at), false) = (self.trim_grab, latest, space) {
+                    let p = to_seen(at);
+                    let to = [
+                        (p[0] + offset[0]).round() as i64,
+                        (p[1] + offset[1]).round() as i64,
+                    ];
+                    let size = (image[0], image[1]);
+                    let new = trim_tool::unturned(
+                        &doc.geometry,
+                        trim_tool::moved(seen, handle, to, size),
+                        scan_size,
+                    );
+                    if new != trim {
+                        trim_out = Some(new);
+                    }
+                }
+                let over = match self.trim_grab {
+                    Some((handle, _)) => Some(handle),
+                    None => response
+                        .hover_pos()
+                        .filter(|_| !space)
+                        .and_then(|at| trim_tool::hit(screen, [at.x, at.y], TRIM_REACH)),
+                };
+                if let Some(handle) = over {
+                    ui.ctx().set_cursor_icon(match handle {
+                        Handle::Left | Handle::Right => CursorIcon::ResizeHorizontal,
+                        Handle::Top | Handle::Bottom => CursorIcon::ResizeVertical,
+                        Handle::TopLeft | Handle::BottomRight => CursorIcon::ResizeNwSe,
+                        Handle::TopRight | Handle::BottomLeft => CursorIcon::ResizeNeSw,
+                    });
+                }
+            }
         }
 
         // An image tool in use (an eyedropper, or the on-image curve point):
@@ -922,6 +1045,7 @@ impl Viewer {
             click_source,
             hover,
             span,
+            trim: trim_out,
         }
     }
 }
@@ -933,6 +1057,8 @@ pub struct ViewOptions {
     pub clipping: bool,
     /// `\` is held (Task 17).
     pub held: bool,
+    /// The trim being made, while the trim tool is in use (Task 12).
+    pub trim: Option<Trim>,
 }
 
 /// What a frame of the viewer asks of the window.
@@ -951,6 +1077,9 @@ pub struct ViewerOutput {
     /// The photo's height on screen, in points, no more than the viewer's:
     /// what a drag up the picture is measured against.
     pub span: f32,
+    /// The trim after this frame's drag of a handle, when it moved
+    /// (Task 12).
+    pub trim: Option<Trim>,
 }
 
 #[cfg(test)]

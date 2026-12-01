@@ -77,6 +77,7 @@ fn escape_in_the_reply_frame_cancels_the_sample_before_editing() {
         held_key: crate::before_after::HeldKey::default(),
         text_had_keyboard: false,
         reveal: None,
+        trim_held: None,
         conversion_panel: ToolPanel {
             title: crate::panels::conversion::TITLE,
             open: true,

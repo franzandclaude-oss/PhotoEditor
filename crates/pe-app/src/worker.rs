@@ -722,8 +722,10 @@ struct Histograms {
     running: bool,
 }
 
-/// A median transmission, with the photo and opening it is for.
-type MedianKept = ((PhotoId, u64), Option<[f32; 3]>);
+/// A median transmission, with the photo, opening and trim it is for: the
+/// measured area is the trim, so a median of an older trim is not reused
+/// (Task 12).
+type MedianKept = ((PhotoId, u64, Option<pe_engine::Trim>), Option<[f32; 3]>);
 
 /// A sample asked for the curve marker and not yet started.
 struct SampleJob {
@@ -1189,8 +1191,10 @@ impl Worker {
                         renderer
                             .auto_conversion(&doc, mode, roll_base, align, current.as_deref())
                             .inspect(|answer| {
-                                *lock(&shared.median) =
-                                    Some(((photo, opening), Some(answer.median_transmission)));
+                                *lock(&shared.median) = Some((
+                                    (photo, opening, doc.geometry.trim),
+                                    Some(answer.median_transmission),
+                                ));
                             })
                             .map(Box::new)
                             .map_err(|err| err.to_string())
@@ -1808,7 +1812,7 @@ fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
 /// The 50th percentile of transmission of the film border check, for the
 /// photo and opening of `job`.
 fn median_of(shared: &Shared, renderer: &Renderer, job: &SampleJob) -> Option<[f32; 3]> {
-    let key = (job.photo, job.opening);
+    let key = (job.photo, job.opening, job.doc.geometry.trim);
     // Kept, a failure too: repeated clicks do not measure again.
     if let Some((kept, median)) = *lock(&shared.median)
         && kept == key

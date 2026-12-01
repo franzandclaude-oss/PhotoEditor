@@ -11,7 +11,7 @@ impl Window {
     /// Where the text `what` was drawn in the last frame.
     /// A panel's title is drawn after a fold arrow, so a text that ends
     /// with `what` after a space counts too.
-    fn text(&self, what: &str) -> Option<egui::Rect> {
+    pub(super) fn text(&self, what: &str) -> Option<egui::Rect> {
         let arrowed = format!(" {what}");
         let exact = self.texts.iter().find(|(t, _)| t == what);
         let titled = || self.texts.iter().find(|(t, _)| t.ends_with(&arrowed));
@@ -20,7 +20,7 @@ impl Window {
 
     /// The first `what` at or below the Negative Conversion title: the
     /// panel's own button, not another panel's.
-    fn in_panel(&self, what: &str) -> egui::Rect {
+    pub(super) fn in_panel(&self, what: &str) -> egui::Rect {
         let title = self.text(TITLE).expect("the panel's title");
         self.texts
             .iter()
@@ -39,17 +39,17 @@ impl Window {
         self.text(what).is_some()
     }
 
-    fn conversion(&self) -> Conversion {
+    pub(super) fn conversion(&self) -> Conversion {
         let view = self.app.session.view();
         view.photo.unwrap().state.doc().conversion.clone().unwrap()
     }
 
-    fn can_undo(&self) -> bool {
+    pub(super) fn can_undo(&self) -> bool {
         self.app.session.view().photo.unwrap().state.can_undo()
     }
 
     /// Frames until Auto has answered and the photo takes edits again.
-    fn settled(&mut self) {
+    pub(super) fn settled(&mut self) {
         for _ in 0..200 {
             let waiting = self.app.session.view().photo.unwrap().working.is_some();
             self.run(Vec::new());
@@ -89,7 +89,7 @@ impl Window {
         self.run(Vec::new());
     }
 
-    fn click_text(&mut self, what: &str) {
+    pub(super) fn click_text(&mut self, what: &str) {
         let at = self
             .text(what)
             .unwrap_or_else(|| panic!("{what} is not drawn"))
@@ -107,7 +107,7 @@ impl Window {
     }
 
     /// A click on the panel's own `what`.
-    fn click_in_panel(&mut self, what: &str) {
+    pub(super) fn click_in_panel(&mut self, what: &str) {
         let at = self.in_panel(what).center();
         self.click(at);
         self.run(Vec::new());
@@ -136,7 +136,11 @@ fn the_panel_is_there_for_raw_negatives_only() {
 
 #[test]
 fn it_comes_after_film_setup() {
-    let w = Window::with_raw_negative(3);
+    let mut w = Window::with_raw_negative(3);
+    // Levels folded, so every title is within the window (the Trim row,
+    // Task 12, made the panel taller).
+    w.app.levels_panel.open = false;
+    w.run(Vec::new());
     let y = |what: &str| w.text(what).unwrap_or_else(|| panic!("{what}")).top();
     assert!(y("Film Setup") < y(TITLE));
     assert!(y(TITLE) < y("Colour Balance"));

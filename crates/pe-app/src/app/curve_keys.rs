@@ -111,6 +111,7 @@ impl Window {
             held_key: crate::before_after::HeldKey::default(),
             text_had_keyboard: false,
             reveal: None,
+            trim_held: None,
             conversion_panel: ToolPanel {
                 title: crate::panels::conversion::TITLE,
                 open: true,

@@ -1342,7 +1342,16 @@ impl Session {
             }
             Action::BeginToolUse(purpose) => {
                 // Not while another photo is being opened: it is view-only.
-                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen) {
+                if let Some(photo) = self.open.as_mut().filter(|photo| !photo.frozen)
+                    // The trim tool is not offered on a scan with a side
+                    // under the smallest trim, nor while Auto works.
+                    && (purpose != SamplePurpose::Trim
+                        || (photo.starting.is_none()
+                            && crate::trim_tool::offered((
+                                photo.scan.level0.width,
+                                photo.scan.level0.height,
+                            ))))
+                {
                     let id = ToolUse(self.next_tool_use);
                     self.next_tool_use += 1;
                     // At most one live use of each purpose.
@@ -2806,9 +2815,12 @@ impl Session {
         // The conversion eyedroppers are off while Auto works (Task 11): one
         // armed when it starts is put down.
         if photo.starting.is_some() {
-            photo
-                .tool_uses
-                .retain(|used| !matches!(used.live.purpose, SamplePurpose::Conversion(_)));
+            photo.tool_uses.retain(|used| {
+                !matches!(
+                    used.live.purpose,
+                    SamplePurpose::Conversion(_) | SamplePurpose::Trim
+                )
+            });
         }
         photo
             .state

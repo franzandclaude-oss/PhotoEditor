@@ -62,6 +62,12 @@ pub enum ConversionChange {
     /// An eyedropper button (Task 11): to use it, or to put it down. The
     /// window knows which is in use.
     Eyedropper(ConversionDropper),
+    /// *Trim…* (Task 12): the trim tool, to use it or to put it down.
+    Trim,
+    /// *No trim*: the handles go back to the scan's edges.
+    TrimNone,
+    /// *Done*: commit the trim made.
+    TrimDone,
 }
 
 /// What the panel shows, read from the open photo.
@@ -75,6 +81,10 @@ pub struct ConversionView<'a> {
     pub unconverted: bool,
     /// The eyedropper in use, drawn pressed in (Task 11).
     pub dropper: Option<ConversionDropper>,
+    /// The trim tool: offered on this scan (no side under 64), and in
+    /// use (Task 12).
+    pub trim_offered: bool,
+    pub trimming: bool,
 }
 
 const RED: [Color32; 3] = [
@@ -277,6 +287,38 @@ pub fn conversion_ui(ui: &mut Ui, view: &ConversionView) -> Option<ConversionCha
             );
         });
     });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(view.trim_offered, |ui| {
+            let button = egui::Button::new("Trim\u{2026}").selected(view.trimming);
+            if ui
+                .add(button)
+                .on_hover_text(
+                    "Trim the picture by hand: shows the whole scan with handles on the \
+                     edges. Enter or Done keeps it, Esc leaves it as it was.",
+                )
+                .clicked()
+            {
+                change = Some(ConversionChange::Trim);
+            }
+        });
+        if view.trimming {
+            if ui
+                .button("No trim")
+                .on_hover_text("Put the handles back at the scan's edges")
+                .clicked()
+            {
+                change = Some(ConversionChange::TrimNone);
+            }
+            if ui
+                .button("Done")
+                .on_hover_text("Keep this trim (Enter)")
+                .clicked()
+            {
+                change = Some(ConversionChange::TrimDone);
+            }
+        }
+    });
     ui.add_space(6.0);
     if ui
         .button("Use for this roll")
@@ -359,7 +401,10 @@ pub fn conversion_change_actions(
         ConversionChange::Detect => vec![Action::DetectBase],
         ConversionChange::UseForRoll => vec![Action::UseForRoll],
         // The window takes the eyedropper buttons itself.
-        ConversionChange::Eyedropper(_) => Vec::new(),
+        ConversionChange::Eyedropper(_)
+        | ConversionChange::Trim
+        | ConversionChange::TrimNone
+        | ConversionChange::TrimDone => Vec::new(),
     }
 }
 
@@ -660,6 +705,8 @@ mod tests {
                 working,
                 unconverted,
                 dropper: None,
+                trim_offered: true,
+                trimming: false,
             };
             let mut panel = ToolPanel {
                 title: TITLE,

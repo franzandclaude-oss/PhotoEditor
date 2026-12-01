@@ -52,7 +52,7 @@ use crate::strip::ui::{RELIST_EVERY, Strip};
 use crate::tools::{
     self, ClippingControl, ConversionDropper, CurveTools, NoteChange, SamplePurpose, ToolUse,
     conversion_dropper_in_use, escape_actions, eyedropper_in_use, image_tool,
-    levels_change_actions,
+    levels_change_actions, trim_in_use,
 };
 use crate::view::gpu_tiles::texture_budget;
 use crate::view::viewer::{BACKGROUND, ViewOptions, Viewer};
@@ -132,6 +132,10 @@ pub struct PhotoEditorApp {
     /// A tool panel a shortcut asked for (Task 19): the panel column
     /// scrolls to its title in the next frame it is drawn.
     reveal: Option<PanelTarget>,
+    /// The trim being made while the trim tool is in use: its use and the
+    /// trim as held (unturned, level 0 pixels); saved only by Enter or
+    /// *Done* (Task 12).
+    trim_held: Option<(ToolUse, pe_engine::Trim)>,
 }
 
 #[cfg(test)]
@@ -152,6 +156,9 @@ mod review_input_order;
 #[cfg(test)]
 #[path = "app/steady_layout.rs"]
 mod steady_layout;
+#[cfg(test)]
+#[path = "app/trim_window.rs"]
+mod trim_window;
 
 mod top_bar;
 #[cfg(test)]
@@ -280,6 +287,7 @@ impl PhotoEditorApp {
             held_key: HeldKey::default(),
             text_had_keyboard: false,
             reveal: None,
+            trim_held: None,
             conversion_panel: ToolPanel {
                 title: crate::panels::conversion::TITLE,
                 open: true,
@@ -424,7 +432,13 @@ impl PhotoEditorApp {
         let free = ctx.memory(|m| m.focused().is_none())
             && self.version_dialog.is_none()
             && self.export_window.is_none()
-            && !self.settings.any_open();
+            && !self.settings.any_open()
+            // The trim tool keeps the arrow keys (Task 12).
+            && !self
+                .session
+                .view()
+                .photo
+                .is_some_and(|photo| trim_in_use(&photo.tool_uses).is_some());
         if free && let Some(current) = &open {
             let step = ctx.input_mut(|i| {
                 let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight) as i32;
@@ -794,6 +808,11 @@ impl PhotoEditorApp {
                                         unconverted: photo.working.is_none()
                                             && doc.conversion.is_none(),
                                         dropper: conversion_use.map(|(_, which)| which),
+                                        trim_offered: crate::trim_tool::offered((
+                                            photo.scan.level0.width,
+                                            photo.scan.level0.height,
+                                        )),
+                                        trimming: trim_in_use(&photo.tool_uses).is_some(),
                                     };
                                     (conversion_header, conversion_change) =
                                         conversion_panel(ui, conversion_open, &view);
@@ -907,6 +926,13 @@ impl PhotoEditorApp {
         }
         if let Some(ConversionChange::Eyedropper(which)) = conversion_change {
             self.conversion_dropper_button(which, conversion_use, effects);
+        } else if let Some(
+            change @ (ConversionChange::Trim
+            | ConversionChange::TrimNone
+            | ConversionChange::TrimDone),
+        ) = conversion_change
+        {
+            self.trim_button(change, effects);
         } else if let Some(change) = conversion_change {
             let actions =
                 conversion_change_actions(change, &mut self.drag, || self.session.drag_token());
@@ -1077,6 +1103,16 @@ impl PhotoEditorApp {
                 {
                     self.act(Action::EndToolUse(used), effects);
                 }
+                let trim = self
+                    .session
+                    .view()
+                    .photo
+                    .and_then(|photo| trim_in_use(&photo.tool_uses));
+                if self.curve_tools.on_image
+                    && let Some(used) = trim
+                {
+                    self.act(Action::EndToolUse(used), effects);
+                }
             }
             Some(CurvesChange::Edit(edit)) => {
                 self.curves.made(&edit);
@@ -1235,6 +1271,100 @@ impl PhotoEditorApp {
             }
         };
         self.act(action, effects);
+    }
+
+    /// The trim tool's buttons (Task 12): *Trim…* takes it up or puts it
+    /// down (as Esc: nothing is kept), *No trim* puts the handles at the
+    /// scan's edges, *Done* keeps the trim made.
+    fn trim_button(&mut self, change: ConversionChange, effects: &mut Vec<Effect>) {
+        let (in_use, scan) = {
+            let view = self.session.view();
+            match &view.photo {
+                Some(photo) => (
+                    trim_in_use(&photo.tool_uses),
+                    (photo.scan.level0.width, photo.scan.level0.height),
+                ),
+                None => return,
+            }
+        };
+        match (change, in_use) {
+            (ConversionChange::Trim, Some(used)) => {
+                self.act(Action::EndToolUse(used), effects);
+            }
+            (ConversionChange::Trim, None) => {
+                self.eyedropper_note = None;
+                self.curve_tools.on_image = false;
+                self.act(Action::BeginToolUse(SamplePurpose::Trim), effects);
+            }
+            (ConversionChange::TrimNone, Some(used)) => {
+                if let Some((held_use, held)) = &mut self.trim_held
+                    && *held_use == used
+                {
+                    *held = crate::trim_tool::starting(None, scan);
+                }
+            }
+            (ConversionChange::TrimDone, Some(_)) => self.commit_trim(effects),
+            _ => {}
+        }
+    }
+
+    /// Keeps the trim made: one undo step, and the tool is put down. A trim
+    /// that is the whole scan is no trim; one that changes nothing is no
+    /// step.
+    fn commit_trim(&mut self, effects: &mut Vec<Effect>) {
+        let (used, scan) = {
+            let view = self.session.view();
+            let Some(photo) = &view.photo else {
+                return;
+            };
+            let Some(used) = trim_in_use(&photo.tool_uses) else {
+                return;
+            };
+            (used, (photo.scan.level0.width, photo.scan.level0.height))
+        };
+        if let Some((held_use, held)) = self.trim_held.take()
+            && held_use == used
+        {
+            let trim = crate::trim_tool::to_save(held, scan);
+            self.act(
+                Action::Edit(Box::new(move |doc: &mut EditDoc| doc.geometry.trim = trim)),
+                effects,
+            );
+        }
+        self.act(Action::EndToolUse(used), effects);
+    }
+
+    /// Enter keeps the trim made, unless a text field or a dialog wants
+    /// the key (as Esc, decision 99). The key is taken, so a button that
+    /// still has the keyboard does not take it for a click.
+    fn enter(&mut self, ctx: &egui::Context, effects: &mut Vec<Effect>) {
+        let free = self.version_dialog.is_none()
+            && self.export_window.is_none()
+            && !self.settings.any_open()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.text_had_keyboard;
+        let trimming = self
+            .session
+            .view()
+            .photo
+            .is_some_and(|photo| trim_in_use(&photo.tool_uses).is_some());
+        if free && trimming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.commit_trim(effects);
+        }
+    }
+
+    /// The trim tool is put down when its panel is closed or gone.
+    fn trim_panel_gone(&mut self, effects: &mut Vec<Effect>) {
+        let used = {
+            let view = self.session.view();
+            view.photo.as_ref().and_then(|photo| {
+                let gone = !self.conversion_panel.open || !photo.state.doc().is_raw_negative();
+                trim_in_use(&photo.tool_uses).filter(|_| gone)
+            })
+        };
+        if let Some(used) = used {
+            self.act(Action::EndToolUse(used), effects);
+        }
     }
 
     /// The samples the session has found still wanted, each turned into an
@@ -1661,6 +1791,7 @@ impl eframe::App for PhotoEditorApp {
         // frame is gone when its sample arrives, so the session's checks
         // turn the sample away instead of making it an edit.
         self.escape(&ctx, &mut effects);
+        self.enter(&ctx, &mut effects);
         // And a press on the photo that has ended (the button is up, or the
         // channel was changed) before the replies are taken in, for the
         // same reason: its reply must not become a point (S2-M3).
@@ -1677,6 +1808,7 @@ impl eframe::App for PhotoEditorApp {
         // click anywhere else: the plot keeps it (decision 125).
         let keep_plot_keyboard = press_ended && self.plot_has_keyboard(&ctx);
         self.tool_panels(ui, keep_plot_keyboard, &mut effects);
+        self.trim_panel_gone(&mut effects);
         self.thumbnail_strip(ui, &ctx, &mut effects);
 
         let mut histogram_wanted = None;
@@ -1695,12 +1827,26 @@ impl eframe::App for PhotoEditorApp {
                     // Auto is working out the first conversion: the grey of
                     // the empty viewer, not the orange negative (call C9).
                     Some(photo) if photo.working == Some(AutoMode::Start) => {
+                        self.trim_held = None;
                         self.viewer.clear(self.session.worker());
                         ui.centered_and_justified(|ui| {
                             ui.label(RichText::new("Working out the conversion\u{2026}").weak());
                         });
                     }
                     Some(photo) => {
+                        // The trim tool's held trim: started from the saved
+                        // one (or the scan's edges) when the use begins,
+                        // gone with it.
+                        let scan = (photo.scan.level0.width, photo.scan.level0.height);
+                        match (trim_in_use(&photo.tool_uses), &self.trim_held) {
+                            (None, _) => self.trim_held = None,
+                            (Some(used), Some((held, _))) if *held == used => {}
+                            (Some(used), _) => {
+                                let saved = photo.state.doc().geometry.trim;
+                                self.trim_held =
+                                    Some((used, crate::trim_tool::starting(saved, scan)));
+                            }
+                        }
                         // The on-image tool works while the Curves panel is
                         // open.
                         let on_image = self.curve_tools.on_image && self.curves.panel.open;
@@ -1713,8 +1859,12 @@ impl eframe::App for PhotoEditorApp {
                             ViewOptions {
                                 clipping: overlay,
                                 held: before_held,
+                                trim: self.trim_held.map(|(_, trim)| trim),
                             },
                         );
+                        if let (Some(trim), Some((_, held))) = (out.trim, &mut self.trim_held) {
+                            *held = trim;
+                        }
                         histogram_wanted = out.wanted;
                         let eyedropper = eyedropper_in_use(&photo.tool_uses);
                         // A press on the photo with an eyedropper in use:
@@ -1741,6 +1891,7 @@ impl eframe::App for PhotoEditorApp {
                         photo_open = true;
                     }
                     None => {
+                        self.trim_held = None;
                         self.viewer.clear(self.session.worker());
                         ui.centered_and_justified(|ui| {
                             ui.label(
