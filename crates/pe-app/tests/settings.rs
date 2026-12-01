@@ -4,14 +4,20 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
+use pe_app::export::folder_memory::load_folder_memory;
+use pe_app::panels::settings_menu::copy_offered;
 use pe_app::photo_state::Resolution;
 use pe_app::session::{Action, Refusal};
+use pe_app::settings_presets::{FilmBase, FilmStock};
 use pe_app::settings_presets::{
     Group, GroupValues, Listed, PRESET_FORMAT, SettingsPreset, preset_folder,
 };
 use pe_app::worker::{Job, JobKind};
-use pe_engine::{EditDoc, InputProfileChoice, Tone};
+use pe_engine::{
+    BASE_MIN, BaseFrom, Conversion, EditDoc, InputProfileChoice, RECIPE, ScanType, Tone, Trim,
+};
 use pe_testkit::Chan;
+use pe_testkit::{NegSpec, negative_to_file};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -123,12 +129,16 @@ fn save_then_load_round_trips() {
     assert_eq!(listed.len(), 1);
     let preset = listed[0].clone().unwrap();
     assert_eq!(preset.name, "Portra 400");
-    assert_eq!(preset.format, PRESET_FORMAT);
+    // Tone settings only: written in the first format (call C18).
+    assert_eq!(preset.format, 1);
     assert_eq!(
         preset.groups,
         GroupValues::from_tone(&tone, &Group::ALL, false)
     );
-    assert_eq!(preset.groups.groups(), Group::ALL.to_vec());
+    assert_eq!(
+        preset.groups.groups(),
+        Group::offered(ScanType::DevelopedPositive, 3)
+    );
 
     // Only the groups ticked go in.
     save(&mut w, "Curves only", &[Group::Curves]).unwrap();
@@ -181,6 +191,74 @@ fn bad_preset_files_are_refused() {
         let points: Vec<[f32; 2]> = (0..n).map(|i| [i as f32 / n as f32, 0.5]).collect();
         json(&|v| v["groups"]["curves"]["master"]["points"] = serde_json::json!(points))
     };
+    // The conversion's groups (format 2): a good film stock and film base,
+    // and each broken in the ways that matter.
+    let stock = FilmStock {
+        channels: 3,
+        recipe: RECIPE,
+        shadows: [0.1; 3],
+        highlights: [2.0; 3],
+        shadow_balance: [0.0; 3],
+        highlight_balance: [0.0; 3],
+        exposure: 0.0,
+        contrast: 0.0,
+    };
+    let base = FilmBase {
+        channels: 3,
+        base: [0.5, 0.4, 0.3],
+        base_from: BaseFrom::Border,
+    };
+    let converted = SettingsPreset {
+        name: "converted".into(),
+        format: 2,
+        groups: GroupValues {
+            conversion: Some(stock.clone()),
+            film_base: Some(base.clone()),
+            ..GroupValues::default()
+        },
+        file_stem: String::new(),
+    };
+    let conv_json = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = serde_json::to_value(&converted).unwrap();
+        edit(&mut value);
+        serde_json::to_vec(&value).unwrap()
+    };
+    put_json(&w, "converted.json", conv_json(&|_| {}));
+    put_json(
+        &w,
+        "white_1e39.json",
+        conv_json(&|v| v["groups"]["conversion"]["highlights"][0] = serde_json::json!(1e39)),
+    );
+    put_json(
+        &w,
+        "base_zero.json",
+        conv_json(&|v| v["groups"]["film_base"]["base"][1] = serde_json::json!(0.0)),
+    );
+    put_json(
+        &w,
+        "black_above_white.json",
+        conv_json(&|v| v["groups"]["conversion"]["shadows"][2] = serde_json::json!(3.0)),
+    );
+    put_json(
+        &w,
+        "exposure_9.json",
+        conv_json(&|v| v["groups"]["conversion"]["exposure"] = serde_json::json!(9.0)),
+    );
+    put_json(
+        &w,
+        "two_channels.json",
+        conv_json(&|v| v["groups"]["film_base"]["channels"] = serde_json::json!(2)),
+    );
+    put_json(
+        &w,
+        "format_1_with_a_conversion.json",
+        conv_json(&|v| v["format"] = serde_json::json!(1)),
+    );
+    put_json(
+        &w,
+        "stock_with_a_base.json",
+        conv_json(&|v| v["groups"]["conversion"]["base"] = serde_json::json!([0.5, 0.4, 0.3])),
+    );
     put_json(&w, "ten_thousand_points.json", points(10_000));
     // Small enough to be read, but a curve may have 16 points.
     put_json(&w, "seventeen_points.json", points(17));
@@ -208,14 +286,72 @@ fn bad_preset_files_are_refused() {
         "out_of_range",
         "ten_thousand_points",
         "seventeen_points",
+        "white_1e39",
+        "base_zero",
+        "black_above_white",
+        "exposure_9",
+        "two_channels",
+        "format_1_with_a_conversion",
+        "stock_with_a_base",
     ] {
         assert!(!reason(bad).is_empty(), "{bad} has no reason");
     }
+    assert!(
+        reason("white_1e39").contains("white point"),
+        "{}",
+        reason("white_1e39")
+    );
+    assert!(
+        reason("base_zero").contains("film base"),
+        "{}",
+        reason("base_zero")
+    );
+    assert!(reason("black_above_white").contains("white point"));
+    assert!(reason("exposure_9").contains("exposure"));
     assert_eq!(reason("newer"), "made by a newer version of the app");
     assert!(reason("out_of_range").contains("temperature"));
     // Only the good one is usable; the folder and the link aren't read.
     let usable: Vec<_> = listed.iter().flatten().map(|p| p.name.clone()).collect();
-    assert_eq!(usable, ["good"]);
+    assert_eq!(usable, ["converted", "good"]);
+    // Values JSON can't hold are refused by the check itself (C-M1), and a
+    // dense film base is not refused for what the points would do.
+    let broken = |edit: &dyn Fn(&mut GroupValues)| {
+        let mut groups = converted.groups.clone();
+        edit(&mut groups);
+        groups.check()
+    };
+    assert!(broken(&|_| {}).is_ok());
+    for (what, edit) in [
+        (
+            "NaN exposure",
+            Box::new(|g: &mut GroupValues| g.conversion.as_mut().unwrap().exposure = f32::NAN)
+                as Box<dyn Fn(&mut GroupValues)>,
+        ),
+        (
+            "NaN white",
+            Box::new(|g| g.conversion.as_mut().unwrap().highlights[1] = f32::NAN),
+        ),
+        (
+            "infinite black balance",
+            Box::new(|g| g.conversion.as_mut().unwrap().shadow_balance[0] = f32::INFINITY),
+        ),
+        (
+            "NaN base",
+            Box::new(|g| g.film_base.as_mut().unwrap().base[2] = f32::NAN),
+        ),
+        (
+            "base 0",
+            Box::new(|g| g.film_base.as_mut().unwrap().base[0] = 0.0),
+        ),
+        (
+            "base above 1",
+            Box::new(|g| g.film_base.as_mut().unwrap().base[0] = 1.5),
+        ),
+    ] {
+        assert!(broken(&*edit).is_err(), "{what} was accepted");
+    }
+    let dense = broken(&|g| g.film_base.as_mut().unwrap().base = [BASE_MIN; 3]);
+    assert!(dense.is_ok(), "a dense base is a base: {dense:?}");
     let names: Vec<_> = listed
         .iter()
         .map(|l| match l {
@@ -869,10 +1005,11 @@ fn a_preset_with_a_name_that_cannot_be_one_is_refused() {
 fn a_preset_for_colour_only_groups_does_nothing_on_a_grey_photo() {
     let colour_only =
         GroupValues::from_tone(&busy_tone(), &[Group::Balance, Group::Saturation], false);
-    assert!(colour_only.applies_on(false));
-    assert!(!colour_only.applies_on(true));
+    let positive = ScanType::DevelopedPositive;
+    assert!(colour_only.applies_on(positive, 3));
+    assert!(!colour_only.applies_on(positive, 1));
     let all = GroupValues::from_tone(&busy_tone(), &Group::ALL, false);
-    assert!(all.applies_on(true));
+    assert!(all.applies_on(positive, 1));
 }
 
 #[test]
@@ -992,5 +1129,497 @@ fn a_copy_that_could_not_be_emptied_says_the_name_is_taken_by_an_unfinished_file
     assert!(
         msg.contains("Portra") && msg.contains("unfinished file") && msg.contains("disk full"),
         "{msg}"
+    );
+}
+
+// ---------------------------------- film stocks, film bases, formats (stage 3)
+
+const BASE: [f32; 3] = [0.3, 0.15, 0.056];
+
+/// A generated raw negative with a film border, so Auto reads `Border`.
+fn raw(w: &World, name: &str, width: u32, height: u32, channels: u8) -> PathBuf {
+    let spec = NegSpec {
+        border: [28; 4],
+        channels,
+        ..NegSpec::new(width, height, BASE)
+    };
+    let path = w.scans().join(name);
+    negative_to_file(&spec, &path).unwrap();
+    path
+}
+
+/// Opens a raw negative and waits for Auto's starting conversion.
+fn open_raw(w: &mut World, path: &Path) {
+    w.open(path);
+    w.settle("Auto's answer", |w| {
+        w.state().doc().conversion.is_some()
+            && w.session.view().photo.is_some_and(|p| p.working.is_none())
+    });
+}
+
+fn conversion_of(w: &World) -> Conversion {
+    w.state().doc().conversion.clone().unwrap()
+}
+
+fn set_conversion(w: &mut World, edit: impl FnOnce(&mut Conversion) + 'static) {
+    w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+        edit(doc.conversion.as_mut().unwrap());
+    })));
+}
+
+/// The one listed preset called `name`.
+fn listed_preset(w: &mut World, name: &str) -> SettingsPreset {
+    list(w)
+        .into_iter()
+        .flatten()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name} is not usable"))
+}
+
+fn file_json(w: &World, name: &str) -> serde_json::Value {
+    let bytes = fs::read(folder(w).join(format!("{name}.json"))).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A film stock with something in every setting.
+fn busy_conversion(c: &mut Conversion) {
+    c.shadows = [0.2, 0.25, 0.3];
+    c.highlights = [1.5, 1.6, 1.7];
+    c.shadow_balance = [10.0, -10.0, 20.0];
+    c.highlight_balance = [-5.0, 5.0, 15.0];
+    c.exposure = 0.75;
+    c.contrast = 30.0;
+}
+
+#[test]
+fn a_format_1_preset_still_loads() {
+    // Written by the stage 2 code (see the file's origin in the handover):
+    // every tone group, in the first format.
+    let bytes = include_bytes!("data/preset_format1_stage2.json");
+    let (mut w, _) = open_one();
+    put_json(&w, "Stage 2 Portra.json", bytes.to_vec());
+    let preset = listed_preset(&mut w, "Stage 2 Portra");
+    assert_eq!(preset.format, 1);
+    assert_eq!(
+        preset.groups,
+        GroupValues::from_tone(&busy_tone(), &Group::ALL, false),
+        "format 1 reads as format 2 with neither new group"
+    );
+    assert_eq!(preset.groups.conversion, None);
+    assert_eq!(preset.groups.film_base, None);
+    // And it applies.
+    w.act(Action::ApplySettings(preset.groups));
+    assert_eq!(tone_of(&w), busy_tone());
+}
+
+#[test]
+fn a_tone_only_preset_is_written_as_format_1() {
+    let (mut w, _) = open_one();
+    set_tone(&mut w, busy_tone());
+    // Every group ticked on a positive: the conversion's two aren't there.
+    save(&mut w, "All", &Group::ALL).unwrap();
+    save(&mut w, "Levels", &[Group::Levels]).unwrap();
+    for name in ["All", "Levels"] {
+        let json = file_json(&w, name);
+        assert_eq!(json["format"], 1, "{name}");
+        let groups = json["groups"].as_object().unwrap();
+        assert!(!groups.contains_key("conversion"), "{name}");
+        assert!(!groups.contains_key("film_base"), "{name}");
+    }
+    // Nor does a raw negative's tone-only preset use the new format.
+    let mut w = World::new();
+    let scan = raw(&w, "n.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    set_tone(&mut w, busy_tone());
+    save(&mut w, "Tone", &[Group::Levels, Group::Curves]).unwrap();
+    assert_eq!(file_json(&w, "Tone")["format"], 1);
+    let again = listed_preset(&mut w, "Tone");
+    assert_eq!(again.format, 1);
+}
+
+#[test]
+fn a_preset_with_a_conversion_group_is_format_2() {
+    let mut w = World::new();
+    let scan = raw(&w, "n.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    save(&mut w, "Stock", &[Group::Conversion]).unwrap();
+    save(&mut w, "Base", &[Group::FilmBase]).unwrap();
+    save(&mut w, "Both", &[Group::Conversion, Group::Levels]).unwrap();
+    for name in ["Stock", "Base", "Both"] {
+        assert_eq!(file_json(&w, name)["format"], 2, "{name}");
+        assert_eq!(listed_preset(&mut w, name).format, 2, "{name}");
+    }
+}
+
+#[test]
+fn a_film_stock_preset_has_no_base_or_trim() {
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    set_conversion(&mut w, busy_conversion);
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.geometry.trim = Some(Trim {
+            x0: 10,
+            y0: 12,
+            x1: 200,
+            y1: 180,
+        });
+    })));
+    save(&mut w, "Stock", &[Group::Conversion]).unwrap();
+    let json = file_json(&w, "Stock");
+    let stock = json["groups"]["conversion"].as_object().unwrap();
+    let mut keys: Vec<_> = stock.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "channels",
+            "contrast",
+            "exposure",
+            "highlight_balance",
+            "highlights",
+            "recipe",
+            "shadow_balance",
+            "shadows"
+        ]
+    );
+    assert!(json["groups"].get("film_base").is_none());
+    assert!(!json.to_string().contains("trim"), "{json}");
+
+    // On another negative it sets the points, balances, exposure and
+    // contrast, and leaves the base, where it came from, the switch and
+    // the trim.
+    let other = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &other);
+    set_conversion(&mut w, |c| {
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Picked;
+        c.on = false;
+    });
+    let before = conversion_of(&w);
+    let trim = w.state().doc().geometry.trim;
+    let preset = listed_preset(&mut w, "Stock");
+    w.act(Action::ApplySettings(preset.groups));
+    let after = conversion_of(&w);
+    assert_eq!(after.shadows, [0.2, 0.25, 0.3]);
+    assert_eq!(after.highlights, [1.5, 1.6, 1.7]);
+    assert_eq!(after.shadow_balance, [10.0, -10.0, 20.0]);
+    assert_eq!(after.highlight_balance, [-5.0, 5.0, 15.0]);
+    assert_eq!((after.exposure, after.contrast), (0.75, 30.0));
+    assert_eq!(after.base, before.base);
+    assert_eq!(after.base_from, BaseFrom::Picked);
+    assert!(!after.on);
+    assert_eq!(w.state().doc().geometry.trim, trim);
+    // One undo step.
+    w.act(Action::Undo);
+    assert_eq!(conversion_of(&w), before);
+}
+
+#[test]
+fn a_film_base_preset_keeps_the_base_and_its_source() {
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    set_conversion(&mut w, |c| {
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Picked;
+    });
+    save(&mut w, "Roll 7", &[Group::FilmBase]).unwrap();
+    let preset = listed_preset(&mut w, "Roll 7");
+    assert_eq!(
+        preset.groups.film_base,
+        Some(FilmBase {
+            channels: 3,
+            base: [0.5, 0.4, 0.3],
+            base_from: BaseFrom::Picked,
+        })
+    );
+    assert_eq!(preset.groups.conversion, None);
+
+    let other = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &other);
+    set_conversion(&mut w, busy_conversion);
+    let before = conversion_of(&w);
+    let tone = tone_of(&w);
+    w.act(Action::ApplySettings(preset.groups));
+    let after = conversion_of(&w);
+    assert_eq!(after.base, [0.5, 0.4, 0.3]);
+    assert_eq!(after.base_from, BaseFrom::Preset);
+    // Nothing else of the conversion moved, nor the tone.
+    assert_eq!(
+        Conversion {
+            base: before.base,
+            base_from: before.base_from,
+            ..after.clone()
+        },
+        before
+    );
+    assert_eq!(tone_of(&w), tone);
+    w.act(Action::Undo);
+    assert_eq!(conversion_of(&w), before);
+}
+
+#[test]
+fn an_estimated_base_stays_estimated_through_a_preset() {
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    set_conversion(&mut w, |c| {
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Estimated;
+    });
+    save(&mut w, "Guess", &[Group::FilmBase]).unwrap();
+    let preset = listed_preset(&mut w, "Guess");
+    assert_eq!(
+        preset.groups.film_base.as_ref().unwrap().base_from,
+        BaseFrom::Estimated
+    );
+    let other = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &other);
+    w.act(Action::ApplySettings(preset.groups));
+    assert_eq!(conversion_of(&w).base, [0.5, 0.4, 0.3]);
+    assert_eq!(conversion_of(&w).base_from, BaseFrom::Estimated);
+}
+
+#[test]
+fn the_conversion_groups_are_offered_only_on_raw_negatives() {
+    let both = [Group::Conversion, Group::FilmBase];
+    for scan_type in [ScanType::DevelopedPositive, ScanType::RawPositive] {
+        for channels in [1, 3] {
+            let offered = Group::offered(scan_type, channels);
+            assert!(
+                both.iter().all(|g| !offered.contains(g)),
+                "{scan_type:?} {channels}"
+            );
+        }
+    }
+    let colour = Group::offered(ScanType::RawNegative, 3);
+    assert!(both.iter().all(|g| colour.contains(g)));
+    assert!(colour.contains(&Group::Balance));
+    let grey = Group::offered(ScanType::RawNegative, 1);
+    assert!(both.iter().all(|g| grey.contains(g)));
+    assert!(!grey.contains(&Group::Balance) && !grey.contains(&Group::Saturation));
+
+    // A preset of only the conversion's groups does nothing on a positive.
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    save(&mut w, "Stock", &[Group::Conversion, Group::FilmBase]).unwrap();
+    let preset = listed_preset(&mut w, "Stock");
+    assert!(preset.groups.applies_on(ScanType::RawNegative, 3));
+    assert!(!preset.groups.applies_on(ScanType::DevelopedPositive, 3));
+    let positive = w.scan("p.tif", 40, 30);
+    w.open(&positive);
+    let before = w.state().doc().clone();
+    w.act(Action::ApplySettings(preset.groups));
+    assert_eq!(*before, **w.state().doc());
+    assert_eq!(w.state().doc().conversion, None);
+}
+
+#[test]
+fn a_colour_base_is_not_applied_to_a_grey_negative() {
+    let mut w = World::new();
+    let colour = raw(&w, "c.tif", 256, 232, 3);
+    open_raw(&mut w, &colour);
+    set_conversion(&mut w, busy_conversion);
+    set_tone(&mut w, busy_tone());
+    save(
+        &mut w,
+        "Colour",
+        &[Group::Conversion, Group::FilmBase, Group::Levels],
+    )
+    .unwrap();
+    let preset = listed_preset(&mut w, "Colour");
+
+    let grey = raw(&w, "g.tif", 240, 200, 1);
+    open_raw(&mut w, &grey);
+    let before = conversion_of(&w);
+    w.act(Action::ApplySettings(preset.groups.clone()));
+    // The conversion's groups were skipped, and the top bar says so; the
+    // tone part still applied.
+    assert_eq!(conversion_of(&w), before);
+    assert!(
+        matches!(w.refusal(), Some(Refusal::Preset(_))),
+        "{:?}",
+        w.refusal()
+    );
+    assert_eq!(tone_of(&w).levels.master, busy_tone().levels.master);
+
+    // The other way round: a grey negative's base on a colour one.
+    save(&mut w, "Grey", &[Group::Conversion, Group::FilmBase]).unwrap();
+    let grey_preset = listed_preset(&mut w, "Grey");
+    assert_eq!(grey_preset.groups.film_base.as_ref().unwrap().channels, 1);
+    open_raw(&mut w, &colour);
+    let before = conversion_of(&w);
+    w.act(Action::ApplySettings(grey_preset.groups));
+    assert_eq!(conversion_of(&w), before);
+    assert!(matches!(w.refusal(), Some(Refusal::Preset(_))));
+}
+
+fn previous_conversion(w: &World) -> Option<Conversion> {
+    w.session
+        .view()
+        .presets
+        .previous
+        .and_then(|p| p.conversion.clone())
+}
+
+#[test]
+fn copy_from_previous_carries_the_conversion() {
+    let mut w = World::new();
+    let a = raw(&w, "a.tif", 256, 232, 3);
+    let b = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &a);
+    // Only conversion edits: no tone was touched.
+    set_conversion(&mut w, |c| {
+        busy_conversion(c);
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Picked;
+    });
+    w.act(Action::Edit(Box::new(|doc: &mut EditDoc| {
+        doc.geometry.trim = Some(Trim {
+            x0: 10,
+            y0: 12,
+            x1: 200,
+            y1: 180,
+        });
+    })));
+    let theirs = conversion_of(&w);
+    assert_eq!(tone_of(&w), Tone::default());
+
+    open_raw(&mut w, &b);
+    assert_eq!(
+        previous_of(&w),
+        Some(a.clone()),
+        "the conversion was edited"
+    );
+    assert_eq!(previous_conversion(&w), Some(theirs.clone()));
+    let before = conversion_of(&w);
+    let previous = w.session.view().presets.previous.unwrap().clone();
+    assert!(copy_offered(&previous, ScanType::RawNegative, 3).contains(&Group::Conversion));
+    w.act(Action::CopyFromPrevious(vec![Group::Conversion]));
+    assert_eq!(
+        conversion_of(&w),
+        theirs,
+        "the whole conversion, base and source as they were"
+    );
+    assert_eq!(w.state().doc().geometry.trim, None, "never the trim");
+    w.act(Action::Undo);
+    assert_eq!(conversion_of(&w), before);
+    assert!(!w.state().can_undo());
+
+    // Not between a raw negative and a positive, either way.
+    let p = w.scan("p.tif", 44, 33);
+    w.open(&p);
+    assert_eq!(previous_of(&w), Some(b.clone()));
+    let previous = w.session.view().presets.previous.unwrap().clone();
+    assert!(!copy_offered(&previous, ScanType::DevelopedPositive, 3).contains(&Group::Conversion));
+    w.act(Action::CopyFromPrevious(vec![Group::Conversion]));
+    assert_eq!(w.state().doc().conversion, None);
+    assert!(!w.state().can_undo());
+
+    // A positive's tone goes to a raw negative; its (absent) conversion
+    // does not touch the negative's.
+    set_tone(&mut w, busy_tone());
+    w.open(&a);
+    let previous = w.session.view().presets.previous.unwrap().clone();
+    assert!(!copy_offered(&previous, ScanType::RawNegative, 3).contains(&Group::Conversion));
+    let before = conversion_of(&w);
+    w.act(Action::CopyFromPrevious(vec![
+        Group::Conversion,
+        Group::Levels,
+    ]));
+    assert_eq!(conversion_of(&w), before);
+    assert_eq!(tone_of(&w).levels.master, busy_tone().levels.master);
+}
+
+#[test]
+fn copy_from_previous_needs_the_same_channel_count() {
+    let mut w = World::new();
+    let colour = raw(&w, "c.tif", 256, 232, 3);
+    let grey = raw(&w, "g.tif", 240, 200, 1);
+    open_raw(&mut w, &colour);
+    set_conversion(&mut w, busy_conversion);
+    open_raw(&mut w, &grey);
+    let previous = w.session.view().presets.previous.unwrap().clone();
+    assert!(!copy_offered(&previous, ScanType::RawNegative, 1).contains(&Group::Conversion));
+    let before = conversion_of(&w);
+    w.act(Action::CopyFromPrevious(vec![Group::Conversion]));
+    assert_eq!(conversion_of(&w), before);
+    assert!(matches!(w.refusal(), Some(Refusal::Preset(_))));
+}
+
+#[test]
+fn auto_alone_does_not_make_a_photo_previous() {
+    let mut w = World::new();
+    let a = raw(&w, "a.tif", 256, 232, 3);
+    let b = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &a);
+    assert!(w.state().doc().conversion.is_some());
+    open_raw(&mut w, &b);
+    assert_eq!(previous_of(&w), None, "A was only looked at");
+
+    // Pressing Auto again that finds the same thing changes nothing, so it
+    // is no edit either.
+    w.act(Action::AutoAgain);
+    w.settle("Auto again", |w| {
+        w.session.view().photo.is_some_and(|p| p.working.is_none())
+    });
+    open_raw(&mut w, &a);
+    assert_eq!(previous_of(&w), None);
+
+    // A change of the conversion by the user makes it the previous photo,
+    // with the conversion and nothing else edited.
+    set_conversion(&mut w, |c| c.exposure = 0.5);
+    open_raw(&mut w, &b);
+    assert_eq!(previous_of(&w), Some(a.clone()));
+}
+
+#[test]
+fn applying_a_preset_leaves_the_roll_setting_alone() {
+    let mut w = World::new();
+    let a = raw(&w, "a.tif", 256, 232, 3);
+    let b = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &a);
+    set_conversion(&mut w, |c| {
+        busy_conversion(c);
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Picked;
+    });
+    save(&mut w, "Both", &[Group::Conversion, Group::FilmBase]).unwrap();
+    let preset = listed_preset(&mut w, "Both");
+
+    // No roll setting stored: applying doesn't make one.
+    open_raw(&mut w, &b);
+    let writes = w.session.folder_writes_asked();
+    w.act(Action::ApplySettings(preset.groups.clone()));
+    w.pump_for(50);
+    assert_eq!(w.session.folder_writes_asked(), writes);
+    assert!(
+        load_folder_memory(&w.dirs().config, &w.scans())
+            .roll
+            .is_none()
+    );
+
+    // One stored on purpose stays exactly as it was.
+    w.act(Action::UseForRoll);
+    w.settle("the roll to be written", |w| {
+        load_folder_memory(&w.dirs().config, &w.scans())
+            .roll
+            .is_some()
+    });
+    let stored = load_folder_memory(&w.dirs().config, &w.scans()).roll;
+    set_conversion(&mut w, |c| {
+        c.base = [0.2, 0.2, 0.2];
+        c.base_from = BaseFrom::Border;
+    });
+    let writes = w.session.folder_writes_asked();
+    w.act(Action::ApplySettings(preset.groups));
+    w.pump_for(50);
+    assert_eq!(conversion_of(&w).base_from, BaseFrom::Preset);
+    assert_eq!(w.session.folder_writes_asked(), writes);
+    assert_eq!(
+        load_folder_memory(&w.dirs().config, &w.scans()).roll,
+        stored
     );
 }

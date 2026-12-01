@@ -302,8 +302,9 @@ pub struct PhotoState {
     /// Goes up by one on every change that must reach disk. Only ever
     /// compared with revisions of the same `PhotoId`.
     pub revision: u64,
-    /// An edit changed the tone since the session last asked
-    /// ([`PhotoState::take_tone_edited`]).
+    /// An edit changed the tone or the conversion since the session last
+    /// asked ([`PhotoState::take_tone_edited`]). Auto's starting point is
+    /// not an edit (it does not pass through `apply_edit`).
     tone_edited: bool,
     /// Newest revision of this `PhotoId` known to be on disk.
     pub saved_revision: u64,
@@ -732,7 +733,8 @@ impl PhotoState {
             self.fingerprint.height,
         );
         if doc != **self.doc() {
-            self.tone_edited |= doc.tone != self.doc().tone;
+            self.tone_edited |=
+                doc.tone != self.doc().tone || doc.conversion != self.doc().conversion;
             commit(self.history_mut(), doc);
             self.revision += 1;
         }
@@ -792,8 +794,8 @@ impl PhotoState {
         }
     }
 
-    /// The version whose tone an edit has changed since this was last
-    /// asked, if any (undo, redo and version switches are not edits).
+    /// The version whose tone or conversion an edit has changed since this
+    /// was last asked, if any (undo, redo and version switches are not edits).
     pub fn take_tone_edited(&mut self) -> Option<usize> {
         std::mem::take(&mut self.tone_edited).then(|| self.current_version())
     }

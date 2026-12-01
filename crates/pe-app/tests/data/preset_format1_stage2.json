@@ -1,0 +1,122 @@
+{
+  "name": "Stage 2 Portra",
+  "format": 1,
+  "groups": {
+    "balance": {
+      "on": true,
+      "temperature": 30.0,
+      "tint": -10.0
+    },
+    "levels": {
+      "on": true,
+      "master": {
+        "in_black": 0.0,
+        "in_white": 1.0,
+        "gamma": 1.4,
+        "out_black": 0.0,
+        "out_white": 1.0
+      },
+      "red": {
+        "in_black": 0.1,
+        "in_white": 1.0,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0
+      },
+      "green": {
+        "in_black": 0.0,
+        "in_white": 1.0,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0
+      },
+      "blue": {
+        "in_black": 0.0,
+        "in_white": 1.0,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0
+      }
+    },
+    "curves": {
+      "on": true,
+      "master": {
+        "points": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            0.6
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      },
+      "red": {
+        "points": [
+          [
+            0.0,
+            0.1
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      },
+      "green": {
+        "points": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      },
+      "blue": {
+        "points": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    "saturation": {
+      "on": true,
+      "saturation": 25.0,
+      "vibrance": 0.0
+    },
+    "bw": {
+      "on": true,
+      "red": 40.0,
+      "green": 72.0,
+      "blue": 7.0
+    },
+    "toning": {
+      "on": true,
+      "highlights": {
+        "hue": 0.0,
+        "strength": 30.0
+      },
+      "shadows": {
+        "hue": 0.0,
+        "strength": 0.0
+      },
+      "split": false,
+      "balance": 0.0
+    },
+    "master_only": false
+  }
+}

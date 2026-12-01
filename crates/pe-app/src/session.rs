@@ -375,6 +375,9 @@ pub enum Refusal {
     Working,
     /// A conversion eyedropper turned a point down, and says why (Task 11).
     Dropper(&'static str),
+    /// Part of a preset or a copy did not fit this photo and was left out;
+    /// the rest was applied (Task 13).
+    Preset(&'static str),
 }
 
 /// Something the user is told above the picture.
@@ -2021,17 +2024,23 @@ impl Session {
             Some(photo) if photo.frozen => self.refusal = Some(Refusal::Frozen),
             Some(photo) => {
                 change(&mut photo.state);
-                // The one place a committed edit passes through: a scan
-                // whose tone an edit changed is "edited in this session",
-                // even if it is undone later (B-2).
-                if let Some(version) = photo.state.take_tone_edited() {
-                    self.presets
-                        .edited
-                        .insert(photo.state.scan_path.clone(), version);
-                }
+                self.note_edited();
                 self.after_change(now);
             }
             None => self.refusal = Some(Refusal::NotNow),
+        }
+    }
+
+    /// A scan whose tone or conversion an edit changed is "edited in this
+    /// session", even if it is undone later (B-2). Auto's starting point
+    /// is not an edit. Called wherever a committed edit passes through.
+    fn note_edited(&mut self) {
+        if let Some(photo) = &mut self.open
+            && let Some(version) = photo.state.take_tone_edited()
+        {
+            self.presets
+                .edited
+                .insert(photo.state.scan_path.clone(), version);
         }
     }
 
@@ -2950,6 +2959,8 @@ impl Session {
                 open.auto_note = Some((version, crate::notices::AUTO_FAILED_TEXT.to_string()));
             }
         }
+        // Pressing Auto again or Detect base is the user's own edit.
+        self.note_edited();
         self.after_change(now);
     }
 

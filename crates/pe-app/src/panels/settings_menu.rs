@@ -9,6 +9,7 @@
 use crate::session::{PresetsView, PreviousPhoto};
 use crate::settings_presets::{Group, GroupValues, check_name};
 use eframe::egui::{self, Align2, Context, Ui};
+use pe_engine::ScanType;
 use std::path::{Path, PathBuf};
 
 /// What the user chose.
@@ -28,11 +29,11 @@ pub enum SettingsChange {
 
 /// Which groups are ticked, in the order of [`Group::ALL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ticks([bool; 5]);
+pub struct Ticks([bool; Group::ALL.len()]);
 
 impl Ticks {
     fn all() -> Ticks {
-        Ticks([true; 5])
+        Ticks([true; Group::ALL.len()])
     }
 
     fn of(&self, group: Group) -> bool {
@@ -177,8 +178,11 @@ impl Default for NameWindow {
 /// What the menu is drawn from.
 pub struct SettingsView<'a> {
     pub presets: &'a PresetsView<'a>,
-    /// A grey photo: the colour-only groups are not offered.
-    pub gray: bool,
+    /// The photo's scan type and channel count: the colour-only groups are
+    /// not offered on a grey scan, nor the conversion's on anything but a
+    /// raw negative.
+    pub scan_type: ScanType,
+    pub channels: u8,
     /// The photo can be changed (it is not being left).
     pub editable: bool,
     /// The open photo's scan: a window belongs to it.
@@ -208,7 +212,7 @@ pub fn settings_button(
     let shown = ui.add_enabled_ui(view.editable, |ui| {
         ui.menu_button("Settings \u{25be}", |ui| {
             ui.menu_button("Apply settings\u{2026}", |ui| {
-                change = apply_list(ui, view.presets, false, view.gray);
+                change = apply_list(ui, view.presets, false, view.scan_type, view.channels);
             });
             if ui.button("Save settings\u{2026}").clicked() {
                 state.show(view, Window::Save(NameWindow::default(), Ticks::all()));
@@ -235,7 +239,7 @@ pub fn settings_button(
     change
 }
 
-const NOTHING_FITS: &str = "Nothing in it applies to a black-and-white scan.";
+const NOTHING_FITS: &str = "Nothing in it fits this photo.";
 const NO_PREVIOUS: &str = "No other photo has been edited yet.";
 
 /// The presets as buttons: usable ones apply, the others are greyed with
@@ -244,7 +248,8 @@ fn apply_list(
     ui: &mut Ui,
     presets: &PresetsView,
     only_curves: bool,
-    gray: bool,
+    scan_type: ScanType,
+    channels: u8,
 ) -> Option<SettingsChange> {
     let mut change = None;
     let Some(listed) = presets.listed else {
@@ -255,7 +260,7 @@ fn apply_list(
     for entry in listed {
         match entry {
             Ok(preset) if only_curves && !preset.groups.holds_curves() => {}
-            Ok(preset) if !only_curves && !preset.groups.applies_on(gray) => {
+            Ok(preset) if !only_curves && !preset.groups.applies_on(scan_type, channels) => {
                 shown += 1;
                 ui.add_enabled(false, egui::Button::new(preset.label()))
                     .on_disabled_hover_text(NOTHING_FITS);
@@ -302,7 +307,7 @@ pub fn settings_windows(
         return None;
     }
     let mut change = None;
-    let offered = Group::offered(view.gray);
+    let offered = Group::offered(view.scan_type, view.channels);
     let keep = match &mut opened.window {
         Window::Save(name, ticks) => {
             let make = |name: String, groups: Vec<Group>| SettingsChange::Save { name, groups };
@@ -338,7 +343,7 @@ pub fn settings_windows(
             )
         }
         Window::Copy(ticks) => match view.presets.previous {
-            Some(previous) => copy_window(ctx, ticks, previous, view.gray, &mut change),
+            Some(previous) => copy_window(ctx, ticks, previous, view, &mut change),
             // It went away (another photo): nothing to copy from.
             None => false,
         },
@@ -356,6 +361,27 @@ fn note_edit(name: &mut NameWindow) {
         name.seen = name.name.clone();
         name.problem = None;
     }
+}
+
+/// What *Copy from previous photo* offers between `previous` and the open
+/// photo: the tone groups both can hold, and the whole conversion (the
+/// base with it, never the trim) when both are raw negatives of one
+/// channel count and the previous one has a conversion. The film base is
+/// not offered on its own: it goes with the conversion.
+pub fn copy_offered(previous: &PreviousPhoto, scan_type: ScanType, channels: u8) -> Vec<Group> {
+    let whole = scan_type == ScanType::RawNegative
+        && previous.raw_negative
+        && previous.channels == channels
+        && previous.conversion.is_some();
+    Group::offered(scan_type, channels)
+        .into_iter()
+        .filter(|group| !(previous.gray() && group.colour_only()))
+        .filter(|group| match group {
+            Group::Conversion => whole,
+            Group::FilmBase => false,
+            _ => true,
+        })
+        .collect()
 }
 
 fn file_name(previous: &PreviousPhoto) -> String {
@@ -464,10 +490,10 @@ fn copy_window(
     ctx: &Context,
     ticks: &mut Ticks,
     previous: &PreviousPhoto,
-    gray: bool,
+    view: &SettingsView,
     change: &mut Option<SettingsChange>,
 ) -> bool {
-    let offered = Group::offered(gray || previous.gray);
+    let offered = copy_offered(previous, view.scan_type, view.channels);
     let mut open = true;
     egui::Window::new("Copy from previous photo")
         .collapsible(false)
@@ -501,7 +527,7 @@ pub fn curve_presets_row(
     let mut change = None;
     ui.horizontal(|ui| {
         let menu = ui.menu_button("Presets \u{25be}", |ui| {
-            change = apply_list(ui, view.presets, true, false);
+            change = apply_list(ui, view.presets, true, view.scan_type, view.channels);
         });
         if menu.response.clicked() && menu.inner.is_some() && change.is_none() {
             change = Some(SettingsChange::List);
@@ -522,7 +548,8 @@ mod tests {
     fn view<'a>(presets: &'a PresetsView<'a>) -> SettingsView<'a> {
         SettingsView {
             presets,
-            gray: false,
+            scan_type: ScanType::DevelopedPositive,
+            channels: 3,
             editable: true,
             scan: Some(Path::new("a.tif")),
         }

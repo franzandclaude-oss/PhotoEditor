@@ -7,10 +7,10 @@
 
 use super::{OpenPhoto, Refusal, Session};
 use crate::settings_presets::{
-    COPY_NAME, CURVE_PRESET_NAME, Group, GroupValues, Listed, PRESET_FORMAT, SettingsPreset, apply,
+    COPY_NAME, CURVE_PRESET_NAME, Group, GroupValues, Listed, SettingsPreset, Skipped, apply,
 };
 use crate::worker::Job;
-use pe_engine::Tone;
+use pe_engine::{Conversion, Tone};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -21,11 +21,22 @@ use std::time::Instant;
 pub struct PreviousPhoto {
     pub scan: PathBuf,
     pub tone: Tone,
-    /// It was a grey scan: it has nothing to give the colour-only groups.
-    pub gray: bool,
+    /// The scan's channel count: a grey scan (one channel) has nothing to
+    /// give the colour-only groups, and a conversion copies only between
+    /// scans with the same count.
+    pub channels: u8,
+    /// It was a raw negative.
+    pub raw_negative: bool,
+    /// Its conversion, when it was a raw negative and had one.
+    pub conversion: Option<Conversion>,
 }
 
 impl PreviousPhoto {
+    /// It was a grey scan.
+    pub fn gray(&self) -> bool {
+        self.channels == 1
+    }
+
     /// The photo as it is now, if its tone was edited while open at some
     /// time in this session (`edited`, kept by `Session::change`) and
     /// there is anything in its tone to copy. A photo only looked at, or
@@ -35,16 +46,23 @@ impl PreviousPhoto {
     /// version has since gone).
     pub(super) fn of(photo: &OpenPhoto, edited: &HashMap<PathBuf, usize>) -> Option<PreviousPhoto> {
         let version = *edited.get(&photo.state.scan_path)?;
-        let gray = photo.scan.level0.channels == 1;
+        let channels = photo.scan.level0.channels;
+        let gray = channels == 1;
         let doc = match photo.state.histories.get(version) {
             Some(history) => history.current(),
             None => photo.state.doc(),
         };
         let tone = doc.tone.clone();
-        (!tone.is_identity(gray)).then(|| PreviousPhoto {
+        let raw_negative = doc.is_raw_negative();
+        let conversion = doc.conversion.clone().filter(|_| raw_negative);
+        // Something to copy: a tone that isn't the identity, or a
+        // conversion (a photo only converted has an identity tone).
+        (!tone.is_identity(gray) || conversion.is_some()).then(|| PreviousPhoto {
             scan: photo.state.scan_path.clone(),
             tone,
-            gray,
+            channels,
+            raw_negative,
+            conversion,
         })
     }
 }
@@ -122,11 +140,11 @@ impl Session {
             self.refusal = Some(Refusal::NotNow);
             return;
         };
-        let gray = photo.scan.level0.channels == 1;
+        let values = GroupValues::from_doc(photo.state.doc(), groups, photo.scan.level0.channels);
         let preset = SettingsPreset {
             name,
-            format: PRESET_FORMAT,
-            groups: GroupValues::from_tone(&photo.state.doc().tone, groups, gray),
+            format: values.format(),
+            groups: values,
             file_stem: String::new(),
         };
         self.presets.saves_asked += 1;
@@ -172,15 +190,38 @@ impl Session {
 
     /// Puts `groups` into the open photo as one undo step under `name`.
     pub(super) fn apply_settings(&mut self, now: Instant, name: &'static str, groups: GroupValues) {
-        let gray = self
+        self.apply_settings_with(now, name, groups, None);
+    }
+
+    /// [`Session::apply_settings`], and the `whole` conversion put in as it
+    /// is (base and where it came from as they were) in the same step. A
+    /// group of the conversion that did not fit the photo is left out and
+    /// the top bar says so.
+    fn apply_settings_with(
+        &mut self,
+        now: Instant,
+        name: &'static str,
+        groups: GroupValues,
+        whole: Option<Conversion>,
+    ) {
+        let channels = self
             .open
             .as_ref()
-            .is_some_and(|photo| photo.scan.level0.channels == 1);
+            .map_or(3, |photo| photo.scan.level0.channels);
+        let mut skipped = None;
         self.change(now, |state| {
             state.end_drag();
-            state.edit_dragging(name, |doc| apply(&groups, doc, gray));
+            state.edit_dragging(name, |doc| {
+                skipped = apply(&groups, doc, channels);
+                if let Some(whole) = whole {
+                    doc.conversion = Some(whole);
+                }
+            });
             state.end_drag();
         });
+        if let Some(why) = skipped {
+            self.refusal = Some(Refusal::Preset(why.text()));
+        }
     }
 
     /// The Curves menu: only the curves of a preset (call C11).
@@ -194,8 +235,32 @@ impl Session {
             self.refusal = Some(Refusal::NotNow);
             return;
         };
-        let values = GroupValues::from_tone(&previous.tone, groups, previous.gray);
-        self.apply_settings(now, COPY_NAME, values);
+        let values = GroupValues::from_tone(&previous.tone, groups, previous.gray());
+        // The whole conversion goes with the tone when both photos are raw
+        // negatives of one channel count (design 5.4: the one-conversion-
+        // per-roll case), never the trim, which is not in it.
+        let whole = match groups.contains(&Group::Conversion) {
+            false => None,
+            true => {
+                let open = self.open.as_ref().map(|photo| {
+                    (
+                        photo.state.doc().is_raw_negative(),
+                        photo.scan.level0.channels,
+                    )
+                });
+                let fits = open.is_some_and(|(raw, channels)| {
+                    raw && previous.raw_negative && channels == previous.channels
+                });
+                match (fits, previous.conversion.clone()) {
+                    (true, Some(conversion)) => Some(conversion),
+                    _ => {
+                        self.refusal = Some(Refusal::Preset(Skipped::OtherKind.text()));
+                        None
+                    }
+                }
+            }
+        };
+        self.apply_settings_with(now, COPY_NAME, values, whole);
     }
 
     /// The previous photo, unless it is the one open now.

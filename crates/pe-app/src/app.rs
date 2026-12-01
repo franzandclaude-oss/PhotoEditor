@@ -204,7 +204,7 @@ fn refusal_text(refusal: Refusal) -> &'static str {
         Refusal::NotNow => "That can't be done right now.",
         Refusal::TooLarge => "That would make the edits too large to save. Nothing was changed.",
         Refusal::Working => "Working out the conversion. Wait a moment, then try again.",
-        Refusal::Dropper(why) => why,
+        Refusal::Dropper(why) | Refusal::Preset(why) => why,
     }
 }
 
@@ -743,7 +743,8 @@ impl PhotoEditorApp {
             let settings = &mut self.settings;
             let settings_view = SettingsView {
                 presets: &session.presets,
-                gray,
+                scan_type: doc.film.scan_type,
+                channels: photo.scan.level0.channels,
                 editable,
                 scan: Some(photo.state.scan_path.as_path()),
             };
