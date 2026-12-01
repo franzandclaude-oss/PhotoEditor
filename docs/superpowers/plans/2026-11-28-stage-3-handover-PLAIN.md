@@ -244,3 +244,7 @@ You scanned two black-and-white raw negatives into `samples\Raw`: a normal frame
 **Not conclusive:** on the Soup scan the film border is only about 3 pixels thick on screen, and three Pick base clicks gave a refusal, a silent end with nothing set, and nothing at all. It is probably just too thin to hit at this zoom, but the silent end with no message is worth a look.
 
 **Also:** the trim tool was already open when Billy took over (you had probably clicked it). Billy had to rebuild the app twice during the day so it had the panel and then the trim.
+
+### Job 12: two fixes after the hand checks (1 December)
+
+You said yes to both. **1.** Turning the Negative Conversion tick box off now closes the trim handles (nothing is kept). **2.** The Pick base, Black and White eyedroppers now always say something when they can't do their job: "That changes nothing" (you clicked the same border twice), "That click wasn't on the picture", "Couldn't read that point", and so on. This is the likely cause of the silent end on the thin-border Soup scan, but I could not reproduce it exactly, so please try it again there. The Mac has 1,369 tests passing, none failing. Next: the laptop test run on this version.
