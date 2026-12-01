@@ -175,3 +175,7 @@ Tell Billy which steps pass. After that comes one short step for the laptop.
 **Not done:** the Esc check and one-step Cmd+Z for Black; steps 5 to 8. The "whole scan shows while picking" part of step 2 can't be seen on this scan (no trim yet, and the trim tool comes in Task 12).
 
 **Mishap:** a keyboard Cmd+Z sent by Billy may have reached Capture One instead of PhotoEditor. Ste to check Capture One's Edit menu. Billy uses mouse clicks only until the app is confirmed in front.
+
+### Job 11 hand check, finished (1 December, laptop, a copy of your 120 raw frame)
+
+You did all eight steps and **all pass**. Billy built the app and opened it; the computer's safety check wouldn't let Billy click through it, so you did the clicking. Still owed: whether Auto or Detect adds an undo step on this scan (Billy forgot to confirm it), the laptop's test run for job 11, a black-and-white raw negative, and a souped raw copy. Your 120 raw frame is on the laptop, in `Desktop\Scans`.
