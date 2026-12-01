@@ -91,3 +91,34 @@ The plan said to measure the Mac's speed with Apple's Instruments tool. That nee
 **Done on the laptop (30 November).** The speed runs are finished, and the results' plain version explains them. Every drag beats the target, and the laptop opens a negative straight from the disk in under a second.
 
 **Done on the laptop (29 November).** The laptop's fingerprints are recorded and pushed: 309 lines, the same as the Mac's. Both ways of building gave the same fingerprints, and they also match the Mac's exactly. The separate folder is removed. Job 5's code can now go up.
+
+## Job 10: the Negative Conversion panel (built 30 November, checked 1 December)
+
+**What it is:** a new panel under Film Setup that appears only when you open a raw negative scan (colour or black-and-white). It turns the negative into a positive and lets you adjust it.
+
+**State:** built, checked by a second reviewer (three small problems found and fixed), pushed. 1,312 tests pass on the Mac, none fail. Not yet checked by you, and the laptop hasn't run it.
+
+**Three things the check caught, now fixed:**
+- Dragging a Shadows/Highlights colour slider to the end and back used to leave the picture slightly changed. Now it comes back exactly.
+- If Auto couldn't measure a scan and you pressed *Use for this roll*, later scans would have been told they had a measured base. They now keep the "couldn't measure" warning.
+- The panel said "Working out the conversion…" forever if the scan couldn't be prepared. It now says so.
+
+**One call for the outside reviewer (not you):** when a scan's border looks like bare scanner light, the app now labels the base "estimated". That rule is narrower than first planned, because the wide version marked almost every scan "estimated". It's written up as decision 218.
+
+### Your Mac hand check (use COPIES of scans: this version saves in a new layout)
+
+Open a copy of a **raw negative colour scan** with the Mac build. Then:
+
+1. **Panel is there.** A "Negative Conversion" panel sits under Film Setup, above Colour Balance. Open a normal (non-negative) photo: the panel is not there.
+2. **Base shown.** The panel shows a colour swatch for the film base and says where it came from (for example "from the border").
+3. **Sliders.** Drag Exposure and Contrast. The picture changes live. Press Cmd+Z once: the whole drag goes back in one step.
+4. **Type a number.** Click the Exposure number, type 0.33, press Enter. It should show 0.35. Cmd+Z undoes it in one step.
+5. **Colour balance.** Drag a Red Shadows slider to the far left, then back to exactly 0. The picture should look exactly as it did before you touched it.
+6. **Auto and Detect.** Press Auto: it re-measures, keeps your Exposure/Contrast/balances, and is one Cmd+Z step. Press Detect: only the film base changes.
+7. **Off.** Turn the panel's switch off: you see the raw negative (but anything you did in Saturation and the like still applies). On brings it back.
+8. **Reset.** Press Reset: sliders go to neutral but the film base stays.
+9. **Use for this roll.** Press it. The top bar says "Saved as this roll's setting". Open a second scan from the same folder: it starts with that setting.
+10. **Black-and-white negative.** Open a grey negative copy: the panel appears, but there are no Red/Green/Blue balance rows.
+11. **No profile picker.** In Film Setup, the profile picker is gone for raw negatives.
+
+Tell Billy which steps pass and which don't. After that comes one short step for the laptop.
