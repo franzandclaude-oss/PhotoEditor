@@ -215,3 +215,13 @@ Open a copy of a **raw negative colour scan** with the Mac build, with the Negat
 14. **Pick base after a trim.** After setting a trim, press Pick base: the whole scan shows and the border (even if trimmed away) can be clicked.
 
 Tell Billy which steps pass. After that comes one short step for the laptop.
+
+### Two new black-and-white raw scans (1 December, laptop)
+
+You scanned two black-and-white raw negatives into `samples\Raw`: a normal frame and a souped one. (That folder isn't in git, so you copy them to the Mac yourself.) Billy opened copies while you kept your hands off. Both open fast (0.24 s and 0.10 s) and turn into a good-looking positive; the souped one is a dim scan that Auto stretched into a usable picture, and it says "No film border found: the film base was estimated", which is the right message for it. This gives the souped raw copy and the grey raw negative the job 10 hand check was waiting for. **Not done yet:** judging Auto's tones against SilverFast, the trim, a grey export, and the panel's controls by hand.
+
+**Why you couldn't see Negative Conversion:** the app on the laptop had been built before the panel was added. Billy rebuilt it (40 seconds) and the panel appeared after Film Setup. From now on, rebuild before every hand check.
+
+**One thing to look at:** on the rebuilt app, the souped copy showed an orange bar ("That isn't film border: it is darker than the border of this scan") and Undo was already switched on, though nobody clicked. Probably a left-over edits file from the first run, but not confirmed.
+
+**Parked for the end of the build:** the app opens with a console window; one added line fixes it (see the handover). The version is still 0.1.0 and the app doesn't show it.
