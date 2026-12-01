@@ -122,3 +122,9 @@ Open a copy of a **raw negative colour scan** with the Mac build. Then:
 11. **No profile picker.** In Film Setup, the profile picker is gone for raw negatives.
 
 Tell Billy which steps pass and which don't. After that comes one short step for the laptop.
+
+### Job 10 hand check result (1 December, Billy ran it on the Mac, on copies)
+
+Steps 1 to 9 and 11 passed in the real app (the picture, undo steps, typed numbers, the colour-balance round trip, Off/On, Reset, Use for this roll, the missing profile picker). Step 10 (grey raw negative) was **not tried by eye**: Ste has no black-and-white raw negative yet. The automated test for it passes. **Owed:** look at a grey raw negative when Ste has one (the panel appears, no Red/Green/Blue balance rows).
+
+Two small things seen: "Saved as this roll's setting" shows in the notices pop-up, not as its own top-bar message; and step 9's "next scan starts with the roll setting" couldn't be told apart, because both test scans were copies of the same file.
