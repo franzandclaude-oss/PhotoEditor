@@ -1776,9 +1776,33 @@ fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
     } else {
         (&job.doc, job.level)
     };
-    let products = renderer
-        .sample_both(doc, level, job.at[0], job.at[1], SAMPLE_RADIUS)
-        .ok()?;
+    let conversion = matches!(job.purpose, SamplePurpose::Conversion(_));
+    let products = match renderer.sample_both(doc, level, job.at[0], job.at[1], SAMPLE_RADIUS) {
+        Ok(products) => products,
+        // A conversion eyedropper is told, not left waiting: a reply with
+        // no scanner sample, which the window turns into a message.
+        Err(_) if conversion => {
+            let zero = [0.0f32; 3];
+            return Some(Done::Sampled {
+                photo: job.photo,
+                opening: job.opening,
+                version: job.version,
+                doc: job.doc,
+                tool_use: job.tool_use,
+                seq: job.seq,
+                purpose: job.purpose,
+                trace: pe_engine::ToneTrace {
+                    levels_in: zero,
+                    levels_in_exact: [0.0; 3],
+                    curves_in: zero,
+                    curves_in_exact: [0.0; 3],
+                    out: zero,
+                },
+                scanner: None,
+            });
+        }
+        Err(_) => return None,
+    };
     let scanner = match job.purpose {
         SamplePurpose::Conversion(_) => {
             let median = match base {

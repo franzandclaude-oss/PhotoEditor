@@ -364,3 +364,29 @@ fn the_trim_tool_is_one_choice_with_the_eyedroppers() {
     w.act(Action::Undo);
     assert!(uses(&w).is_empty(), "Undo put it down");
 }
+
+/// A press whose sample can't be taken (a level the scan hasn't) says so;
+/// it used to leave the eyedropper armed and silent. (The base pick always
+/// reads level 0, so only Black and White can be made to fail this way; the
+/// failure reply is the same code.)
+#[test]
+fn a_sample_that_cant_be_taken_says_so() {
+    for purpose in [BLACK, WHITE] {
+        let mut w = open_negative();
+        let results = w.session.sample_results();
+        let tool = begin(&mut w, purpose);
+        w.act(Action::Sample {
+            tool_use: tool,
+            purpose,
+            level: 99,
+            at: [8, 60],
+        });
+        wait_replies(&mut w, results + 1);
+        take(&mut w);
+        assert_eq!(
+            w.session.view().refusal,
+            Some(Refusal::Dropper(pe_app::tools::CANT_READ)),
+            "{purpose:?}"
+        );
+    }
+}

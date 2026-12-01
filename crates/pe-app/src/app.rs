@@ -1847,6 +1847,7 @@ impl eframe::App for PhotoEditorApp {
         let mut histogram_wanted = None;
         let mut pressed_for = None;
         let mut pressed_conversion = None;
+        let mut missed_picture = false;
         let mut curve_press = None;
         let mut hover = None;
         let mut span = 0.0;
@@ -1899,6 +1900,7 @@ impl eframe::App for PhotoEditorApp {
                             *held = trim;
                         }
                         histogram_wanted = out.wanted;
+                        missed_picture = out.missed;
                         let eyedropper = eyedropper_in_use(&photo.tool_uses);
                         // A press on the photo with an eyedropper in use:
                         // sample there, at the level on screen.
@@ -1954,6 +1956,10 @@ impl eframe::App for PhotoEditorApp {
                 at,
             };
             self.act(action, &mut effects);
+        }
+
+        if missed_picture {
+            self.act(Action::Refused(tools::OFF_PICTURE), &mut effects);
         }
 
         self.curve_tools_frame(&ctx, photo_open, curve_press, hover, span, &mut effects);

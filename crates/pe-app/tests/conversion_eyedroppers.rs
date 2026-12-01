@@ -5,8 +5,9 @@
 #![allow(clippy::unwrap_used)]
 
 use pe_app::tools::{
-    BLACK_NOT_DARKER, CLEARER_THAN_BASE, ConversionDropper, NOT_BORDER, ScannerSample,
-    WHITE_NOT_LIGHTER, conversion_end, pick_base,
+    BLACK_NOT_DARKER, CLEARER_THAN_BASE, ConversionDropper, NO_CHANGE, NO_CONVERSION, NOT_BORDER,
+    SampleOutcome, ScannerSample, WHITE_NOT_LIGHTER, conversion_end, handle_conversion_sample,
+    pick_base,
 };
 use pe_engine::{BaseFrom, Conversion, ConversionPlan, ConversionTrace, MIN_SPAN};
 
@@ -323,4 +324,33 @@ fn the_base_eyedropper_refuses_the_picture() {
     assert_eq!(c, before);
     // Exactly the median passes.
     assert!(pick_base(&mut c, &scanner_sample(median, Some(median)), 3).is_ok());
+}
+
+/// A pick that would change nothing says so (it used to end silently).
+#[test]
+fn a_pick_that_changes_nothing_says_so() {
+    let median = [0.05, 0.02, 0.01];
+    let picked = [0.31, 0.16, 0.06];
+    let mut doc = pe_engine::EditDoc {
+        conversion: Some(conv(0.1, 2.0)),
+        ..Default::default()
+    };
+    let sample = || scanner_sample(picked, Some(median));
+    // The first pick changes the base: an edit.
+    assert!(matches!(
+        handle_conversion_sample(&doc, false, ConversionDropper::Base, sample()),
+        SampleOutcome::Edit(_)
+    ));
+    // The same pick again, on the conversion it made: nothing to change.
+    pick_base(doc.conversion.as_mut().unwrap(), &sample(), 3).unwrap();
+    match handle_conversion_sample(&doc, false, ConversionDropper::Base, sample()) {
+        SampleOutcome::Message(said) => assert_eq!(said, NO_CHANGE),
+        _ => panic!("it ended without a word"),
+    }
+    // No conversion to change at all.
+    let bare = pe_engine::EditDoc::default();
+    match handle_conversion_sample(&bare, false, ConversionDropper::Base, sample()) {
+        SampleOutcome::Message(said) => assert_eq!(said, NO_CONVERSION),
+        _ => panic!("it ended without a word"),
+    }
 }

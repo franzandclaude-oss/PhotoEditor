@@ -1013,6 +1013,7 @@ impl Viewer {
         // the curve marker (Task 14).
         let mut click = None;
         let mut click_source = None;
+        let mut missed = false;
         let mut hover = None;
         // Only the after picture takes them: not while `\` is held, not on
         // the before side of the split, nor on its divider.
@@ -1021,6 +1022,7 @@ impl Viewer {
             Shown::Before => false,
             Shown::Split => at.x >= divider_x + DIVIDER_GRAB && !divider_busy,
         };
+        let pressed = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
         if !space && let Some(at) = response.hover_pos().filter(|at| on_after(*at)) {
             let screen = [(at.x - rect.min.x) * ppp, (at.y - rect.min.y) * ppp];
             let scan = [photo.scan.level0.width, photo.scan.level0.height];
@@ -1030,9 +1032,12 @@ impl Viewer {
                 ImageTool::Eyedropper { .. } | ImageTool::Conversion(_) | ImageTool::CurvePoint
             ) {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                if ui.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+                if pressed {
                     click = under;
                     click_source = source_under(&t, screen, scan, &doc.geometry);
+                    // A press beside the picture: the window says so for
+                    // the conversion eyedroppers.
+                    missed = under.is_none() && matches!(tool, ImageTool::Conversion(_));
                 }
             }
             // The curve marker is off while the whole scan shows.
@@ -1048,6 +1053,7 @@ impl Viewer {
             hover,
             span,
             trim: trim_out,
+            missed,
         }
     }
 }
@@ -1082,6 +1088,8 @@ pub struct ViewerOutput {
     /// The trim after this frame's drag of a handle, when it moved
     /// (Task 12).
     pub trim: Option<Trim>,
+    /// A press with a conversion eyedropper that was not on the picture.
+    pub missed: bool,
 }
 
 #[cfg(test)]

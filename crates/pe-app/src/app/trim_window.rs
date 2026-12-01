@@ -647,3 +647,24 @@ fn switching_the_conversion_off_puts_the_trim_down_without_committing() {
     w.app.session.act(Action::Undo, Instant::now());
     assert_eq!(w.doc(), steps);
 }
+
+/// A click with the film base eyedropper that is not on the picture says
+/// so, and the eyedropper stays armed (it used to be dropped silently).
+#[test]
+fn a_base_click_off_the_picture_says_so() {
+    let mut w = Window::with_raw_negative(3);
+    w.click_in_panel("Pick base");
+    for _ in 0..3 {
+        w.run(Vec::new());
+    }
+    let off = w.at(0.0, 64.0) - egui::vec2(20.0, 0.0);
+    w.click(off);
+    w.run(Vec::new());
+    assert_eq!(
+        w.app.session.view().refusal,
+        Some(crate::session::Refusal::Dropper(crate::tools::OFF_PICTURE))
+    );
+    let view = w.app.session.view();
+    let armed = crate::tools::conversion_dropper_in_use(&view.photo.unwrap().tool_uses);
+    assert!(armed.is_some(), "still armed, for another try");
+}

@@ -241,6 +241,10 @@ pub const TOO_DENSE: &str = "That point is too dark to be the black point";
 pub const NOT_BORDER: &str = "That isn't film border: it is darker than the border of this scan";
 pub const NO_BORDER_CHECK: &str = "Couldn't check that point against this scan's border. Use the roll setting for the film base instead";
 pub const CANT_USE: &str = "That point can't be used for the conversion";
+pub const NO_CHANGE: &str = "That changes nothing: the conversion already has it";
+pub const NO_CONVERSION: &str = "There is no conversion to set yet: wait for Auto, or press Auto";
+pub const CANT_READ: &str = "Couldn't read that point of the scan: try again";
+pub const OFF_PICTURE: &str = "That click wasn't on the picture";
 
 /// Sets the black (or white) point of every channel of `conv` so that the
 /// sample's `t` is 0 (or 1), the balances unchanged and the other end kept.
@@ -353,8 +357,9 @@ pub fn handle_conversion_sample(
     dropper: ConversionDropper,
     sample: ScannerSample,
 ) -> SampleOutcome {
+    // Never a silent end: a pick that can't be used says why.
     let Some(current) = &doc.conversion else {
-        return SampleOutcome::Nothing;
+        return SampleOutcome::Message(NO_CONVERSION);
     };
     let n = if gray { 1 } else { 3 };
     let work = move |conv: &mut Conversion| match dropper {
@@ -366,11 +371,13 @@ pub fn handle_conversion_sample(
     };
     // Said before the edit is made, from the document as it is.
     if dropper != ConversionDropper::Base && sample.conversion.is_none() {
-        return SampleOutcome::Nothing;
+        return SampleOutcome::Message(CANT_USE);
     }
     let mut probe = current.clone();
     match work(&mut probe) {
         Err(why) => SampleOutcome::Message(why),
+        // The same values again: no edit, no undo step, so say so.
+        Ok(()) if probe == *current => SampleOutcome::Message(NO_CHANGE),
         Ok(()) => SampleOutcome::Edit(Box::new(move |doc| {
             // Worked out again on the document it is made on.
             if let Some(conv) = doc.conversion.as_mut() {
@@ -799,7 +806,8 @@ pub fn take_samples(
             (SamplePurpose::Conversion(dropper), Some(scanner)) => {
                 handle_conversion_sample(&doc, gray, dropper, *scanner)
             }
-            (SamplePurpose::Conversion(_), None) => SampleOutcome::Nothing,
+            // The sample could not be taken.
+            (SamplePurpose::Conversion(_), None) => SampleOutcome::Message(CANT_READ),
             _ => handle_sample(&doc, gray, purpose, trace),
         };
         // The film base is picked once: the click's reply, taken or turned
