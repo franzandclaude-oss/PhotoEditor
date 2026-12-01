@@ -179,3 +179,5 @@ Tell Billy which steps pass. After that comes one short step for the laptop.
 ### Job 11 hand check, finished (1 December, laptop, a copy of your 120 raw frame)
 
 You did all eight steps and **all pass**. Billy built the app and opened it; the computer's safety check wouldn't let Billy click through it, so you did the clicking. Still owed: whether Auto or Detect adds an undo step on this scan (Billy forgot to confirm it), the laptop's test run for job 11, a black-and-white raw negative, and a souped raw copy. Your 120 raw frame is on the laptop, in `Desktop\Scans`.
+
+**Laptop checks for job 11 (1 December): all pass.** Formatting, the code-quality check, licences and the reference pictures are fine, and 1,316 tests pass with none failing (the Mac has 1,334; the difference is tests that only run on the Mac). You also confirmed that Auto and Detect each add one undo step, which closes the last gap from job 10. **Job 11 is finished on both computers.** Still owed from job 10: a black-and-white raw negative and a souped raw copy to look at. Next is job 12, the trim handles on the picture.
