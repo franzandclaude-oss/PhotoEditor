@@ -260,3 +260,28 @@ Close the app, then ask Billy on the laptop to "do PC step 40 in the stage 3 han
 **Your Soup retry:** with Pick base armed, Billy clicked the thin border five times. **Every click now says something** ("That isn't film border: it is darker than the border of this scan"); none ends in silence any more. None of them could set the base: that border is only about 3 pixels thick on screen, too thin for the pick to read as border at this zoom. A thicker border (like `bw.tif`'s) works. Clicks above the picture say "That click wasn't on the picture" and leave Pick base ready.
 
 **Job 12 is finished on both computers**, apart from your decision on Ctrl+Z while trimming: it closes the trim tool and also undoes the trim you had before. Say if you want that changed. Next is job 13 (film stocks).
+
+## Job 13: film stocks, film base and Copy from previous (built 1 December)
+
+Job 13 is built and checked (code `4ffaba5`, `c2f1268`; 1,385 tests pass, none fail). Two new things can be saved in a preset (Settings menu, **Save settings…**):
+- **Negative conversion** (a "film stock"): the black and white points, colour balances, exposure and contrast. No film base, no trim.
+- **Film base**: a roll's measured film base and where it came from.
+
+Both are only offered on raw negatives, and are skipped (with a message on the top bar) on a photo with a different number of colour channels (colour versus black-and-white). **They start unticked in the Save window**, so a preset saved on one roll doesn't quietly overwrite the next roll's measured base; tick them on purpose. Applying a preset never changes the roll setting; only **Use for this roll** does. **Copy from previous photo…** now also copies the whole conversion between two raw negatives (never the trim), with a tick labelled "Negative conversion (with film base)".
+
+Old presets still work, and a preset with only tone settings is still saved in the old format, so the laptop (still on the earlier version for settings) can read it. A preset with a conversion or film base is in the new format and the earlier version refuses it as too new. Billy saw both of these happen with the real earlier code.
+
+### Your Mac hand check for job 13 (use COPIES of scans)
+
+Open copies of two **raw negative colour scans** (the 120 frame and the 35 mm frame are fine), with the Negative Conversion panel open on both.
+
+1. **Save a film stock.** On the first photo, move Exposure and Contrast a little. Settings, **Save settings…**. Check Negative conversion and Film base are **unticked** to start. Tick **Negative conversion** only, name it "Test stock", Save.
+2. **Apply the stock.** Go to the second photo, Settings, **Apply settings…**, pick "Test stock". Exposure and Contrast take the values; the **film base does not change** (the swatch and its label stay as they were). One Cmd+Z undoes it.
+3. **Save a film base.** On the first photo (base from the border), Settings, **Save settings…**, tick only **Film base**, name "Test base", Save.
+4. **Apply the base.** On the second photo, apply "Test base". The swatch changes and the label says it came from a preset. One Cmd+Z undoes it. The roll setting (Use for this roll) is unchanged by both applies.
+5. **Estimated stays estimated.** If you have a photo whose base shows "estimated", save its film base, apply it to another photo: the label should still say estimated.
+6. **Wrong kind.** With a black-and-white raw negative open (the Soup or BlackandWhite scans), apply "Test base" (a colour base): it is skipped and the top bar says why. Try applying either preset to an ordinary positive photo: the top bar says it isn't a raw negative.
+7. **Copy from previous.** Edit the conversion on photo 1 (move Exposure). Open photo 2 (a raw negative of the same kind), Settings, **Copy from previous photo…**. The window offers "Negative conversion (with film base)". Copy: photo 2 gets photo 1's conversion, and **keeps its own trim**. One Cmd+Z undoes it.
+8. **Auto alone doesn't count.** Open a fresh raw negative you have not touched (Auto sets its colour on its own), then go to another photo and try Copy from previous: it should say no other photo has been edited yet (or not offer that photo).
+
+Tell Billy which steps pass. After that comes one short step for the laptop.
