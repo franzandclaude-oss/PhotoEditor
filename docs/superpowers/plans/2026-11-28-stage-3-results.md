@@ -272,3 +272,24 @@ On a copy of `64_Bit_HDRi_RAW.tif` (folder `Desktop\Milestone check`), release b
 2. **Souped ticked, closed, reopened:** the Souped badge is still there after the reopen. Once Souped was ticked, both badges (Souped, and "No film border found") showed in the app.
 3. **Export and reopen:** the exported file matches the app. Neither badge is in the exported file, as expected (badges are drawn by the app, not part of the image).
 4. **Auto alone:** a fair starting point.
+
+
+## Task 10: the Negative Conversion panel, Mac hand check (1 December, Billy on copies)
+
+Release build at `de686d4`, run through the real app with mouse control, on copies of `Milestone-copy.tif` (a raw colour negative) and a developed black-and-white sample. Mac tests 1312/0/14.
+
+| Step | Result |
+|---|---|
+| 1 Panel after Film Setup, raw negatives only | Pass (a developed B&W photo has no panel) |
+| 2 Base swatch and source | Pass ("Film base: estimated") |
+| 3 Exposure drag, one Cmd+Z | Pass (to 1.60, back to 0.00 in one step) |
+| 4 Typing 0.33 | Pass (shows 0.35; one Cmd+Z back) |
+| 5 Red Shadows to the end and back to 0 | Pass (picture bytes identical to before) |
+| 6 Auto keeps Exposure; Detect | Auto kept exposure; Detect and Auto's single undo step not checked by eye |
+| 7 Off / On | Pass (raw negative shown; On identical to before); tone tools while Off not checked by eye |
+| 8 Reset | Pass (exposure 0.00, base kept) |
+| 9 Use for this roll | Message "Saved as this roll's setting" appears in the notices pop-up (count 1 to 2); the next scan's use of it could not be told apart (two copies of one file) |
+| 10 Grey raw negative | Not tried: no scan yet. Automated test `balance_rows_are_hidden_for_a_grey_scan` passes. Owed |
+| 11 No profile picker in Film Setup | Pass |
+
+### PC step 38: done 1 December (1294 passed, 0 failed, 8 ignored at `ba767c2`); same hand-check results as the Mac, details in the handover.

@@ -141,3 +141,4 @@ I ran the hand check myself on the PC with a copy of your 35 mm raw scan. The te
 - **Black-and-white negative:** I have no grey raw negative on this PC, so I could not check that the colour rows disappear. Please copy one over when you can.
 
 **A question for you:** pressing Reset turns this scan dark blue, because it also throws away what Auto worked out. Pressing Auto brings it back. Should Reset leave Auto's work alone?
+**Next:** your answer on the Reset question above, then job 11, the eyedroppers. The laptop checks for job 10 are already done.
