@@ -631,3 +631,19 @@ fn pressing_space_mid_drag_does_not_make_the_handle_jump() {
         "the handle stayed where it was when Space went down"
     );
 }
+
+#[test]
+fn switching_the_conversion_off_puts_the_trim_down_without_committing() {
+    let mut w = trimming();
+    w.drag(w.at(10.0, 64.0), w.at(30.0, 64.0));
+    let steps = w.doc();
+    w.click_switch();
+    w.run(Vec::new());
+    assert!(!w.conversion().on, "the panel is off");
+    assert!(!w.trimming(), "the trim tool was put down");
+    assert!(!w.app.viewer.shows_whole_scan(), "the trimmed view is back");
+    assert_eq!(w.trim(), Some(SAVED), "the held trim was not committed");
+    // The switch was the only edit: one Undo puts the document back.
+    w.app.session.act(Action::Undo, Instant::now());
+    assert_eq!(w.doc(), steps);
+}

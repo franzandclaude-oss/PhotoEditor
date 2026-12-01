@@ -823,10 +823,13 @@ impl PhotoEditorApp {
                                         unconverted: photo.working.is_none()
                                             && doc.conversion.is_none(),
                                         dropper: conversion_use.map(|(_, which)| which),
-                                        trim_offered: crate::trim_tool::offered((
-                                            photo.scan.level0.width,
-                                            photo.scan.level0.height,
-                                        )),
+                                        // Not while the conversion is switched off: that
+                                        // puts the tool down.
+                                        trim_offered: conversion.on
+                                            && crate::trim_tool::offered((
+                                                photo.scan.level0.width,
+                                                photo.scan.level0.height,
+                                            )),
                                         trimming: trim_in_use(&photo.tool_uses).is_some(),
                                     };
                                     (conversion_header, conversion_change) =
@@ -1376,7 +1379,16 @@ impl PhotoEditorApp {
                 // A raw negative's tool lives in the Negative Conversion
                 // panel, a raw positive's in Film Setup.
                 let gone = match photo.state.doc().film.scan_type {
-                    pe_engine::ScanType::RawNegative => !self.conversion_panel.open,
+                    pe_engine::ScanType::RawNegative => {
+                        // Folded, or switched off at its header.
+                        !self.conversion_panel.open
+                            || photo
+                                .state
+                                .doc()
+                                .conversion
+                                .as_ref()
+                                .is_some_and(|conversion| !conversion.on)
+                    }
                     pe_engine::ScanType::RawPositive => !self.film_setup_open,
                     pe_engine::ScanType::DevelopedPositive => true,
                 };

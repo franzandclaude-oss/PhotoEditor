@@ -100,7 +100,7 @@ impl Window {
 
     /// A click on the panel header's on/off switch: the widget just left
     /// of the Reset button in the header row.
-    fn click_switch(&mut self) {
+    pub(super) fn click_switch(&mut self) {
         let reset = self.in_panel("Reset");
         self.click(egui::pos2(reset.left() - 17.0, reset.center().y));
         self.run(Vec::new());
