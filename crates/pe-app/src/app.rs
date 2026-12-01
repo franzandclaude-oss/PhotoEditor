@@ -1007,6 +1007,17 @@ impl PhotoEditorApp {
     /// (off shows the negative with the tone tools still applied, call
     /// C11) or Reset (the neutral conversion on the same base).
     fn conversion_header(&mut self, change: PanelChange, effects: &mut Vec<Effect>) {
+        // A tool that is switched off has no eyedropper in use.
+        if change == PanelChange::On(false) {
+            let in_use = self
+                .session
+                .view()
+                .photo
+                .and_then(|photo| conversion_dropper_in_use(&photo.tool_uses));
+            if let Some((used, _)) = in_use {
+                self.act(Action::EndToolUse(used), effects);
+            }
+        }
         self.act(Action::Edit(conversion_header_edit(change)), effects);
     }
 
@@ -1714,14 +1725,14 @@ impl eframe::App for PhotoEditorApp {
                         // black and white at the level on screen.
                         pressed_conversion = conversion_dropper_in_use(&photo.tool_uses)
                             .zip(out.click)
-                            .map(|((use_id, which), click)| {
+                            .and_then(|((use_id, which), click)| {
+                                // The base is placed on the whole scan; no
+                                // source pixel, no press.
                                 let (level, at) = match which {
-                                    ConversionDropper::Base => {
-                                        (0, out.click_source.unwrap_or(click.at))
-                                    }
+                                    ConversionDropper::Base => (0, out.click_source?),
                                     _ => (click.level, click.at),
                                 };
-                                (use_id, which, level, at)
+                                Some((use_id, which, level, at))
                             });
                         // Or with the on-image tool: a curve point.
                         curve_press = out.click.filter(|_| eyedropper.is_none() && on_image);

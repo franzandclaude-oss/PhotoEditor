@@ -231,7 +231,7 @@ pub const WHITE_NOT_LIGHTER: &str =
 pub const CLEARER_THAN_BASE: &str = "That point is clearer than the film base: pick the base again";
 pub const TOO_DENSE: &str = "That point is too dark to be the black point";
 pub const NOT_BORDER: &str = "That isn't film border: it is darker than the border of this scan";
-pub const NO_BORDER_CHECK: &str = "Couldn't check that point against the scan's border. Try again";
+pub const NO_BORDER_CHECK: &str = "Couldn't check that point against this scan's border. Use the roll setting for the film base instead";
 pub const CANT_USE: &str = "That point can't be used for the conversion";
 
 /// Sets the black (or white) point of every channel of `conv` so that the

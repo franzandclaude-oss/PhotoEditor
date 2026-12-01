@@ -59,6 +59,7 @@ fn the_black_eyedropper_makes_the_sample_black() {
                     before.density[ch] as f32 + span - c.highlight_balance[ch] / 500.0;
             }
             assert!(c.validate().is_ok(), "{c:?}");
+            let kept_white = c.highlights;
             pick(&mut c, ConversionDropper::Black, sample).unwrap();
             assert!(c.validate().is_ok(), "{c:?}");
             c.contrast = contrast_and_exposure.0;
@@ -78,6 +79,8 @@ fn the_black_eyedropper_makes_the_sample_black() {
             }
             // The balances and the white points are as they were.
             assert_eq!(c.shadow_balance, [10.0, -20.0, 5.0]);
+            assert_eq!(c.highlights, kept_white, "the white points");
+            assert_eq!(c.highlight_balance, [-5.0, 0.0, 12.0]);
         }
     }
 }
@@ -94,8 +97,11 @@ fn the_white_eyedropper_makes_the_sample_white() {
                 c.shadows[ch] = before.density[ch] as f32 - span - c.shadow_balance[ch] / 500.0;
             }
             assert!(c.validate().is_ok(), "{c:?}");
+            let kept_black = c.shadows;
             pick(&mut c, ConversionDropper::White, sample).unwrap();
             assert!(c.validate().is_ok(), "{c:?}");
+            assert_eq!(c.shadows, kept_black, "the black points");
+            assert_eq!(c.highlight_balance, [0.0; 3]);
             c.exposure = exposure;
             let after = trace_of(&c, sample, 3);
             for ch in 0..3 {

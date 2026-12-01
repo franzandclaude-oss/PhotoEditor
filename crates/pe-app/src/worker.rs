@@ -723,7 +723,7 @@ struct Histograms {
 }
 
 /// A median transmission, with the photo and opening it is for.
-type MedianKept = ((PhotoId, u64), [f32; 3]);
+type MedianKept = ((PhotoId, u64), Option<[f32; 3]>);
 
 /// A sample asked for the curve marker and not yet started.
 struct SampleJob {
@@ -808,6 +808,8 @@ struct Shared {
     /// Auto (or of one worked out for the base eyedropper), with the
     /// photo and opening it is for (Task 11). Only the newest is kept.
     median: Mutex<Option<MedianKept>>,
+    /// How many times the median was worked out for the base eyedropper.
+    medians_made: AtomicU64,
     tiles_rendered: AtomicU64,
     before_tiles_rendered: AtomicU64,
     tiles_failed: AtomicU64,
@@ -909,6 +911,7 @@ impl Worker {
             histograms: Mutex::new(Histograms::default()),
             markers: Mutex::new(Markers::default()),
             median: Mutex::new(None),
+            medians_made: AtomicU64::new(0),
             tiles_rendered: AtomicU64::new(0),
             before_tiles_rendered: AtomicU64::new(0),
             tiles_failed: AtomicU64::new(0),
@@ -1187,7 +1190,7 @@ impl Worker {
                             .auto_conversion(&doc, mode, roll_base, align, current.as_deref())
                             .inspect(|answer| {
                                 *lock(&shared.median) =
-                                    Some(((photo, opening), answer.median_transmission));
+                                    Some(((photo, opening), Some(answer.median_transmission)));
                             })
                             .map(Box::new)
                             .map_err(|err| err.to_string())
@@ -1400,6 +1403,13 @@ impl Worker {
     }
 
     #[doc(hidden)]
+    /// Tests: how many times the film border's median was worked out for
+    /// the base eyedropper (not counting Auto's own).
+    #[doc(hidden)]
+    pub fn medians_worked_out(&self) -> u64 {
+        self.shared.medians_made.load(Ordering::Relaxed)
+    }
+
     pub fn stats(&self) -> WorkerStats {
         WorkerStats {
             tiles_rendered: self.shared.tiles_rendered.load(Ordering::SeqCst),
@@ -1799,16 +1809,19 @@ fn make_sample(shared: &Shared, job: SampleJob) -> Option<Done> {
 /// photo and opening of `job`.
 fn median_of(shared: &Shared, renderer: &Renderer, job: &SampleJob) -> Option<[f32; 3]> {
     let key = (job.photo, job.opening);
+    // Kept, a failure too: repeated clicks do not measure again.
     if let Some((kept, median)) = *lock(&shared.median)
         && kept == key
     {
-        return Some(median);
+        return median;
     }
-    let answer = renderer
+    let median = renderer
         .auto_conversion(&job.doc, AutoMode::Start, None, false, None)
-        .ok()?;
-    *lock(&shared.median) = Some((key, answer.median_transmission));
-    Some(answer.median_transmission)
+        .ok()
+        .map(|answer| answer.median_transmission);
+    shared.medians_made.fetch_add(1, Ordering::Relaxed);
+    *lock(&shared.median) = Some((key, median));
+    median
 }
 
 /// The scan's whole-file hash. `None` if the check was stopped.

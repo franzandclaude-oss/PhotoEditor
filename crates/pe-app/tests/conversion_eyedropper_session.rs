@@ -235,6 +235,9 @@ fn a_black_or_white_click_is_one_undo_step_or_is_turned_down() {
         for y in (40..90).step_by(25) {
             for x in (40..120).step_by(20) {
                 let before = conversion(&w);
+                // Yesterday's news is gone before the click.
+                w.act(Action::EndImageTools);
+                assert_eq!(w.session.view().refusal, None);
                 let said = click(&mut w, purpose, [x, y]);
                 let after = conversion(&w);
                 assert!(
@@ -246,11 +249,36 @@ fn a_black_or_white_click_is_one_undo_step_or_is_turned_down() {
                     w.act(Action::Undo);
                     assert_eq!(conversion(&w), before, "one Undo takes it back");
                 } else {
-                    assert!(matches!(said, Some(Refusal::Dropper(_)) | None), "{said:?}");
+                    assert!(
+                        matches!(said, Some(Refusal::Dropper(_))),
+                        "{purpose:?} at {x},{y} changed nothing and said nothing: {said:?}"
+                    );
                 }
             }
         }
         assert!(made > 0, "{purpose:?} set something somewhere");
     }
     assert_eq!(conversion(&w), start, "every pick was undone");
+}
+
+/// A photo that opens with its conversion saved has had no Auto this
+/// opening: the border's median is worked out once, on the first base
+/// click, and kept.
+#[test]
+fn the_median_is_worked_out_once_for_a_photo_opened_with_a_saved_conversion() {
+    let mut w = open_negative();
+    let path = w.state().scan_path.clone();
+    w.save();
+    w.restart();
+    w.open(&path);
+    assert!(w.state().doc().conversion.is_some(), "it came back saved");
+    assert_eq!(w.session.worker().medians_worked_out(), 0);
+    for _ in 0..3 {
+        click(&mut w, BASE, [8, 60]);
+    }
+    assert_eq!(
+        w.session.worker().medians_worked_out(),
+        1,
+        "once, then kept"
+    );
 }

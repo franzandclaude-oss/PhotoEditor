@@ -587,3 +587,22 @@ fn the_base_button_shows_the_whole_scan_and_a_click_on_the_border_picks_it() {
         "the pick is done"
     );
 }
+
+/// Switching the Conversion panel off puts down an armed Black or White
+/// eyedropper, as Levels does with its own.
+#[test]
+fn switching_the_panel_off_puts_the_eyedropper_down() {
+    let mut w = Window::with_raw_negative(3);
+    w.click_in_panel("Black");
+    w.run(Vec::new());
+    let armed = |w: &Window| {
+        let view = w.app.session.view();
+        let photo = view.photo.unwrap();
+        crate::tools::conversion_dropper_in_use(&photo.tool_uses).is_some()
+    };
+    assert!(armed(&w), "Black is armed");
+    w.click_switch();
+    w.run(Vec::new());
+    assert!(!w.conversion().on, "the panel is off");
+    assert!(!armed(&w), "the eyedropper was put down");
+}

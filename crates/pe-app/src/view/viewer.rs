@@ -910,7 +910,8 @@ impl Viewer {
                     click_source = source_under(&t, screen, scan, &doc.geometry);
                 }
             }
-            hover = under;
+            // The curve marker is off while the whole scan shows.
+            hover = under.filter(|_| !whole_scan);
         }
         // A whole drag up the picture: its height on screen, and no more
         // than the space it is shown in (decision 120).
