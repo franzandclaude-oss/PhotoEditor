@@ -8,7 +8,7 @@ use pe_app::export::folder_memory::load_folder_memory;
 use pe_app::panels::settings_menu::copy_offered;
 use pe_app::photo_state::Resolution;
 use pe_app::session::{Action, Refusal};
-use pe_app::settings_presets::{FilmBase, FilmStock};
+use pe_app::settings_presets::{FilmBase, FilmStock, Skipped};
 use pe_app::settings_presets::{
     Group, GroupValues, Listed, PRESET_FORMAT, SettingsPreset, preset_folder,
 };
@@ -1413,6 +1413,10 @@ fn the_conversion_groups_are_offered_only_on_raw_negatives() {
     let before = w.state().doc().clone();
     w.act(Action::ApplySettings(preset.groups));
     assert_eq!(*before, **w.state().doc());
+    assert_eq!(
+        w.refusal(),
+        Some(Refusal::Preset(Skipped::NotRawNegative.text()))
+    );
     assert_eq!(w.state().doc().conversion, None);
 }
 
@@ -1493,6 +1497,16 @@ fn copy_from_previous_carries_the_conversion() {
         Some(a.clone()),
         "the conversion was edited"
     );
+    // B has a trim of its own; the copy must leave it alone.
+    let b_trim = Trim {
+        x0: 4,
+        y0: 6,
+        x1: 150,
+        y1: 120,
+    };
+    w.act(Action::Edit(Box::new(move |doc: &mut EditDoc| {
+        doc.geometry.trim = Some(b_trim);
+    })));
     assert_eq!(previous_conversion(&w), Some(theirs.clone()));
     let before = conversion_of(&w);
     let previous = w.session.view().presets.previous.unwrap().clone();
@@ -1503,10 +1517,15 @@ fn copy_from_previous_carries_the_conversion() {
         theirs,
         "the whole conversion, base and source as they were"
     );
-    assert_eq!(w.state().doc().geometry.trim, None, "never the trim");
+    assert_eq!(
+        w.state().doc().geometry.trim,
+        Some(b_trim),
+        "B keeps its own trim, and A's is not copied"
+    );
     w.act(Action::Undo);
     assert_eq!(conversion_of(&w), before);
-    assert!(!w.state().can_undo());
+    // Only B's own trim edit is left to undo.
+    assert_eq!(w.state().doc().geometry.trim, Some(b_trim));
 
     // Not between a raw negative and a positive, either way.
     let p = w.scan("p.tif", 44, 33);
@@ -1622,4 +1641,81 @@ fn applying_a_preset_leaves_the_roll_setting_alone() {
         load_folder_memory(&w.dirs().config, &w.scans()).roll,
         stored
     );
+}
+
+#[test]
+fn a_default_base_stays_default_through_a_preset() {
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    // Auto couldn't measure: the plain default, with its badge.
+    set_conversion(&mut w, |c| {
+        c.base = [1.0; 3];
+        c.base_from = BaseFrom::Default;
+    });
+    save(&mut w, "Nothing", &[Group::FilmBase]).unwrap();
+    let preset = listed_preset(&mut w, "Nothing");
+    let other = raw(&w, "b.tif", 240, 200, 3);
+    open_raw(&mut w, &other);
+    set_conversion(&mut w, |c| {
+        c.base = [0.5, 0.4, 0.3];
+        c.base_from = BaseFrom::Picked;
+    });
+    w.act(Action::ApplySettings(preset.groups));
+    assert_eq!(conversion_of(&w).base_from, BaseFrom::Default);
+}
+
+#[test]
+fn auto_again_and_detect_that_change_the_conversion_make_a_photo_previous() {
+    for action in [Action::AutoAgain, Action::DetectBase] {
+        let mut w = World::new();
+        let a = raw(&w, "a.tif", 256, 232, 3);
+        let b = raw(&w, "b.tif", 240, 200, 3);
+        // A was left with a stored conversion that Auto will not find.
+        let mut edits = edits_for(&a, 0);
+        edits.versions[0].doc.film.scan_type = ScanType::RawNegative;
+        edits.versions[0].doc.conversion = Some(Conversion::neutral([0.9; 3], BaseFrom::Picked));
+        store_beside(&a, &edits);
+        open_raw(&mut w, &a);
+        assert_eq!(conversion_of(&w).base, [0.9; 3]);
+        open_raw(&mut w, &b);
+        assert_eq!(previous_of(&w), None, "A was only looked at");
+        open_raw(&mut w, &a);
+        w.act(action);
+        w.settle("Auto's answer", |w| {
+            w.session.view().photo.is_some_and(|p| p.working.is_none())
+        });
+        assert_ne!(conversion_of(&w).base, [0.9; 3], "it changed the base");
+        open_raw(&mut w, &b);
+        assert_eq!(previous_of(&w), Some(a.clone()));
+    }
+}
+
+#[test]
+fn a_stock_that_fits_base_1_is_made_valid_on_a_dense_base() {
+    let mut w = World::new();
+    let scan = raw(&w, "a.tif", 256, 232, 3);
+    open_raw(&mut w, &scan);
+    // The base of the generated negative's blue channel reaches about 3.87;
+    // a white of 4.5 is valid for any base up to 1 (reach 5.1).
+    let groups = GroupValues {
+        conversion: Some(FilmStock {
+            channels: 3,
+            recipe: RECIPE,
+            shadows: [0.1; 3],
+            highlights: [4.5; 3],
+            shadow_balance: [0.0; 3],
+            highlight_balance: [0.0; 3],
+            exposure: 0.0,
+            contrast: 0.0,
+        }),
+        ..GroupValues::default()
+    };
+    groups.check().unwrap();
+    set_conversion(&mut w, |c| c.base = BASE);
+    w.act(Action::ApplySettings(groups));
+    let after = conversion_of(&w);
+    after.validate().unwrap();
+    assert!(after.highlights[2] < 4.5, "capped: {:?}", after.highlights);
+    assert!(after.highlights[0] > 3.0, "only as far as needed");
 }

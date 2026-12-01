@@ -36,6 +36,17 @@ impl Ticks {
         Ticks([true; Group::ALL.len()])
     }
 
+    /// What *Save settings* starts with: the tone groups ticked, and the
+    /// conversion's two not (a film stock or a roll's base is saved on
+    /// purpose, not by default).
+    pub fn for_save() -> Ticks {
+        let mut ticks = Ticks::all();
+        for group in Group::ALL.into_iter().filter(|g| g.raw_negative_only()) {
+            ticks.0[index(group)] = false;
+        }
+        ticks
+    }
+
     fn of(&self, group: Group) -> bool {
         self.0[index(group)]
     }
@@ -124,7 +135,7 @@ impl SettingsMenu {
     pub(crate) fn open_save_for_test(&mut self, scan: &Path) {
         self.open = Some(Opened {
             scan: scan.to_path_buf(),
-            window: Window::Save(NameWindow::default(), Ticks::all()),
+            window: Window::Save(NameWindow::default(), Ticks::for_save()),
         });
     }
 
@@ -215,7 +226,7 @@ pub fn settings_button(
                 change = apply_list(ui, view.presets, false, view.scan_type, view.channels);
             });
             if ui.button("Save settings\u{2026}").clicked() {
-                state.show(view, Window::Save(NameWindow::default(), Ticks::all()));
+                state.show(view, Window::Save(NameWindow::default(), Ticks::for_save()));
                 ui.close();
             }
             let previous = view.presets.previous;
@@ -392,9 +403,14 @@ fn file_name(previous: &PreviousPhoto) -> String {
         .unwrap_or_default()
 }
 
-fn tick_list(ui: &mut Ui, ticks: &mut Ticks, offered: &[Group]) {
+fn tick_list(ui: &mut Ui, ticks: &mut Ticks, offered: &[Group], copying: bool) {
     for group in offered {
-        ui.checkbox(&mut ticks.0[index(*group)], group.label());
+        // A copy takes the film base along with the conversion.
+        let label = match (copying, group) {
+            (true, Group::Conversion) => "Negative conversion (with film base)",
+            _ => group.label(),
+        };
+        ui.checkbox(&mut ticks.0[index(*group)], label);
     }
 }
 
@@ -451,7 +467,7 @@ fn name_window(
                 Some((ticks, offered)) => {
                     ui.add_space(4.0);
                     ui.label("Include:");
-                    tick_list(ui, ticks, offered);
+                    tick_list(ui, ticks, offered, false);
                     ticks.chosen(offered)
                 }
                 None => vec![Group::Curves],
@@ -501,7 +517,7 @@ fn copy_window(
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(format!("Copy from {}:", file_name(previous)));
-            tick_list(ui, ticks, &offered);
+            tick_list(ui, ticks, &offered, true);
             let chosen = ticks.chosen(&offered);
             ui.horizontal(|ui| {
                 let copy = ui.add_enabled(!chosen.is_empty(), egui::Button::new("Copy"));
@@ -563,6 +579,24 @@ mod tests {
             saves_asked: 0,
             saved: None,
             previous: None,
+        }
+    }
+
+    /// A raw negative's Save window starts with the tone groups ticked and
+    /// the film stock and film base not.
+    #[test]
+    fn the_save_window_leaves_the_conversion_groups_unticked() {
+        let offered = Group::offered(ScanType::RawNegative, 3);
+        let chosen = Ticks::for_save().chosen(&offered);
+        assert!(!chosen.contains(&Group::Conversion));
+        assert!(!chosen.contains(&Group::FilmBase));
+        for tone in [
+            Group::Balance,
+            Group::Levels,
+            Group::Curves,
+            Group::Saturation,
+        ] {
+            assert!(chosen.contains(&tone), "{tone:?}");
         }
     }
 

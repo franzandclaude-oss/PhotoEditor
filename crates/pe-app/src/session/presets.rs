@@ -254,7 +254,13 @@ impl Session {
                 match (fits, previous.conversion.clone()) {
                     (true, Some(conversion)) => Some(conversion),
                     _ => {
-                        self.refusal = Some(Refusal::Preset(Skipped::OtherKind.text()));
+                        // The window offers this only when it fits; an
+                        // action sent anyway is told why not.
+                        let why = match open {
+                            Some((true, _)) if previous.raw_negative => Skipped::OtherKind,
+                            _ => Skipped::NotRawNegative,
+                        };
+                        self.refusal = Some(Refusal::Preset(why.text()));
                         None
                     }
                 }

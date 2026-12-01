@@ -416,8 +416,10 @@ fn check_channels(channels: u8) -> Result<(), String> {
 /// bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    /// The photo is not a raw negative, or has no conversion yet.
+    /// The photo is a raw negative that has no conversion yet.
     NoConversion,
+    /// The photo is not a raw negative.
+    NotRawNegative,
     /// The preset was made on a colour negative and the photo is grey, or
     /// the other way round.
     OtherKind,
@@ -430,6 +432,9 @@ impl Skipped {
         match self {
             Skipped::NoConversion => {
                 "The film stock or film base was left out: this photo has no negative conversion."
+            }
+            Skipped::NotRawNegative => {
+                "The film stock or film base was left out: this photo isn't a raw negative."
             }
             Skipped::OtherKind => {
                 "The film stock or film base was left out: it fits only a raw negative of the \
@@ -461,7 +466,7 @@ impl Skipped {
 /// all the same). A film stock sets the points, balances, exposure and
 /// contrast, and leaves the base, where it came from, the on switch and
 /// the trim. A film base sets the base, as `Preset`, except that one saved
-/// as `Estimated` stays so.
+/// as `Estimated` or `Default` stays so.
 pub fn apply(groups: &GroupValues, doc: &mut EditDoc, channels: u8) -> Option<Skipped> {
     let skipped = apply_conversion(groups, doc, channels);
     apply_tone(groups, doc, channels);
@@ -472,8 +477,10 @@ fn apply_conversion(groups: &GroupValues, doc: &mut EditDoc, channels: u8) -> Op
     if groups.conversion.is_none() && groups.film_base.is_none() {
         return None;
     }
-    let raw = doc.is_raw_negative();
-    let Some(conversion) = doc.conversion.as_mut().filter(|_| raw) else {
+    if !doc.is_raw_negative() {
+        return Some(Skipped::NotRawNegative);
+    }
+    let Some(conversion) = doc.conversion.as_mut() else {
         return Some(Skipped::NoConversion);
     };
     let mut skipped = None;
@@ -496,8 +503,11 @@ fn apply_conversion(groups: &GroupValues, doc: &mut EditDoc, channels: u8) -> Op
             skipped = skipped.or(Some(Skipped::OtherKind));
         } else {
             conversion.base = film_base.base;
+            // A copy doesn't make an estimate measured, nor Auto's failure
+            // a base (as `BaseFrom::as_rolled`); only a measured source
+            // becomes `Preset`.
             conversion.base_from = match film_base.base_from {
-                BaseFrom::Estimated => BaseFrom::Estimated,
+                BaseFrom::Estimated | BaseFrom::Default => film_base.base_from,
                 _ => BaseFrom::Preset,
             };
         }
