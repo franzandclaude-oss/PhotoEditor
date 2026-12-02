@@ -317,3 +317,18 @@ Open a copy of a raw negative colour scan.
 6. **Badges.** Open the black-and-white raw negative (base estimated) and look at the top bar: it shows one notice badge that fits on one line; widen and narrow the window and it should never wrap.
 
 Tell Billy which steps pass. PC step 42 is for the laptop.
+
+### Billy's Mac hand-check results for job 14 (2 December, on copies of scans)
+
+Billy drove the mouse, on a copy of a colour raw negative, a grey one and a raw positive.
+
+1. **Hold `\`: could not be done.** Billy's tool cannot hold a key down in a way the app notices (tried two key codes). Done instead with the split view: step 2.
+2. Split view: **pass.** Both sides are pictures; the left shows no Levels edit but keeps the exposure (exposure is part of the conversion, so Before keeps it by design).
+3. Drag Exposure in split view: **pass.** Mid-drag the left side stayed as it was while the right followed; a moment after letting go the left matched the new exposure.
+4. Conversion switched off: **pass.** The left shows the orange negative, and the panel greys out.
+5. **Cmd+Shift+N: pass.** On the colour negative with the panel open it scrolled to it; pressed again it folded. On the grey negative it brought the panel up. On the raw positive nothing happened.
+6. Badges: **partly.** The grey negative showed one "⚠ 1 notice" badge on one row. The window was not narrowed and widened by hand (the unit test covers 640 to 2000 wide).
+
+Please try holding `\` yourself at some point (step 1): it is the one thing Billy could not do. No faults found.
+
+Task 9 is closed as well: Billy measured the split view with the held before side on all five scans, and it costs nothing (results file, 2 December).
