@@ -36,8 +36,7 @@ pub enum PanelTarget {
     /// The "Saturation & Vibrance" panel.
     Saturation,
     BlackAndWhite,
-    /// The Negative Conversion panel (raw negatives only; its key is
-    /// Task 14's).
+    /// The Negative Conversion panel (raw negatives only; Cmd/Ctrl+Shift+N).
     Conversion,
 }
 
@@ -46,7 +45,7 @@ pub enum PanelTarget {
 /// here that it matches, and Shift is ignored unless a shortcut asks for
 /// it, so Redo (Shift+Z) must come before Undo (Z), and Cmd+Alt+Shift+B
 /// before Cmd+B.
-pub const SHORTCUTS: [(KeyboardShortcut, Command); 17] = [
+pub const SHORTCUTS: [(KeyboardShortcut, Command); 18] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
         Command::Open,
@@ -118,6 +117,12 @@ pub const SHORTCUTS: [(KeyboardShortcut, Command); 17] = [
     (
         KeyboardShortcut::new(Modifiers::COMMAND, Key::U),
         Command::ShowPanel(PanelTarget::Saturation),
+    ),
+    // Negative Conversion: raw negatives only (the app ignores it on
+    // anything else). There is no Cmd+N, and a press needs the Shift to match.
+    (
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N),
+        Command::ShowPanel(PanelTarget::Conversion),
     ),
     // Shift+\ is the pipe key to egui. The bare backslash is not here:
     // holding it shows the before picture, read as a key held.
@@ -235,6 +240,7 @@ mod tests {
             PanelTarget::ColourBalance,
             PanelTarget::Saturation,
             PanelTarget::BlackAndWhite,
+            PanelTarget::Conversion,
         ] {
             assert!(shown.contains(&target), "{target:?} has no shortcut");
         }

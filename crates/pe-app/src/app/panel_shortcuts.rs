@@ -218,3 +218,75 @@ fn a_curves_taller_than_the_column_folds_after_the_scroll() {
         "filling the column, it should fold"
     );
 }
+
+/// A short window with a converted generated raw negative of `channels`
+/// channels open.
+fn short_negative(channels: u8) -> Window {
+    let mut w = Window::with_raw_negative(channels);
+    w.size = egui::vec2(1280.0, 600.0);
+    w.run(Vec::new());
+    w.run(Vec::new());
+    w
+}
+
+fn cmd_shift() -> egui::Modifiers {
+    egui::Modifiers {
+        shift: true,
+        ..egui::Modifiers::COMMAND
+    }
+}
+
+/// Cmd/Ctrl+Shift+N opens Negative Conversion on a raw negative, colour or
+/// grey, and a second press folds it (decision 163).
+#[test]
+fn cmd_shift_n_opens_negative_conversion() {
+    for channels in [3, 1] {
+        let mut w = short_negative(channels);
+        w.app.conversion_panel.open = false;
+        w.run(Vec::new());
+        w.run(Vec::new());
+        press(&mut w, Key::N, cmd_shift());
+        assert!(
+            w.app.conversion_panel.open,
+            "{channels} channels: the first press did not unfold it"
+        );
+        press(&mut w, Key::N, cmd_shift());
+        assert!(
+            !w.app.conversion_panel.open,
+            "{channels} channels: the second press did not fold it"
+        );
+        assert!(w.app.reveal.is_none(), "a fold should not ask for a scroll");
+    }
+}
+
+/// Open but out of sight (Levels is above it in a short window): the press
+/// scrolls to it and leaves it open; the next folds it.
+#[test]
+fn cmd_shift_n_scrolls_to_an_open_panel_out_of_sight() {
+    let mut w = short_negative(3);
+    assert!(w.app.conversion_panel.open);
+    w.app.levels_panel.open = true;
+    w.run(Vec::new());
+    w.run(Vec::new());
+    press(&mut w, Key::N, cmd_shift());
+    assert!(w.app.conversion_panel.open, "it was folded out of sight");
+    press(&mut w, Key::N, cmd_shift());
+    assert!(!w.app.conversion_panel.open, "now in view, it should fold");
+}
+
+/// On a positive the key does nothing: the panel isn't there.
+#[test]
+fn cmd_shift_n_on_a_positive_does_nothing() {
+    let mut w = short();
+    w.app.conversion_panel.open = false;
+    w.run(Vec::new());
+    w.run(Vec::new());
+    press(&mut w, Key::N, cmd_shift());
+    assert!(!w.app.conversion_panel.open);
+    assert!(w.app.reveal.is_none());
+    // Nor does Cmd+N alone, on anything.
+    let mut w = short_negative(3);
+    w.app.conversion_panel.open = false;
+    press(&mut w, Key::N, egui::Modifiers::COMMAND);
+    assert!(!w.app.conversion_panel.open);
+}

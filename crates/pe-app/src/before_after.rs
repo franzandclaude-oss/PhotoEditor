@@ -42,27 +42,32 @@ pub fn before_use(shown: Shown, kept: &mut bool) -> BeforeUse {
 }
 
 /// The document the before side shows: `doc` with every tone group off.
-/// The film setup, the input profile and the turns are kept, so the
-/// picture differs from the after side only by the tone.
+/// The film setup, the input profile, the turns and trim, and the negative
+/// conversion are kept, so the picture differs from the after side only by
+/// the tone (the conversion's own off switch shows the negative).
 pub fn before_doc(doc: &EditDoc) -> EditDoc {
     EditDoc {
         film: doc.film.clone(),
         input_profile: doc.input_profile.clone(),
         geometry: doc.geometry.clone(),
         tone: Tone::default(),
-        ..Default::default()
+        conversion: doc.conversion.clone(),
     }
 }
 
 /// The before document, kept as an `Arc` under what it depends on: the
 /// photo and its opening, the version, and the film setup, input profile
-/// and turns of the document. A tone change is none of those, so a whole
-/// tone drag uses the one `Arc` (and the before tiles drawn from it are
-/// never drawn again); a change of any of them builds a new one.
+/// turns and negative conversion of the document. A tone change is none of
+/// those, so a whole tone drag uses the one `Arc` (and the before tiles
+/// drawn from it are never drawn again); a change of any of them builds a
+/// new one, except that the conversion alone changing during a drag is
+/// held until the drag ends.
 #[derive(Default)]
 pub struct BeforeCache {
     built: Option<Built>,
     builds: u64,
+    /// The last `get` kept an older conversion because a drag was on.
+    holding: bool,
 }
 
 struct Built {
@@ -75,14 +80,30 @@ impl BeforeCache {
     /// The before document for `doc`, the document of `version` of the
     /// opening `photo`: the one kept if nothing it shows has changed, else
     /// a new one. (Compared field by field, so a frame clones nothing.)
-    pub fn get(&mut self, photo: u64, version: usize, doc: &EditDoc) -> &Arc<EditDoc> {
-        let kept = self.built.as_ref().is_some_and(|b| {
+    /// While `dragging`, a change of the conversion alone does not build a
+    /// new one: the before side holds still, so its stream never competes
+    /// with the edited side on every step, and is rebuilt once the drag
+    /// ends.
+    pub fn get(
+        &mut self,
+        photo: u64,
+        version: usize,
+        doc: &EditDoc,
+        dragging: bool,
+    ) -> &Arc<EditDoc> {
+        let same_but_conversion = self.built.as_ref().is_some_and(|b| {
             b.photo == photo
                 && b.version == version
                 && b.doc.film == doc.film
                 && b.doc.input_profile == doc.input_profile
                 && b.doc.geometry == doc.geometry
         });
+        let same_conversion = self
+            .built
+            .as_ref()
+            .is_some_and(|b| b.doc.conversion == doc.conversion);
+        self.holding = same_but_conversion && !same_conversion && dragging;
+        let kept = same_but_conversion && (same_conversion || dragging);
         if !kept {
             self.builds += 1;
             self.built = Some(Built {
@@ -94,6 +115,12 @@ impl BeforeCache {
         &self.built.as_ref().expect("just built").doc
     }
 
+    /// The before document is an older conversion, held for a drag: the
+    /// view must look again when the drag ends.
+    pub fn holding(&self) -> bool {
+        self.holding
+    }
+
     /// How many have been built.
     pub fn builds(&self) -> u64 {
         self.builds
@@ -101,6 +128,7 @@ impl BeforeCache {
 
     pub fn clear(&mut self) {
         self.built = None;
+        self.holding = false;
     }
 }
 
@@ -297,5 +325,70 @@ mod tests {
         assert!(!compare.split);
         compare.toggle_split(false);
         assert!(!compare.toggle_split(true), "closed with the key held");
+    }
+
+    fn raw_negative_doc() -> EditDoc {
+        let mut doc = EditDoc::default();
+        doc.film.scan_type = ScanType::RawNegative;
+        doc.conversion = Some(pe_engine::Conversion::default());
+        doc
+    }
+
+    #[test]
+    fn before_keeps_the_conversion() {
+        let mut doc = raw_negative_doc();
+        doc.conversion.as_mut().unwrap().exposure = 1.5;
+        doc.geometry.trim = Some(pe_engine::Trim {
+            x0: 10,
+            y0: 20,
+            x1: 110,
+            y1: 220,
+        });
+        doc.tone.levels.master.gamma = 1.7;
+        let before = before_doc(&doc);
+        assert_eq!(before.conversion, doc.conversion);
+        assert_eq!(before.geometry.trim, doc.geometry.trim);
+        assert!(before.tone.is_identity(false), "every tone group is off");
+        // The conversion's own off switch shows the negative.
+        doc.conversion.as_mut().unwrap().on = false;
+        assert!(!before_doc(&doc).conversion.unwrap().on);
+    }
+
+    #[test]
+    fn before_follows_a_conversion_change() {
+        let mut cache = BeforeCache::default();
+        let mut doc = raw_negative_doc();
+        let first = Arc::clone(cache.get(1, 0, &doc, false));
+        assert!(Arc::ptr_eq(&first, cache.get(1, 0, &doc, false)));
+        doc.conversion.as_mut().unwrap().exposure = 1.0;
+        let second = Arc::clone(cache.get(1, 0, &doc, false));
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.conversion, doc.conversion);
+        assert_eq!(cache.builds(), 2);
+    }
+
+    #[test]
+    fn before_holds_still_during_a_conversion_drag() {
+        let mut cache = BeforeCache::default();
+        let mut doc = raw_negative_doc();
+        let first = Arc::clone(cache.get(1, 0, &doc, false));
+        for i in 1..=50 {
+            doc.conversion.as_mut().unwrap().exposure = i as f32 * 0.01;
+            assert!(Arc::ptr_eq(&first, cache.get(1, 0, &doc, true)));
+            assert!(cache.holding());
+        }
+        assert_eq!(cache.builds(), 1);
+        // Another thing the before side shows is not held.
+        let mut turned = doc.clone();
+        turned.geometry.quarter_turns = 1;
+        assert!(!Arc::ptr_eq(&first, cache.get(1, 0, &turned, true)));
+        // Rebuilt once the drag ends.
+        let held = Arc::clone(cache.get(1, 0, &turned, true));
+        turned.conversion.as_mut().unwrap().exposure = 2.0;
+        assert!(Arc::ptr_eq(&held, cache.get(1, 0, &turned, true)));
+        let done = Arc::clone(cache.get(1, 0, &turned, false));
+        assert!(!Arc::ptr_eq(&held, &done));
+        assert_eq!(done.conversion, turned.conversion);
+        assert!(!cache.holding());
     }
 }

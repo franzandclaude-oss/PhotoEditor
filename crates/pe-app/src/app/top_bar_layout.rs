@@ -217,6 +217,58 @@ fn a_raw_negative_with_redscale_shows_two_notices_in_one_row() {
     assert_eq!(notices(&w), 2 + conversion);
 }
 
+/// The badges Task 14 lists (base estimated, Auto failed, colour kept, the
+/// roll setting stored) each fit the one row, and so do a profile notice
+/// and the colour-kept badge together with them.
+#[test]
+fn the_new_badges_fit_one_row() {
+    let row = one_row();
+    let mut w = Window::with_scan(&long_name(), Chan::Rgb);
+    edit(&mut w, |d| {
+        d.film.redscale = true;
+        d.film.scan_type = pe_engine::ScanType::RawNegative;
+    });
+    after_auto(&mut w);
+    let colour_kept = |t: &String| t.ends_with("colour kept as shot, no automatic correction");
+    let profile = |t: &String| t.starts_with("This scan isn't marked as a linear raw scan");
+    let with = |w: &Window, text: &str| notice_texts(w).iter().any(|t| t == text);
+    // Each conversion badge, as the stored base says.
+    for (from, text) in [
+        (
+            pe_engine::BaseFrom::Estimated,
+            crate::notices::BASE_ESTIMATED_TEXT,
+        ),
+        (
+            pe_engine::BaseFrom::Default,
+            crate::notices::AUTO_FAILED_TEXT,
+        ),
+    ] {
+        edit(&mut w, move |d| {
+            if let Some(c) = d.conversion.as_mut() {
+                c.base_from = from;
+            }
+        });
+        assert!(with(&w, text), "{from:?}: {:?}", notice_texts(&w));
+        let texts = notice_texts(&w);
+        assert!(texts.iter().any(colour_kept), "{texts:?}");
+        assert!(texts.iter().any(profile), "{texts:?}");
+        assert_one_row(
+            &format!("{from:?} badge, profile and colour kept"),
+            &mut w,
+            row,
+        );
+    }
+    // The roll setting stored: the worker writes it, then the badge shows.
+    w.app.session.act(Action::UseForRoll, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !with(&w, crate::notices::ROLL_SAVED_TEXT) {
+        assert!(Instant::now() < deadline, "the roll badge never showed");
+        w.run(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_one_row("all four badges at once", &mut w, row);
+}
+
 /// Decision 201: a scan the user marks "Raw negative" that lacks
 /// SilverFast's raw markers says so in the top bar, in these words.
 #[test]

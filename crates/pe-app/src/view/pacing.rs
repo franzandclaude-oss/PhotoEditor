@@ -714,6 +714,19 @@ impl<A: TextureAlloc> TileView<A> {
         }
         if before.shown {
             self.before_finish(input, source, &fine, &mut outcome);
+            // A conversion drag holds the before side still: look again
+            // when the drag will count as ended, to rebuild it.
+            if self.before.cache.holding()
+                && let Some((_, at)) = &self.latest
+            {
+                let wait = self
+                    .times
+                    .drag_pause
+                    .saturating_sub(now.saturating_duration_since(*at))
+                    .max(MIN_WAIT);
+                outcome.repaint_after =
+                    Some(outcome.repaint_after.map_or(wait, |other| other.min(wait)));
+            }
         }
         if before.more {
             outcome.repaint_after = Some(Duration::ZERO);
@@ -819,7 +832,12 @@ impl<A: TextureAlloc> TileView<A> {
         self.before.on = true;
         // Shown: half of the budget is the before side's own again.
         self.gpu.set_both_streams(true);
-        let doc = Arc::clone(self.before.cache.get(key.photo, key.version, input.doc));
+        let doc = Arc::clone(self.before.cache.get(
+            key.photo,
+            key.version,
+            input.doc,
+            self.dragging(input.now),
+        ));
         let drawn_for = BeforeKey {
             photo: key.photo,
             version: key.version,
@@ -2241,6 +2259,46 @@ mod tests {
         );
         // The before picture is the document with the tone off.
         assert_eq!(first.tone, pe_engine::Tone::default());
+    }
+
+    fn doc_with_exposure(exposure: f32) -> Arc<EditDoc> {
+        let mut doc = EditDoc::default();
+        doc.film.scan_type = pe_engine::ScanType::RawNegative;
+        doc.conversion = Some(pe_engine::Conversion {
+            exposure,
+            ..Default::default()
+        });
+        Arc::new(doc)
+    }
+
+    /// A conversion drag in the split view: the before side holds still
+    /// through it (the same document, no tile drawn again), then follows
+    /// the conversion once the drag has ended, without another edit.
+    #[test]
+    fn the_before_side_holds_through_a_conversion_drag_and_follows_after() {
+        let mut run = run_with_before();
+        run.doc = doc_with_exposure(0.0);
+        let mut at = Duration::from_millis(600);
+        run.frame(at, false);
+        run.idle(at + FRAME, at + Duration::from_millis(400));
+        at += Duration::from_millis(400);
+        let first = Arc::clone(run.view.before_doc().unwrap());
+        let gen0 = run.view.before_generation();
+        let drawn0 = before_drawn(&run);
+        for i in 1..=30 {
+            run.doc = doc_with_exposure(i as f32 * 0.02);
+            run.frame(at, false);
+            at += FRAME;
+            assert!(Arc::ptr_eq(run.view.before_doc().unwrap(), &first));
+        }
+        assert_eq!(run.view.before_generation(), gen0);
+        assert_eq!(before_drawn(&run), drawn0);
+        run.idle(at, at + Duration::from_millis(600));
+        let after = run.view.before_doc().unwrap();
+        assert!(!Arc::ptr_eq(after, &first), "rebuilt once the drag ended");
+        assert_eq!(after.conversion, run.doc.conversion);
+        assert!(run.view.before_generation() > gen0);
+        assert_eq!(before_drawn(&run), drawn0 + VISIBLE);
     }
 
     /// A change of anything the before side shows builds a new one and
