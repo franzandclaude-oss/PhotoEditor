@@ -468,4 +468,41 @@ mod tests {
             }
         }
     }
+
+    /// Every row, at every end of its range, fits the panel and stays put
+    /// frame after frame: a row that overflows widens the panel, and the
+    /// track with it, until the panel fills the window (Exposure at "-2.75",
+    /// found by hand, 2 December).
+    #[test]
+    fn every_slider_fits_the_panel_at_both_ends_of_its_range() {
+        const PANEL: f32 = 260.0;
+        for (name, range) in [
+            ("percent", PERCENT),
+            ("exposure", EXPOSURE),
+            ("mix", MIX),
+            ("strength", STRENGTH),
+            ("hue", HUE),
+        ] {
+            let mid = (range.min + range.max) / 2.0;
+            for value in [range.min, range.max, range.reset, mid, -1.0, 1.0] {
+                let mut frames = test_support::Frames::new();
+                let mut last = None;
+                for frame in 0..4 {
+                    let width = frames.run(Vec::new(), |ui| {
+                        ui.set_max_width(PANEL);
+                        let _ = slider_row(ui, "t", name, &range, value, &[], None);
+                        ui.min_rect().width()
+                    });
+                    assert!(
+                        width <= PANEL + 0.5,
+                        "{name} at {value}, frame {frame}: the row is {width} wide in {PANEL}"
+                    );
+                    if let Some(before) = last {
+                        assert_eq!(width, before, "{name} at {value}: the row's width moves");
+                    }
+                    last = Some(width);
+                }
+            }
+        }
+    }
 }
