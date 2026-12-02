@@ -321,3 +321,21 @@ Mac, release build, one process per run, cold files made just before:
 | 35 mm six-frame strip, 29000 × 3000, 696 MB | 0.244 s | 870.0 / 872.8 MB | 8.29 s | 1629.0 MB |
 
 All under the 2.5 GB target. PC figures still owed (laptop, same three files; `make_raw <kind> <out> --ir`).
+
+## Task 17 step 3: speed on the Mac, with the infrared page (2 December, at `9aa110c` code)
+
+Headless `redraw_bench --raw <scan> [--with-tone]` (the window's own pacing, 60 Hz, 1920 × 1080 at fit, 5 s drags: exposure, contrast, red black point), release build, Mac 10 cores, 34.4 GB. The three generated scans carry the full-size 16-bit infrared page (the S3-ENG-M2 fixtures; RGB-only figures from before are not these). **Not the in-app `--debug` figures** (the app was not driven): the bench is the same pacing code headless. The drag column is the three drags' edits drawn a second; "coarser" is edits drawn at the coarser level.
+
+| Scan | Fit view (level, tiles) | Open to sharp | Peak memory (open / end) | Drag, no tone | Drag, with tone |
+|---|---|---|---|---|---|
+| 35 mm raw (Ste's, 4569 × 3018) | level 1, 15 | 0.14 s | 258 / 288 MB | 29.8, 29.8, 29.8 (0 coarser) | 29.2, 29.0, 28.8 (about 98 % coarser) |
+| 120 raw frame (Ste's, 7913 × 7143) | level 2, 16 | 0.25 s | 686 / 715 MB | 59.0, 29.8, 56.0 (mostly coarser on the first and third) | 30.0, 29.6, 31.0 (about 98 % coarser) |
+| 120 frame, generated, IR (5500 × 6800) | level 2, 12 | 0.19 s | 479 / 503 MB | 29.8, 29.6, 29.6 (0 coarser) | 39.4, 36.8, 36.0 (about 99 % coarser) |
+| 120 three-frame strip, generated, IR | level 4, 3 | 0.35 s | 961 / 982 MB | 59.0, 59.2, 57.8 (0 coarser) | 59.2, 59.0, 59.2 (0 coarser) |
+| 35 mm six-frame strip, generated, IR | level 4, 4 | 0.37 s | 959 / 967 MB | 58.6, 59.0, 59.2 (0 coarser) | 59.2, 59.8, 59.6 (0 coarser) |
+
+Targets met: open to sharp under 6 s (all under 0.4 s); peak memory under 2.5 GB (all under 1 GB; the export peaks with the infrared page are in "Task 16: infrared fixtures"); a conversion drag at fit view at least 15 (Mac at least 30 as drawn edits a second, or the 30 ceiling where frames draw sharp). **Where it falls under 30:** the two real frames with tone set, **28.8 to 29.2 on the 35 mm raw**, drawn mostly at the coarser level (the 60 Hz ceiling is 30 for 12 to 16 tiles, and tone's full redraw is about 100 ms). This is the Mac tone-heavy figure that decision 215 already accepts as the Stage 3 exception (28.6 to 29.0); the figures are inside that. The first and third 120 raw drags with no tone ran at 59 and 56 because they were drawn at the coarser level, whose ceiling is 60.
+
+Stage 2's developed scans, drag with tone: Lots 28.6 (the long-standing figure), BAD 45.6 edits a second. Unchanged from stage 2.
+
+Not measured here: pan and zoom, the open of an 8-bit 35 mm scan and the export of a 120 frame as the app does them (the generated 120 frame's export is 1.57 s, in "Task 16"), the in-app `--debug` lines, and the Windows laptop. The PC repeats this table in PC step 43 (add `redraw_bench --raw` runs on its three files).
