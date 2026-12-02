@@ -339,3 +339,20 @@ Targets met: open to sharp under 6 s (all under 0.4 s); peak memory under 2.5 GB
 Stage 2's developed scans, drag with tone: Lots 28.6 (the long-standing figure), BAD 45.6 edits a second. Unchanged from stage 2.
 
 Not measured here: pan and zoom, the open of an 8-bit 35 mm scan and the export of a 120 frame as the app does them (the generated 120 frame's export is 1.57 s, in "Task 16"), the in-app `--debug` lines, and the Windows laptop. The PC repeats this table in PC step 43 (add `redraw_bench --raw` runs on its three files).
+
+## Task 17 step 3: in-app figures, Mac (2 December, release build at `200d47c`)
+
+Taken in the real app (`pe-app --debug`) on copies in a temporary folder (deleted afterwards), at Ste's go-ahead: Billy launched it, clicked and pressed keys with small scripts (`osascript` for keys, a Swift event poster for mouse moves, drags and clicks) and read the `--debug` hover text from screenshots. Export timed from the click on the dialog's Export button to the finished file appearing (the app writes it under a temporary name and renames at the end), so it includes about 0.4 s of the click itself.
+
+| Photo | Open to sharp (readout) | Photo buffers | Export, TIFF 16-bit LZW, full size, the scan's own profile |
+|---|---|---|---|
+| 8-bit 35 mm (`Lots`) | 0.24 s (1.92 s as the first photo after launch, which includes starting the window) | 14 MB | not run |
+| 120 raw frame (Ste's, 7913 × 7143) | 0.26 s | 565 MB | about 2.4 s, 284 MB file |
+| 120 frame, generated, IR (5500 × 6800) | 0.18 s | 374 MB | about 1.5 s, 163 MB file |
+| 120 three-frame strip, generated, IR | 0.33 s | 907 MB | about 3.6 s, 419 MB file |
+
+These agree with the headless bench (0.25, 0.19, 0.35 s open; the generated frame's export 1.57 s there). The app's resident size after opening all four and exporting three was **1.89 GB** (checked with `ps`), under 2.5 GB.
+
+**Zoom:** with the pointer parked on the readout, eight Cmd+= and eight Cmd+- presses showed the drawing cost at **0.7 to 0.9 ms a frame**; the frames-per-second and gap lines were limited by how fast the keys could be sent, so they are not a speed result. **Pan: not measured.** The readout is a rolling one-second window and a drag needs the pointer, so a reading taken after a drag (45 frames in the last second, about 0.6 s after a 4 s drag) is not a steady rate. The headless bench's drag figures stand for drawing speed; a pan-specific bench would be needed for more. The readout's "longest gap" sat at 251 to 254 ms in every reading, including at rest, so it reflects the app idling between redraws, not a stall.
+
+Plan item "pan and zoom, the app's own export timing, the `--debug` lines" is therefore **done for open, zoom cost, export and memory; pan stays open** (Ste's call whether a pan bench is wanted).
