@@ -579,3 +579,14 @@ Read against Auto's white-point densities (0.377, 0.347, 0.406) that is SilverFa
 **One lever tried: exposure** (the tool's `SF_EXPOSURE`, applied after Auto). **+0.7: mean ΔE 6.06 (L\* −5.04). +1.0: mean ΔE 4.46, 95th 7.43, 99th 11.52, L\* −1.79**, a\* +0.59, b\* +1.84. So on this frame Auto with **one stop more exposure is within ΔE 4.5 of SilverFast**, nothing else changed.
 
 **What the three frames say together (hypotheses, nothing tuned).** (1) Grey frame, border measured: Auto about one stop darker than SilverFast (dL\* −10 on average). (2) This colour frame, border measured: about one to one and a quarter stops darker, colour balance fine, a global lift of exposure removes most of the gap. (3) The first colour frame (base estimated, dark scene, few highlights): lightness close (dL\* −1.4) but the balance was off (warm vs cool; fit gains R ×1.4, B ×0.44). So **the darkness is the repeatable difference; the colour cast of the first frame was not repeated here**, and it may belong to that frame's estimated base and its lack of true highlights (Auto brings each channel's 99.9th percentile to white, which needs something white in the frame). If SilverFast's lift is wanted, the levers are the print curve (C3: `HEADROOM`, `RANGE`, the pivot) and Auto's white point (C4); Ste to judge on the pictures (Task 16 step 3) before anything is moved, and it needs checking on the other frames, not only these. Engine unchanged.
+
+## Task 16: Mac, second colour frame (2 December, M1 Pro, at `bb0d2fb`)
+
+Mac step 48 on `ColourCompare_Raw_FullFrame_II` against `ColourCompare_Silver_FullFrame_II` (raw file joined from its two parts and unzipped; 125 MB).
+
+**Identical to the PC on every figure checked.**
+- (a) `run`: Auto base 0.3448, 0.1648, 0.0548 `Border`; black 0.0758, 0.0509, 0.0018; white 0.7154, 0.8453, 0.6059; exposure 0, contrast 0. Alignment scale 1.0005, shift (2, 0), correlation 0.9837. dE 2000 mean 10.67, 95th 18.54, 99th 20.38, worst 29.10. Mean signed L\* -12.13, a\* +0.33, b\* +1.48. Colour balance is close; Auto is darker at every tone (-4 in the darkest bin growing to -20 at L\* 75; -8.6 in the brightest).
+- (b) `fit`: per-channel curves only 1.93; 3x3 matrix in linear light 8.23; matrix plus offset (linear) 6.45; gain and offset per channel (linear) 7.02; matrix plus offset (encoded) 3.15.
+- (c) `SF_EXPOSURE=1.0`: dE mean 4.46, 95th 7.43, 99th 11.52, correlation 0.9949; mean signed L\* -1.79, a\* +0.59, b\* +1.84.
+
+No machine difference; nothing tuned. Outputs in `Desktop/Claude/mac-bench-II` and `mac-bench-II-exp`.
