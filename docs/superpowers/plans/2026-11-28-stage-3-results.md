@@ -423,3 +423,32 @@ Copies in a scratch folder (deleted afterwards): the 35 mm raw (`a.tif`), Ste's 
 **Task 14, all six steps pass, including the one the Mac could not do.** (1) **Holding `\`** (key held by a script repeating the key-down every 33 ms): a "Before" label shows, the picture stays a positive (not orange), release returns to normal. (2) Split view: both sides are pictures, labelled Before and After. (3) Dragging Exposure to 2.85 in split view: mid-drag the left side stayed at the old exposure and the right followed; after letting go the left matched. (4) Conversion switched off: both sides show the orange negative and the panel greys out. (5) Ctrl+Shift+N with the panel scrolled out of sight brought the panel up, a second press folded it; the same on the grey negative; nothing on the positive. (6) With the Soup's notice the badge stayed one line "1 notice" at window widths 1700, 1300, 1000 and 800. At narrow widths the other top-bar buttons clip ("Turn ri", "Befor", "Before |"); that is the existing layout, not the badge.
 
 No faults found.
+
+## Task 16 step 1 and 2 (grey, first run): the editor's Auto against SilverFast (2 December, PC, `spikes/silverfast-benchmark`)
+
+**The tool** (`spikes/silverfast-benchmark`, not a workspace member; `run <silverfast.tif> <raw scan> <out dir>`, about 30 s): opens the raw negative through the engine, asks Auto (`AutoMode::Start`, nothing else touched), exports the whole frame at full size as 16-bit grey (Gray Gamma 2.2), lines the SilverFast file up with it (scale and offset by lightness correlation on 1/16, 1/4 and full-size copies, reported), then reports ΔE 2000, the signed lightness difference and a table by tone, and writes `compare.txt` and `compare.png` (SilverFast | editor | difference). **Grey only so far**: both files are read as Gray Gamma 2.2 (SilverFast says `GammaMakernotes="2.2"`), taken to CIE L* (D50 white); for neutrals ΔE 2000 is the lightness difference over its `S_L`, worked exactly, so no profile conversion and no Little CMS. A colour version needs one.
+
+**The pair** (Ste, 2 December): `samples/Raw/64_Bit_HDRi_RAW BlackandWhite.tif` (the raw negative, 4721 × 3061, re-saved LZW-compressed that day, still marked raw) and `samples/Raw/PostiveCompare (Negative).tif` (SilverFast's own 8-bit conversion of the same frame, 4552 × 3061, `HDRScan=No`). `PostiveCompare.tif` (4721 × 3061, 8-bit, flat) is not used: it looks like a Positive-mode scan of the negative, not a conversion.
+
+**Alignment found:** scale 0.9995, SilverFast's crop starts 79 px right and 14 px down in the editor's frame; lightness correlation over the overlap 0.9862. Compared at 1/4 size over 804,090 pixels (92.4 % of SilverFast's frame, its outer 2 % left out).
+
+**Auto's conversion on this frame:** base 0.2331 from Border; black 0.0292, white 0.9103; exposure 0, contrast 0.
+
+**Result: Auto is darker than SilverFast at every tone.** ΔE 2000: mean **7.85**, 95th 18.32, 99th 20.56, worst 28.51. Mean signed lightness (editor − SilverFast) **−10.08 L\***.
+
+| SilverFast L\* | share | SilverFast | editor | editor − SF | mean ΔE |
+|---|---|---|---|---|---|
+| 0–10 | 11.6 % | 5.1 | 3.3 | −1.8 | 1.11 |
+| 10–20 | 22.0 % | 15.3 | 9.3 | −6.0 | 3.86 |
+| 20–30 | 25.2 % | 24.9 | 16.1 | −8.8 | 6.14 |
+| 30–40 | 17.0 % | 34.5 | 22.2 | −12.3 | 9.34 |
+| 40–50 | 9.4 % | 44.6 | 29.1 | −15.5 | 13.09 |
+| 50–60 | 6.2 % | 54.6 | 36.7 | −17.9 | 17.06 |
+| 60–70 | 3.9 % | 64.7 | 44.8 | −19.9 | 18.91 |
+| 70–80 | 2.4 % | 74.4 | 53.1 | −21.4 | 17.93 |
+| 80–90 | 1.6 % | 84.9 | 64.5 | −20.4 | 15.00 |
+| 90–100 | 0.8 % | 93.9 | 84.2 | −9.7 | 6.41 |
+
+**Reading it (a hypothesis, nothing tuned).** The shapes match (correlation 0.986), so this is tone, not geometry. In linear light the editor holds about half of SilverFast's light through the mid and upper tones (editor Y over SilverFast Y: about 1.9 at L\* 15, 2.4 at L\* 45, 2.0 at L\* 85), and less than that only in the deepest shadows (about 1.5 at L\* 5). So Auto's picture is close to **one stop darker** than SilverFast's, with the highlights ending below white (the brightest tenth of a percent averages L\* 84 against 94). The 0.8 % of the frame in the top bin and the 11.6 % in the bottom bin are fine. Whether SilverFast's own tone is the right target is Ste's call (Task 16 step 3); the plan's levers are the print curve (C3: `RANGE`, `HEADROOM`, the pivot) and Auto's end points (C4: the 0.1 % and 99.9 % points and the 2 % margin), tuned with Ste watching and checked on the other frames. One frame, one grey scan: the constants are not to be moved on this alone.
+
+**Not done:** the same for the Soup (no SilverFast version of it), a colour pair (no SilverFast conversion of a colour frame yet), step 2b (fit-view against full-size conversion), and the Mac run of the tool.
