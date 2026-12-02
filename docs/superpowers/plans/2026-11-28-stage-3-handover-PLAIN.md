@@ -332,3 +332,13 @@ Billy drove the mouse, on a copy of a colour raw negative, a grey one and a raw 
 Please try holding `\` yourself at some point (step 1): it is the one thing Billy could not do. No faults found.
 
 Task 9 is closed as well: Billy measured the split view with the held before side on all five scans, and it costs nothing (results file, 2 December).
+
+## The black-and-white comparison with SilverFast, first run (2 December)
+
+I built the comparison tool (it lives in `spikes/silverfast-benchmark`) and ran it on your palm trees pair: the raw scan converted by the editor's Auto, against SilverFast's own conversion of the same frame.
+
+**What it shows:** the two pictures line up perfectly, so this is about brightness, not position. **The editor's Auto is darker than SilverFast everywhere**: about a stop darker through the middle and upper tones, and the brightest leaves don't quite reach white. The darkest shadows are close. I have not changed anything, and it is one frame. Whether SilverFast's lighter look is the one you want is your call.
+
+**To look yourself:** the picture is `compare.png` (SilverFast on the left, the editor in the middle, the difference on the right: grey means the same, darker means the editor is darker).
+
+**For the Mac (job for Billy, you only copy two files):** copy from this PC's `samples\Raw` folder to the Mac's `samples/Raw` folder `PostiveCompare (Negative).tif` and `64_Bit_HDRi_RAW BlackandWhite.tif` (replace the old one; the new one is smaller). Then Billy pulls, builds the tool and runs it. The numbers should match this PC's; if they don't, that is worth knowing.
