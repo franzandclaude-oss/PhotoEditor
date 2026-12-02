@@ -42,6 +42,7 @@ fn main() -> Res<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["info", f] => info(Path::new(f)),
+        ["profile", f] => profile(Path::new(f)),
         ["export", scan, out] => export_editor(Path::new(scan), Path::new(out)),
         ["compare", sf, ed, out] => compare(Path::new(sf), Path::new(ed), Path::new(out)),
         ["run", sf, scan, out] => {
@@ -91,7 +92,13 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
         scan.clone(),
         Arc::new(TileCache::new(cache_budget(8 << 30))),
     );
-    let auto = renderer.auto_conversion(&bare, AutoMode::Start, None, true, None)?;
+    // SF_BASE="r,g,b": a film base to use when Auto finds no border (as
+    // the roll's setting would be), to see what a better base does.
+    let roll = std::env::var("SF_BASE").ok().map(|t| {
+        let v: Vec<f32> = t.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        ([v[0], v[1], v[2]], pe_engine::BaseFrom::Roll)
+    });
+    let auto = renderer.auto_conversion(&bare, AutoMode::Start, roll, true, None)?;
     println!(
         "Auto: base {:?} from {:?}; black {:?}, white {:?}; exposure {}, contrast {}",
         auto.conversion.base,
@@ -898,6 +905,55 @@ fn info(path: &Path) -> Res<()> {
             println!("  {name} ({} bytes): {shown}", v.len());
         } else if let Ok(s) = d.get_tag_ascii_string(tag) {
             println!("  {name}: {}", s.chars().take(600).collect::<String>());
+        }
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------------- profile
+
+/// `profile <raw.tif>`: mean of each channel along lines running in from
+/// each edge (rows from the top and bottom, columns from the left and
+/// right, over the middle half of the other direction), to see where a
+/// film border is and how clear it is.
+fn profile(path: &Path) -> Res<()> {
+    let mut d = Decoder::new(BufReader::new(File::open(path)?))?;
+    let (w, h) = d.dimensions()?;
+    let (w, h) = (w as usize, h as usize);
+    let v: Vec<f32> = match d.read_image()? {
+        DecodingResult::U16(v) => v.iter().map(|&x| f32::from(x) / 65535.0).collect(),
+        DecodingResult::U8(v) => v.iter().map(|&x| f32::from(x) / 255.0).collect(),
+        _ => return Err("8- or 16-bit only".into()),
+    };
+    let ch = v.len() / (w * h);
+    let px = |x: usize, y: usize, c: usize| v[(y * w + x) * ch + c];
+    let (x0, x1) = (w / 4, 3 * w / 4);
+    let (y0, y1) = (h / 4, 3 * h / 4);
+    let n = 400usize;
+    for (name, count, along) in [("TOP rows", n, 0), ("BOTTOM rows", n, 1), ("LEFT cols", n, 2), ("RIGHT cols", n, 3)] {
+        println!("{name} (distance from the edge: mean R G B)");
+        let mut i = 0;
+        while i < count {
+            let mut m = [0f64; 3];
+            let mut cnt = 0f64;
+            match along {
+                0 | 1 => {
+                    let y = if along == 0 { i } else { h - 1 - i };
+                    for x in (x0..x1).step_by(3) {
+                        for c in 0..ch.min(3) { m[c] += f64::from(px(x, y, c)); }
+                        cnt += 1.0;
+                    }
+                }
+                _ => {
+                    let x = if along == 2 { i } else { w - 1 - i };
+                    for y in (y0..y1).step_by(3) {
+                        for c in 0..ch.min(3) { m[c] += f64::from(px(x, y, c)); }
+                        cnt += 1.0;
+                    }
+                }
+            }
+            println!("  {:>4}: {:.4} {:.4} {:.4}", i, m[0] / cnt, m[1] / cnt, m[2] / cnt);
+            i += if i < 100 { 5 } else { 25 };
         }
     }
     Ok(())

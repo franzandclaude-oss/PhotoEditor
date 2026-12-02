@@ -357,3 +357,5 @@ I taught the comparison tool about colour and ran it on your two new files: `Col
 **For the Mac (job for Billy, nothing for you to copy):** both pictures are in git. The big raw one is zipped (`ColourCompareRaw.zip`, 90 MB) because GitHub refuses single files over 100 MB; Billy unzips it, rebuilds the tool and runs it. The numbers should match this PC's. If they don't, that is worth knowing.
 
 **Your part:** whether SilverFast's warmer skin is the look you want, or the editor's cooler one, is your call.
+
+**Update (2 December): the colour result needs care.** You are right that the frame has a border on three sides, and the editor did not find it (the app agrees with my tool). The border is very thin and its colour differs from side to side. When I gave the tool the base colour you picked by hand, the colour difference got slightly **worse** (10.6 instead of 9.1), so the cooler skin does not come from the base colour. I have changed nothing in the editor. Next: find out why it misses the border, and test the colour balance separately. Waiting for your go-ahead and the wider-border scans.
