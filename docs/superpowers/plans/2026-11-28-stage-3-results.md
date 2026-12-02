@@ -389,3 +389,17 @@ No drag had a part missing. The ceiling line: the frame's fit level is 30 (12 ti
 ## PC step 44: the two new golden files (2 December, laptop, release, at `824da1a`)
 
 `cargo test --release -p pe-engine --test golden`: **11 passed, 0 failed**. `conversion_colour.tif` and `conversion_bw.tif` both match with **largest difference 0** (tolerance ±2/65535), the same as the Mac. The five older files are unchanged (largest difference 0, and 1 for `tone_colour.tif`). Nothing regenerated; `git status` clean.
+
+## Task 17 step 3: in-app figures, laptop (2 December, release build at `f39c206`)
+
+`pe-app --debug` launched once per photo, on copies in a temporary folder (deleted afterwards); Billy took the `--debug` overlay from window captures at Ste's go-ahead.
+
+| Photo | Open to sharp (readout) | Photo buffers | While zooming (ten Ctrl+= presses, 90 ms apart) |
+|---|---|---|---|
+| 8-bit 35 mm (`Lots.tif`) | 0.25 s | 14 MB | 61 frames in the last second, drawing 2.3 ms a frame, longest gap 78 ms |
+| 120 raw frame (Ste's `64BitRAW_Task7_negative.tif`) | 0.40 s | 565 MB | 61 frames, 2.6 ms a frame, longest gap 46 ms |
+| 35 mm raw (`64_Bit_HDRi_RAW.tif`) | 0.22 s | 138 MB | 60 frames, 1.0 ms a frame (an earlier run of the same, 1.3 ms), longest gap 62 ms |
+
+All open well under the 6 s target and the buffers are far under 2.5 GB. Zoom holds 60 frames a second. The longest gaps (46 to 78 ms) include the capture's own stall, as with the pan readings in PC step 43. The export of Ste's real 120 frame was not timed in the app on the laptop (the generated 120 frame's export is 5.65 s headless, PC step 43). **Step 3 on the laptop is otherwise complete:** open, drag rate, pan, zoom, strips (memory, open, drag, export) and peak memory are all measured and inside their targets.
+
+**Task 17 state:** Steps 1 and 2 done (Mac and PC golden files match). Step 3 done on both machines (the one gap above). Steps 4 to 6 wait for Ste: the Google Drive round trip needs both machines on this branch and a copy of a converted raw negative; his acceptance of the benchmark (Task 16, which also still waits for his side-by-side with SilverFast); the stage reviews.
