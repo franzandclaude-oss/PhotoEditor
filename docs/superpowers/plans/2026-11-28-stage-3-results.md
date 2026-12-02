@@ -594,3 +594,18 @@ No machine difference; nothing tuned. Outputs in `Desktop/Claude/mac-bench-II` a
 ## Task 16 step 3: Ste's judgement (2 December)
 
 Looking at `compare.png` for the second colour frame (SilverFast | Auto | difference), **Ste prefers SilverFast's picture: "I prefer that bit brighter."** So the target for Auto's starting brightness is SilverFast's, about one stop more than now (grey frame and second colour frame; the first colour frame, with an estimated base, is not a lightness case). Nothing in the engine has been changed yet: the levers are C3 (`HEADROOM`, `RANGE`, the pivot) and C4 (end points); a change would be tried on the grey frame and both colour frames and shown to Ste before it is kept. Not yet judged: the first colour frame's warm skin.
+
+## Task 16: exposure sweep on the grey frame and the second colour frame (2 December, PC)
+
+Ste said the first colour frame is a bad sample (guessed base, nothing bright in it) and is left out. Only the tool's `SF_EXPOSURE` (applied after Auto) was changed; the engine is untouched.
+
+| Exposure added | Grey: mean dE | Grey: dL\* | Colour II: mean dE | Colour II: dL\* |
+|---|---|---|---|---|
+| 0 | 7.85 | -10.08 | 10.67 | -12.13 |
+| +0.7 | | | 6.06 | -5.04 |
+| +0.8 | | -3.04 | | |
+| +1.0 | 1.55 | -1.07 | 4.46 | -1.79 |
+| +1.2 | **1.28** | +0.98 | **4.01** | +0.46 |
+| +1.4 | | +3.12 | 4.66 | +2.78 |
+
+Both frames are closest to SilverFast at about **+1.1 to +1.2 stops** (lightness difference near 0 at about +1.1). The grey frame then differs from SilverFast by a mean dE of 1.3 (95th 3.0): nearly identical. Colour II still has 4.0 (the fit says the rest is mostly the shape of the curve in the shadows and the three channels' small differences). **A single shift of about +1.1 stops in Auto's starting picture does most of the work.** Where to put it is a design call (Billy and Ste): Auto's start exposure, or the print curve (C3), which would be a new recipe because stored edits and the golden tests depend on recipe 1. Not changed.
