@@ -300,3 +300,20 @@ Billy drove the mouse; Ste watched nothing and touched nothing. Two colour raw n
 8. Auto alone doesn't count: **pass**. After looking at an untouched photo, Copy from previous was greyed with "No other photo has been edited yet."
 
 No faults found. The laptop step is PC step 41, already done (1367/0/8).
+
+## Job 14 (before/after, the new shortcut) - built, checked, pushed
+
+Billy built and checked this. While you hold `\`, or use the split view, the "before" side now keeps the negative conversion (it used to be the raw negative colours only if the conversion was off). While you drag a conversion slider the before side stays still and catches up when you let go. New shortcut: **Cmd+Shift+N** (Ctrl+Shift+N on Windows) opens the Negative Conversion panel; press again to fold it. It works on colour and black-and-white raw negatives and does nothing on other photos. The top-bar badges already existed; I only added a test that they fit.
+
+### Your Mac hand check for job 14 (use COPIES of scans)
+
+Open a copy of a raw negative colour scan.
+
+1. **Hold `\`.** With Negative Conversion on and Exposure moved, hold `\`: the before side shows the picture with tone tools off but still as a positive (not the orange negative). Let go: back to normal.
+2. **Split view.** Turn on Before | After. Left and right both look like a picture; the left has none of your tone edits.
+3. **Drag Exposure in split view.** The left side stays still while you drag, then matches the new conversion a moment after you let go.
+4. **Switch the conversion off** (the tick next to Negative Conversion). The before side shows the orange negative.
+5. **Cmd+Shift+N** with the panel open and out of sight (scroll the side bar down): it jumps to it. Press again: it folds. Open a black-and-white raw negative: it works there too. Open an ordinary positive scan: nothing happens.
+6. **Badges.** Open the black-and-white raw negative (base estimated) and look at the top bar: it shows one notice badge that fits on one line; widen and narrow the window and it should never wrap.
+
+Tell Billy which steps pass. PC step 42 is for the laptop.

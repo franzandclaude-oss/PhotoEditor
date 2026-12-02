@@ -297,3 +297,15 @@ Unchanged so far: see the stage 2 handover's table. Task 14 adds any new ones.
 **Not tested.** The settings menu drawing (Save/Copy windows) beyond `Group::offered`, `copy_offered` and `Ticks`; `Skipped::OtherRecipe` (dead); Windows.
 
 **PC step 41 (Task 13 gates, 2 December, PC, at `0f9f174`; code as at `c2f1268`):** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check bans licenses sources` all pass; `git diff --exit-code crates/pe-engine/tests/golden/` gives no output; `cargo test --workspace --no-fail-fast`: **1367 passed, 0 failed, 8 ignored** (Mac 1385/0/14; 18 Mac-only tests, as at step 39). Task 13's hand check was not run on the PC.
+
+## Task 14 builder notes (2 December)
+
+**Built.** Code `4468896`, fixes `57c5361`. Mac **1395 passed, 0 failed, 14 ignored** (full workspace, run by Billy); fmt, clippy, golden clean. One Opus check: APPROVED, no must-fix; S1 (the before side held for any document change in the last 150 ms, not just a conversion change) and two test tightenings fixed in `57c5361`.
+
+**What changed.** `before_doc` keeps the conversion (trim is in geometry, already kept). `BeforeCache::get` takes a `dragging` flag; a conversion-only change is held while the conversion is changing (`TileView.conversion_changed`, within the 150 ms drag pause) and rebuilt after, with a repaint asked for when the pause runs out. `Cmd/Ctrl+Shift+N` shows Negative Conversion (colour and grey raw negatives; nothing on positives; second press folds). The four badges already existed (notices collapse into one "N notices" badge); only a test was added.
+
+**Calls.** (1) A discrete conversion change also shows the old before picture for up to 150 ms, then updates (Opus: acceptable). (2) No new badge code. (3) The "profile notice" in the fit test is the hand-marked-raw notice.
+
+**Not tested.** Hand check; Windows; the real-GPU look of the held before side; Task 9's `--split` measurement of it (still owed). The two new pacing tests were not run against the old code to see them fail.
+
+**PC step 42 (Task 14 gates, laptop):** `git checkout stage-3-negative-conversion`, `git pull` (code as at `57c5361`). `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo deny check bans licenses sources`; `git diff --exit-code crates/pe-engine/tests/golden/` (nothing printed); `cargo test --workspace --no-fail-fast`. Expect Mac 1395; PC about 1377 (18 Mac-only tests). Record counts in the handover.
