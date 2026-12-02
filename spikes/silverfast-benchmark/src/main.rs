@@ -43,6 +43,7 @@ fn main() -> Res<()> {
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["info", f] => info(Path::new(f)),
         ["profile", f] => profile(Path::new(f)),
+        ["fit", sf, ed] => fit(Path::new(sf), Path::new(ed)),
         ["export", scan, out] => export_editor(Path::new(scan), Path::new(out)),
         ["compare", sf, ed, out] => compare(Path::new(sf), Path::new(ed), Path::new(out)),
         ["run", sf, scan, out] => {
@@ -971,6 +972,268 @@ fn profile(path: &Path) -> Res<()> {
             println!("  {:>4}: {:.4} {:.4} {:.4}", i, m[0] / cnt, m[1] / cnt, m[2] / cnt);
             i += if i < 100 { 5 } else { 25 };
         }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------- fit
+
+/// Pairs (SilverFast, editor) of linear sRGB at 1/4 size over the overlap.
+fn pairs(sf: &Plane, ed: &Plane, p: Place) -> Vec<([f32; 3], [f32; 3])> {
+    let f = 4;
+    let (s4, e4) = (reduce(sf, f), reduce(ed, f));
+    let (mx, my) = (s4.w / 50, s4.h / 50);
+    let mut out = Vec::new();
+    for y in my..s4.h - my {
+        for x in mx..s4.w - mx {
+            let fx = (x as f32 + 0.5) * f as f32;
+            let fy = (y as f32 + 0.5) * f as f32;
+            let ex = (p.s * fx + p.dx) / f as f32;
+            let ey = (p.s * fy + p.dy) / f as f32;
+            if let Some(e) = sample_rgb(&e4, ex, ey) {
+                let o = (y * s4.w + x) * 3;
+                out.push(([s4.rgb[o], s4.rgb[o + 1], s4.rgb[o + 2]], e));
+            }
+        }
+    }
+    out
+}
+
+/// Least squares for each of 3 outputs: rows are (target, input); each row
+/// of the design matrix is `feat(input)`; returns w[output][feature].
+fn lsq(rows: &[([f32; 3], [f32; 3])], feat: &dyn Fn([f32; 3]) -> Vec<f64>) -> Vec<Vec<f64>> {
+    let n = feat([0.0; 3]).len();
+    let mut ata = vec![vec![0f64; n]; n];
+    let mut aty = vec![vec![0f64; n]; 3];
+    for (t, i) in rows {
+        let a = feat(*i);
+        for r in 0..n {
+            for c in 0..n {
+                ata[r][c] += a[r] * a[c];
+            }
+            for k in 0..3 {
+                aty[k][r] += a[r] * f64::from(t[k]);
+            }
+        }
+    }
+    let mut w = vec![vec![0f64; n]; 3];
+    for k in 0..3 {
+        let mut m: Vec<Vec<f64>> = (0..n)
+            .map(|r| {
+                let mut row = ata[r].clone();
+                row.push(aty[k][r]);
+                row
+            })
+            .collect();
+        for c in 0..n {
+            let piv = (c..n)
+                .max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))
+                .unwrap();
+            m.swap(c, piv);
+            for r in 0..n {
+                if r != c {
+                    let fct = m[r][c] / m[c][c];
+                    for cc in c..=n {
+                        let v = m[c][cc];
+                        m[r][cc] -= fct * v;
+                    }
+                }
+            }
+        }
+        for c in 0..n {
+            w[k][c] = m[c][n] / m[c][c];
+        }
+    }
+    w
+}
+
+fn mean_de(rows: &[([f32; 3], [f32; 3])], map: &dyn Fn([f32; 3]) -> [f32; 3]) -> f64 {
+    let mut s = 0f64;
+    let mut n = 0f64;
+    for (t, i) in rows.iter().step_by(3) {
+        s += f64::from(de2000(lab(*t), lab(map(*i))));
+        n += 1.0;
+    }
+    s / n
+}
+
+fn fit(sf_path: &Path, ed_path: &Path) -> Res<()> {
+    let sf = read_grey(sf_path)?;
+    let ed = read_grey(ed_path)?;
+    let (p, corr) = align(&sf, &ed)?;
+    println!("alignment {p:?} correlation {corr:.4}");
+    let rows = pairs(&sf, &ed, p);
+    println!("{} pixel pairs", rows.len());
+    let ident = |i: [f32; 3]| i;
+    println!(
+        "as it is:                                      mean dE {:.2}",
+        mean_de(&rows, &ident)
+    );
+
+    // 1. One curve per channel (encoded values, 32 bins by editor value).
+    const NB: usize = 32;
+    let mut curve = [[(0f64, 0f64); NB]; 3]; // (sum SF encoded, count)
+    let mut edmean = [[0f64; NB]; 3];
+    for (t, i) in &rows {
+        for k in 0..3 {
+            let e = linear_to_srgb(i[k]);
+            let b = ((e * NB as f32) as usize).min(NB - 1);
+            curve[k][b].0 += f64::from(linear_to_srgb(t[k]));
+            curve[k][b].1 += 1.0;
+            edmean[k][b] += f64::from(e);
+        }
+    }
+    println!("\nPer-channel tone curve, editor value -> SilverFast value (0..255):");
+    println!("  editor |   R: SF  (SF-ed) |   G: SF  (SF-ed) |   B: SF  (SF-ed) | pixels");
+    for b in 0..NB {
+        if curve[0][b].1 < 200.0 {
+            continue;
+        }
+        let mut line = format!("  {:>5.0}  ", edmean[0][b] / curve[0][b].1 * 255.0);
+        for k in 0..3 {
+            let (s, c) = curve[k][b];
+            let ed_v = edmean[k][b] / c * 255.0;
+            line += &format!("| {:>6.1} ({:>+5.1})   ", s / c * 255.0, s / c * 255.0 - ed_v);
+        }
+        println!("{line}| {}", curve[0][b].1);
+    }
+    let curve_map = |i: [f32; 3]| {
+        let mut o = [0f32; 3];
+        for k in 0..3 {
+            let e = linear_to_srgb(i[k]) * NB as f32 - 0.5;
+            let b0 = (e.floor().max(0.0) as usize).min(NB - 1);
+            let b1 = (b0 + 1).min(NB - 1);
+            let val = |b: usize| {
+                let (s, c) = curve[k][b];
+                if c < 1.0 { None } else { Some(s / c) }
+            };
+            let v = match (val(b0), val(b1)) {
+                (Some(a), Some(b)) => a + (b - a) * f64::from((e - b0 as f32).clamp(0.0, 1.0)),
+                (Some(a), None) | (None, Some(a)) => a,
+                _ => f64::from(linear_to_srgb(i[k])),
+            };
+            o[k] = srgb_to_linear(v as f32);
+        }
+        o
+    };
+    println!(
+        "\nafter per-channel curves only:                 mean dE {:.2}",
+        mean_de(&rows, &curve_map)
+    );
+
+    // 2. A 3x3 matrix in linear light (no offset), and with an offset.
+    let w3 = lsq(&rows, &|i| vec![f64::from(i[0]), f64::from(i[1]), f64::from(i[2])]);
+    let m3 = |i: [f32; 3]| {
+        let mut o = [0f32; 3];
+        for k in 0..3 {
+            o[k] = (w3[k][0] * f64::from(i[0])
+                + w3[k][1] * f64::from(i[1])
+                + w3[k][2] * f64::from(i[2])) as f32;
+        }
+        o
+    };
+    println!(
+        "after a 3x3 matrix in linear light:            mean dE {:.2}",
+        mean_de(&rows, &m3)
+    );
+    for k in 0..3 {
+        println!(
+            "  SF_{} = {:.3} R + {:.3} G + {:.3} B (editor)",
+            ["R", "G", "B"][k],
+            w3[k][0],
+            w3[k][1],
+            w3[k][2]
+        );
+    }
+    let w4 = lsq(&rows, &|i| vec![f64::from(i[0]), f64::from(i[1]), f64::from(i[2]), 1.0]);
+    let m4 = |i: [f32; 3]| {
+        let mut o = [0f32; 3];
+        for k in 0..3 {
+            o[k] = (w4[k][0] * f64::from(i[0])
+                + w4[k][1] * f64::from(i[1])
+                + w4[k][2] * f64::from(i[2])
+                + w4[k][3]) as f32;
+        }
+        o
+    };
+    println!(
+        "after a 3x3 matrix plus offset (linear):       mean dE {:.2}",
+        mean_de(&rows, &m4)
+    );
+    println!("  offsets {:+.4} {:+.4} {:+.4}", w4[0][3], w4[1][3], w4[2][3]);
+
+    // 2b. Each channel alone: gain and offset in linear light (no mixing).
+    let mut gp = [(0f64, 0f64); 3];
+    for k in 0..3 {
+        let (mut n, mut sx, mut sy, mut sxx, mut sxy) = (0f64, 0f64, 0f64, 0f64, 0f64);
+        for (t, i) in &rows {
+            let (x, y) = (f64::from(i[k]), f64::from(t[k]));
+            n += 1.0;
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        let g = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+        gp[k] = (g, (sy - g * sx) / n);
+    }
+    let md = |i: [f32; 3]| {
+        let mut o = [0f32; 3];
+        for k in 0..3 {
+            o[k] = (gp[k].0 * f64::from(i[k]) + gp[k].1) as f32;
+        }
+        o
+    };
+    println!(
+        "after a gain and offset per channel (linear):  mean dE {:.2}",
+        mean_de(&rows, &md)
+    );
+    for k in 0..3 {
+        println!(
+            "  {}: SF = {:.3} x editor {:+.4}   (gain as density {:+.3})",
+            ["R", "G", "B"][k],
+            gp[k].0,
+            gp[k].1,
+            -gp[k].0.log10()
+        );
+    }
+
+    // 3. The same in encoded (gamma) values.
+    let enc_rows: Vec<([f32; 3], [f32; 3])> = rows
+        .iter()
+        .map(|(t, i)| {
+            (
+                [linear_to_srgb(t[0]), linear_to_srgb(t[1]), linear_to_srgb(t[2])],
+                [linear_to_srgb(i[0]), linear_to_srgb(i[1]), linear_to_srgb(i[2])],
+            )
+        })
+        .collect();
+    let we = lsq(&enc_rows, &|i| vec![f64::from(i[0]), f64::from(i[1]), f64::from(i[2]), 1.0]);
+    let me = |i: [f32; 3]| {
+        let e = [linear_to_srgb(i[0]), linear_to_srgb(i[1]), linear_to_srgb(i[2])];
+        let mut o = [0f32; 3];
+        for k in 0..3 {
+            let v = we[k][0] * f64::from(e[0])
+                + we[k][1] * f64::from(e[1])
+                + we[k][2] * f64::from(e[2])
+                + we[k][3];
+            o[k] = srgb_to_linear(v.clamp(0.0, 1.0) as f32);
+        }
+        o
+    };
+    println!(
+        "after a 3x3 matrix plus offset (encoded):      mean dE {:.2}",
+        mean_de(&rows, &me)
+    );
+    for k in 0..3 {
+        println!(
+            "  SF_{} = {:.3} R + {:.3} G + {:.3} B {:+.3}",
+            ["R", "G", "B"][k],
+            we[k][0],
+            we[k][1],
+            we[k][2],
+            we[k][3]
+        );
     }
     Ok(())
 }

@@ -540,3 +540,27 @@ Colour pair (`ColourCompareSilver.tif` against `ColourCompareRaw.tif`): **identi
 ## Task 16: Mac, full frame (2 December, at `c13a3e4`)
 
 Mac step 47 (`ColourCompare_Silver_FullFrame.tif` against `ColourCompare_Raw_FullFrame.tif`): **identical to the PC.** Auto base 0.0747, 0.0285, 0.0110 `Estimated` (no border confirmed); black 0.0056, 0.0061, 0.0172; white 0.3771, 0.3469, 0.4055. Alignment scale 1.0006, offset (6, 11), correlation 0.9269. dE 2000 mean 10.18, 95th 20.27, 99th 25.46, worst 77.07. Mean signed L\* -1.16, a\* +3.15, b\* -7.98. `profile` ran and its output looks like the PC's shape (base-like plateau near 0.075 / 0.030 / 0.013 up to about 70, dropping to about 0.050 / 0.022 / 0.009 past 85). No machine difference; nothing tuned. Outputs in `Desktop/Claude/mac-bench-full`.
+
+
+## Task 16, colour pair: the channel fit (2 December, PC)
+
+**Method.** `silverfast-benchmark fit <SilverFast.tif> <editor.tif>` (new). On the full-frame pair's aligned pixels (839 553 at 1/4 size, both read as sRGB), it asks how well each simple correction of the **editor's** picture would reproduce SilverFast's, by least squares, and what the fitted numbers are. Mean ΔE 2000 to SilverFast, same pixels:
+
+| Correction applied to the editor's picture | mean ΔE |
+|---|---|
+| none | 10.18 |
+| gain and offset per channel, linear light (no mixing) | 7.13 |
+| a tone curve per channel (32 bins, encoded values) | 6.88 |
+| 3 × 3 matrix, linear light | 8.71 |
+| 3 × 3 matrix plus offset, linear light | 6.91 |
+| 3 × 3 matrix plus offset, encoded values | 6.39 |
+
+**What it says.** Most of the gap is **per-channel gain and a shadow offset**; mixing the channels (saturation) adds little (the matrix's off-diagonals are small: red takes 0.06 of green, blue takes 0.03 of green). The fitted per-channel gains, SilverFast over editor, in linear light:
+
+- **Red ×1.405** (offset −0.004), as a density shift −0.148;
+- **Green ×0.895** (offset +0.008), +0.048;
+- **Blue ×0.436** (offset +0.017), **+0.360**.
+
+Read against Auto's white-point densities (0.377, 0.347, 0.406) that is SilverFast's effective white about (0.23, 0.39, 0.77): **red much earlier, blue much later**. The per-channel tone curves show the same: SilverFast's red climbs faster than the editor's and clips at the top (editor 230 → SF 247, flat from 205); blue climbs about half as fast (editor 163 → SF 114; editor 235 → SF 155); green is close to the editor's, with its shadows lifted by 8 to 12 of 255 (blue's lifted by about 9, red's by none). So **SilverFast does not bring each channel's brightest point to white as Auto does** (C4: white at each channel's 99.9th percentile); it leaves blue well below white and lets red run out, which is the warm cast in the skin and highlights. That is a hypothesis from the numbers, not a test of a changed Auto.
+
+**What is left.** About 6.4 to 7.1 of ΔE remains after any of these fits. I have not measured how much of that is grain, residual misalignment (correlation 0.927) and local tone work by SilverFast (the fits are global); a noise floor from comparing a file with a blurred, shifted copy of itself would tell. **Nothing is tuned and the engine is unchanged.** If the white-point rule is changed, it needs the other frames (the grey pair is unaffected by channel balance) and Ste watching; the lever is Auto's C4 end points (per channel 99.9 % and 0.1 % points less a 2 % margin) and the shadow floor.
