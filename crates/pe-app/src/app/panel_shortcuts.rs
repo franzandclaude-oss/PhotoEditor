@@ -268,8 +268,32 @@ fn cmd_shift_n_scrolls_to_an_open_panel_out_of_sight() {
     w.app.levels_panel.open = true;
     w.run(Vec::new());
     w.run(Vec::new());
-    press(&mut w, Key::N, cmd_shift());
+    let press_once = |w: &mut Window| {
+        let event = |pressed| egui::Event::Key {
+            key: Key::N,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: cmd_shift(),
+        };
+        w.run(vec![event(true)]);
+        w.run(vec![event(false)]);
+    };
+    // Out of sight to begin with (the title is below the window's middle),
+    // so the first press scrolls it up. (`reveal` is spent in the frame it
+    // is asked in, so the move of the title is the evidence.)
+    let title = crate::panels::conversion::TITLE;
+    let before = w.text(title).map(|r| r.top());
+    press_once(&mut w);
+    for _ in 0..90 {
+        w.run(Vec::new());
+    }
     assert!(w.app.conversion_panel.open, "it was folded out of sight");
+    let after = w.text(title).map(|r| r.top());
+    assert!(
+        before.zip(after).is_some_and(|(b, a)| a < b - 20.0),
+        "no scroll: {before:?} -> {after:?}"
+    );
     press(&mut w, Key::N, cmd_shift());
     assert!(!w.app.conversion_panel.open, "now in view, it should fold");
 }

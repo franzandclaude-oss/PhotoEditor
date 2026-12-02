@@ -300,6 +300,10 @@ pub struct TileView<A: TextureAlloc> {
     waiting: Option<Arc<EditDoc>>,
     /// The latest document seen, and when it came.
     latest: Option<(Arc<EditDoc>, Instant)>,
+    /// When the conversion itself last changed between two documents seen:
+    /// the before side holds still only while that is within the drag
+    /// pause, not for any other drag.
+    conversion_changed: Option<Instant>,
     /// Sharp redraws in this drag were slow, [`SLOW_IN_A_ROW`] in a row:
     /// edits are drawn coarser until it pauses, or another photo or
     /// version is shown.
@@ -338,6 +342,7 @@ impl<A: TextureAlloc> TileView<A> {
             current: None,
             waiting: None,
             latest: None,
+            conversion_changed: None,
             slow: false,
             slow_streak: 0,
             sharp: false,
@@ -440,12 +445,19 @@ impl<A: TextureAlloc> TileView<A> {
         self.current = None;
         self.waiting = None;
         self.latest = None;
+        self.conversion_changed = None;
         self.slow = false;
         self.slow_streak = 0;
         self.sharp = false;
         self.failures.clear();
         self.carried.clear();
         self.last_view = None;
+    }
+
+    /// The conversion has changed within [`DRAG_PAUSE`] of `now`.
+    fn converting(&self, now: Instant) -> bool {
+        self.conversion_changed
+            .is_some_and(|at| now.saturating_duration_since(at) < self.times.drag_pause)
     }
 
     /// The document has changed within [`DRAG_PAUSE`] of `now`.
@@ -511,6 +523,11 @@ impl<A: TextureAlloc> TileView<A> {
             self.slow_streak = 0;
         }
         if changed {
+            if let Some((previous, _)) = &self.latest
+                && previous.conversion != input.doc.conversion
+            {
+                self.conversion_changed = Some(now);
+            }
             self.latest = Some((Arc::clone(input.doc), now));
         }
         let can_coarsen = input.level + 1 < input.levels;
@@ -717,7 +734,7 @@ impl<A: TextureAlloc> TileView<A> {
             // A conversion drag holds the before side still: look again
             // when the drag will count as ended, to rebuild it.
             if self.before.cache.holding()
-                && let Some((_, at)) = &self.latest
+                && let Some(at) = &self.conversion_changed
             {
                 let wait = self
                     .times
@@ -836,7 +853,7 @@ impl<A: TextureAlloc> TileView<A> {
             key.photo,
             key.version,
             input.doc,
-            self.dragging(input.now),
+            self.converting(input.now),
         ));
         let drawn_for = BeforeKey {
             photo: key.photo,
@@ -2299,6 +2316,67 @@ mod tests {
         assert_eq!(after.conversion, run.doc.conversion);
         assert!(run.view.before_generation() > gen0);
         assert_eq!(before_drawn(&run), drawn0 + VISIBLE);
+    }
+
+    /// A conversion change followed at once by a tone drag: the before side
+    /// follows the new conversion during the tone drag (once the
+    /// conversion's own pause is over), not after the whole drag.
+    #[test]
+    fn a_tone_drag_after_a_conversion_change_does_not_hold_the_before_side() {
+        let mut run = run_with_before();
+        run.doc = doc_with_exposure(0.0);
+        let mut at = Duration::from_millis(600);
+        run.frame(at, false);
+        run.idle(at + FRAME, at + Duration::from_millis(400));
+        at += Duration::from_millis(400);
+        let first = Arc::clone(run.view.before_doc().unwrap());
+        // The conversion changes, then tone drags on without a pause.
+        run.doc = doc_with_exposure(1.0);
+        run.frame(at, false);
+        at += FRAME;
+        let new_conversion = run.doc.conversion.clone();
+        for i in 0..40 {
+            let mut doc = (*run.doc).clone();
+            doc.tone.levels.master.gamma = 1.0 + i as f32 * 0.01;
+            run.doc = Arc::new(doc);
+            run.frame(at, false);
+            at += FRAME;
+        }
+        let during = run.view.before_doc().unwrap();
+        assert!(!Arc::ptr_eq(during, &first), "still the old conversion");
+        assert_eq!(during.conversion, new_conversion);
+    }
+
+    /// The before side was shown, put away, the conversion changed while it
+    /// was away, and a tone drag is on when it is shown again: it is built
+    /// from the current conversion at once.
+    #[test]
+    fn a_before_side_shown_mid_tone_drag_is_not_stale() {
+        let mut run = run_with_before();
+        run.doc = doc_with_exposure(0.0);
+        let mut at = Duration::from_millis(600);
+        run.frame(at, false);
+        run.before = BeforeUse::Kept;
+        run.idle(at + FRAME, at + Duration::from_millis(400));
+        at += Duration::from_millis(400);
+        run.doc = doc_with_exposure(1.0);
+        run.frame(at, false);
+        at += Duration::from_millis(400);
+        run.before = BeforeUse::Kept;
+        for i in 0..10 {
+            let mut doc = (*run.doc).clone();
+            doc.tone.levels.master.gamma = 1.0 + i as f32 * 0.01;
+            run.doc = Arc::new(doc);
+            run.frame(at, false);
+            at += FRAME;
+        }
+        run.before = BeforeUse::Shown;
+        run.doc = Arc::new((*run.doc).clone());
+        run.frame(at, false);
+        assert_eq!(
+            run.view.before_doc().unwrap().conversion,
+            run.doc.conversion
+        );
     }
 
     /// A change of anything the before side shows builds a new one and

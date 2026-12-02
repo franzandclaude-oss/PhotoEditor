@@ -266,6 +266,11 @@ fn the_new_badges_fit_one_row() {
         w.run(Vec::new());
         std::thread::sleep(Duration::from_millis(5));
     }
+    // All four conversion and photo badges and the profile notice are
+    // notices; the bar folds them into one "N notices" badge (so the
+    // one-row check is of that badge), and the count says none was lost.
+    assert_eq!(notices(&w), notice_texts(&w).len());
+    assert!(notices(&w) >= 4, "{:?}", notice_texts(&w));
     assert_one_row("all four badges at once", &mut w, row);
 }
 
