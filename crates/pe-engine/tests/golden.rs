@@ -4,13 +4,14 @@
 //! each result is compared with a 16-bit TIFF committed in `tests/golden/`,
 //! allowing ±2 of 65535 per sample. The same committed files must pass on
 //! macOS and Windows: that is the check that the two computers render
-//! alike. Three are stage 1's; two more (stage 2) have tone set.
+//! alike. Three are stage 1's; two more (stage 2) have tone set; two (stage
+//! 3) are converted raw negatives with a hand trim.
 //!
 //! A golden file is only ever written on purpose, by a reviewed commit,
 //! and only the files named, separated by commas (R-C1):
 //!
 //! ```text
-//! PE_REGEN_GOLDEN=tone_colour.tif,tone_bw_toned.tif cargo test --release -p pe-engine --test golden
+//! PE_REGEN_GOLDEN=conversion_colour.tif,conversion_bw.tif cargo test --release -p pe-engine --test golden
 //! ```
 //!
 //! A file not named is never written, even when it is missing (that is a
@@ -26,12 +27,12 @@ mod common;
 use common::{MIB, colour_tone, load, progress, toned_tone, write_file};
 use pe_color::IccProfile;
 use pe_engine::{
-    Destination, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry,
+    Conversion, Destination, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec, Geometry,
     InputProfileChoice, Levels, Linearizer, Notice, OutputProfile, Renderer, ScanMemory, TileCache,
     Tone, classify, export, render_preview, resolve_input_profile,
 };
 use pe_io::{Channels, SampleDepth, Samples, TiffSource};
-use pe_testkit::{Chan, Depth, Endian, PageSpec, Strips, write_tiff};
+use pe_testkit::{Chan, Depth, Endian, NegSpec, PageSpec, Strips, negative, write_tiff};
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -48,12 +49,14 @@ fn golden_dir() -> PathBuf {
 }
 
 /// Every golden file there is.
-const GOLDEN_FILES: [&str; 5] = [
+const GOLDEN_FILES: [&str; 7] = [
     "srgb8_to_adobe16.tif",
     "adobe16_cw_resized.tif",
     "gray8_untagged.tif",
     "tone_colour.tif",
     "tone_bw_toned.tif",
+    "conversion_colour.tif",
+    "conversion_bw.tif",
 ];
 
 /// The files `PE_REGEN_GOLDEN` names, separated by commas.
@@ -81,19 +84,37 @@ struct Case {
     /// The notice opening this scan gives.
     notice: Option<Notice>,
     tone: Tone,
+    /// A generated raw negative in place of the generated positive: the
+    /// scan is this negative, and the document carries the conversion and
+    /// the hand trim (stage 3, Task 17 step 1).
+    negative: Option<RawNegative>,
+}
+
+/// A raw negative case: the generated scan, a set conversion and a trim.
+#[derive(Clone)]
+struct RawNegative {
+    spec: NegSpec,
+    conversion: Conversion,
+    trim: pe_engine::Trim,
 }
 
 /// Exports the case's scan and returns the exported file. The folder lives
 /// as long as the value.
 fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let page = PageSpec {
-        strips: Strips::Rows(16),
-        icc: case.icc.as_ref().map(|p| p.bytes().to_vec()),
-        dpi: Some(300.0),
-        ..PageSpec::new(WIDTH, HEIGHT, case.depth, case.chan)
+    let bytes = match &case.negative {
+        Some(raw) => negative(&raw.spec),
+        None => {
+            let page = PageSpec {
+                strips: Strips::Rows(16),
+                icc: case.icc.as_ref().map(|p| p.bytes().to_vec()),
+                dpi: Some(300.0),
+                ..PageSpec::new(WIDTH, HEIGHT, case.depth, case.chan)
+            };
+            write_tiff(&[page], Endian::Little)
+        }
     };
-    let path = write_file(dir.path(), "scan.tif", &write_tiff(&[page], Endian::Little));
+    let path = write_file(dir.path(), "scan.tif", &bytes);
     let mem = ScanMemory::new(256 * MIB);
     let scan = load(&path, &mem, &Linearizer::identity())
         .unwrap()
@@ -109,10 +130,10 @@ fn render(case: &Case) -> (tempfile::TempDir, PathBuf) {
         input_profile: InputProfileChoice::Auto,
         geometry: Geometry {
             quarter_turns: case.quarter_turns,
-            ..Default::default()
+            trim: case.negative.as_ref().map(|raw| raw.trim),
         },
         tone: case.tone.clone(),
-        conversion: None,
+        conversion: case.negative.as_ref().map(|raw| raw.conversion.clone()),
     };
     let (_, notice) = resolve_input_profile(&scan.meta, channels, &doc).unwrap();
     assert_eq!(notice, case.notice, "{}", case.golden);
@@ -273,6 +294,70 @@ fn golden_tone_colour() {
 #[test]
 fn golden_tone_bw_toned() {
     check(&tone_bw_toned_case());
+}
+
+/// A raw negative (stage 3): 192 × 144 with a 20 pixel border, a set
+/// conversion, a hand trim that is not the whole scan on any side (it cuts
+/// into the picture on the left, top and bottom and keeps a strip of border
+/// on the right) and a little tone.
+fn raw_negative(channels: u8) -> RawNegative {
+    RawNegative {
+        spec: NegSpec {
+            channels,
+            border: [20; 4],
+            ..NegSpec::new(192, 144, [0.6, 0.4, 0.2])
+        },
+        conversion: Conversion {
+            base: [0.6, 0.4, 0.2],
+            base_from: pe_engine::BaseFrom::Border,
+            shadows: [0.05, 0.06, 0.07],
+            highlights: [1.7, 1.8, 1.9],
+            shadow_balance: [4.0, 0.0, -4.0],
+            highlight_balance: [0.0, 3.0, 0.0],
+            exposure: 0.25,
+            contrast: 10.0,
+            ..Conversion::default()
+        },
+        trim: pe_engine::Trim {
+            x0: 28,
+            y0: 32,
+            x1: 180,
+            y1: 120,
+        },
+    }
+}
+
+/// The negative's size and format as an export: Adobe RGB for colour, the
+/// scan's own (Gray Gamma 2.2) for grey.
+fn conversion_case(golden: &'static str, channels: u8) -> Case {
+    let mut tone = Tone::default();
+    tone.levels.master.gamma = 1.1;
+    Case {
+        golden,
+        depth: Depth::U16,
+        chan: if channels == 1 { Chan::Gray } else { Chan::Rgb },
+        icc: None,
+        quarter_turns: 0,
+        size: ExportSize::Original,
+        profile: if channels == 1 {
+            OutputProfile::Source
+        } else {
+            OutputProfile::AdobeRgb
+        },
+        notice: None,
+        tone,
+        negative: Some(raw_negative(channels)),
+    }
+}
+
+#[test]
+fn golden_conversion_colour() {
+    check(&conversion_case("conversion_colour.tif", 3));
+}
+
+#[test]
+fn golden_conversion_bw() {
+    check(&conversion_case("conversion_bw.tif", 1));
 }
 
 /// Writing one golden file leaves every other alone, and an existing file
@@ -605,6 +690,7 @@ fn stage_1_cases() -> [Case; 3] {
             profile: OutputProfile::AdobeRgb,
             notice: None,
             tone: Tone::default(),
+            negative: None,
         },
         Case {
             golden: "adobe16_cw_resized.tif",
@@ -616,6 +702,7 @@ fn stage_1_cases() -> [Case; 3] {
             profile: OutputProfile::Source,
             notice: None,
             tone: Tone::default(),
+            negative: None,
         },
         Case {
             golden: "gray8_untagged.tif",
@@ -627,6 +714,7 @@ fn stage_1_cases() -> [Case; 3] {
             profile: OutputProfile::Source,
             notice: Some(Notice::AssumedGrayGamma22),
             tone: Tone::default(),
+            negative: None,
         },
     ]
 }
