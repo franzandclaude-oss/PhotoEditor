@@ -372,3 +372,5 @@ Mac gates at the code of this commit: fmt, clippy (`-D warnings`) clean, golden 
 5. Look at `compare.png` (SilverFast | Auto | difference) and say whether Auto's cooler skin is a fault or taste. That judgement is Ste's.
 
 **Update (2 December, PC): the colour result above needs care.** Ste says this frame has a film border on three sides; Auto reports none (the app agrees). Border is thin and the sides disagree on the base; giving the tool Ste's picked base does NOT fix the colour (ΔE 10.64, worse). Details in the results file, "the border and the base checked". Mac step 46 is unchanged (it uses the estimated base); the tool now also has `profile` and an `SF_BASE` override.
+
+**Update 2 (2 December, PC):** tried contrast, exposure, linked channels, Ste's base, and looser border thresholds: none closes the colour gap or makes Auto find the border (results file, "why no border, and the colour levers tried"). SilverFast is warmer and more saturated than any single lever reaches. Ste to judge; wider-border scans awaited.

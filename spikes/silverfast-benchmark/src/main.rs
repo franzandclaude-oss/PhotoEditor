@@ -108,6 +108,22 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
         auto.conversion.exposure,
         auto.conversion.contrast,
     );
+    let mut auto = auto;
+    // Experiments: SF_LINK=1 gives every channel the same black (the
+    // least) and white (the mean) density; SF_EXPOSURE, SF_CONTRAST.
+    if std::env::var("SF_LINK").is_ok() {
+        let c = &mut auto.conversion;
+        let lo = c.shadows.iter().copied().fold(f32::MAX, f32::min);
+        let hi = c.highlights.iter().sum::<f32>() / 3.0;
+        c.shadows = [lo; 3];
+        c.highlights = [hi; 3];
+    }
+    if let Ok(t) = std::env::var("SF_EXPOSURE") {
+        auto.conversion.exposure = t.parse().unwrap();
+    }
+    if let Ok(t) = std::env::var("SF_CONTRAST") {
+        auto.conversion.contrast = t.parse().unwrap();
+    }
     let doc = EditDoc {
         conversion: Some(auto.conversion),
         ..bare

@@ -500,3 +500,20 @@ Ste looked at `ColourCompareRaw.tif` in the app and said the film edge is a bord
 4. **A better base does not close the colour gap.** Re-run with Ste's picked base given as the roll setting (`SF_BASE="0.06667338,0.02601236,0.0096632335"`, which the tool now reads): ΔE mean **10.64** (95th 19.35, worst 48.59), against 9.09 with the estimated base. Mean difference editor minus SilverFast: L\* −6.35, a\* +2.52, b\* −9.30. Auto's black points all went to 0 and the picture got darker (dL\* −5 to −7 through the shadows and mids). The picture is still bluer and the highlights still much less saturated (editor chroma 17 to 19 against SilverFast's 37 to 41). So the base is **not** what makes the editor cooler; with this base, Auto is also darker than with the estimate.
 
 **What this does and does not say.** The base cannot explain the gap on this frame; it is something in how Auto and the print curve set the three channels' end points and the colour strength (not tested), or the profile step. Auto's inability to confirm a border on a frame that has one on three sides is a separate fault to look at. Nothing in the engine has been changed. Next, if Ste agrees: trace why Auto does not confirm the top and bottom bands; try each channel's end points alone; a version of the comparison that gives SilverFast and the editor the same white point.
+
+
+## Task 16, colour pair: why no border, and the colour levers tried (2 December, PC)
+
+All with the estimated base (what the app does), unless stated. Engine unchanged; the tool reads `SF_LINK`, `SF_EXPOSURE`, `SF_CONTRAST` (applied after Auto) for these tries. Baseline: ΔE mean 9.09, signed difference L\* −1.41, a\* +3.09, b\* −7.87.
+
+| Try | ΔE mean | 95th | L\* | a\* | b\* |
+|---|---|---|---|---|---|
+| Auto as it is | 9.09 | 18.18 | −1.41 | +3.09 | −7.87 |
+| Auto with Ste's picked base (previous section) | 10.64 | 19.35 | −6.35 | +2.52 | −9.30 |
+| Every channel given the same black and white (`SF_LINK`) | 14.37 | 25.35 | −1.93 | +9.88 | −16.89 |
+| Contrast +30 | 13.23 | 22.34 | −6.41 | +6.58 | −12.92 |
+| Exposure +0.5 | 9.84 | 18.97 | +3.19 | +3.54 | −9.01 |
+
+**Reading it.** Each lever moved the result the wrong way or not at all. In particular, Auto's per-channel end points are already pulling the picture **toward** SilverFast: forcing one black and one white for all channels makes it much bluer (b\* −16.9). So SilverFast's picture is **warmer and more saturated than any of these**; its warm cast in the skin is kept where Auto neutralises it. No single global lever tried closes the gap. This is a difference of look, not an obvious fault in one constant. A fit of how SilverFast maps each channel (a per-channel curve against Auto's) would be the next measurement; not done.
+
+**Why Auto finds no border (one experiment).** In a throwaway copy of the engine (deleted after), `REBATE_BAND` 0.08 → 0.04 and `EDGE_STEP` 0.15 → 0.05 (the guess from the profile: the top and bottom bands step only about 0.06 to 0.09 in density, under both): Auto still returns `Estimated` (base 0.0754, 0.0310, 0.0132, nearer the right edge, black and white points shifted; ΔE mean 9.31). **So those two thresholds are not the whole reason.** The other candidates from the `auto.rs` notes: one side alone (the right band, the only one with a clear step) needs evidence that it is not bare light, and there is none (nothing clipped, no holes, no holder); the right band's blue slope (0.0130 to 0.0121 over 40 px) may read as a light-leak gradient; the left side has no border at all. Not traced further. Ste may judge that this is by design (decision 205: one side alone, unclipped, no evidence gives no base), in which case the notice's advice (pick the base with the eyedropper) is the intended route.
