@@ -590,3 +590,7 @@ Mac step 48 on `ColourCompare_Raw_FullFrame_II` against `ColourCompare_Silver_Fu
 - (c) `SF_EXPOSURE=1.0`: dE mean 4.46, 95th 7.43, 99th 11.52, correlation 0.9949; mean signed L\* -1.79, a\* +0.59, b\* +1.84.
 
 No machine difference; nothing tuned. Outputs in `Desktop/Claude/mac-bench-II` and `mac-bench-II-exp`.
+
+## Task 16 step 3: Ste's judgement (2 December)
+
+Looking at `compare.png` for the second colour frame (SilverFast | Auto | difference), **Ste prefers SilverFast's picture: "I prefer that bit brighter."** So the target for Auto's starting brightness is SilverFast's, about one stop more than now (grey frame and second colour frame; the first colour frame, with an estimated base, is not a lightness case). Nothing in the engine has been changed yet: the levers are C3 (`HEADROOM`, `RANGE`, the pivot) and C4 (end points); a change would be tried on the grey frame and both colour frames and shown to Ste before it is kept. Not yet judged: the first colour frame's warm skin.
