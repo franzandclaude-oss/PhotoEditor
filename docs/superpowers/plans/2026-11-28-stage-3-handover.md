@@ -374,3 +374,10 @@ Mac gates at the code of this commit: fmt, clippy (`-D warnings`) clean, golden 
 **Update (2 December, PC): the colour result above needs care.** Ste says this frame has a film border on three sides; Auto reports none (the app agrees). Border is thin and the sides disagree on the base; giving the tool Ste's picked base does NOT fix the colour (ΔE 10.64, worse). Details in the results file, "the border and the base checked". Mac step 46 is unchanged (it uses the estimated base); the tool now also has `profile` and an `SF_BASE` override.
 
 **Update 2 (2 December, PC):** tried contrast, exposure, linked channels, Ste's base, and looser border thresholds: none closes the colour gap or makes Auto find the border (results file, "why no border, and the colour levers tried"). SilverFast is warmer and more saturated than any single lever reaches. Ste to judge; wider-border scans awaited.
+
+
+## Mac step 47 (2 December): the full-frame colour pair
+
+**Found on the PC** (results file, "the full border"): on `ColourCompare_Raw_FullFrame` against `ColourCompare_Silver_FullFrame`, Auto still estimates the base (no border confirmed); ΔE mean 10.18, 95th 20.27; b\* −7.98, a\* +3.15, L\* −1.16. Same colour gap as the tight crop, so the border and base are not the cause.
+
+**Mac step 47 (Billy):** pull; unzip `samples/Raw/ColourCompare_Raw_FullFrame.zip` so the `.tif` sits in `samples/Raw/` (the other file comes with the pull); rebuild `spikes/silverfast-benchmark` (the tool changed: `profile`, `SF_BASE`, `SF_LINK`, `SF_EXPOSURE`, `SF_CONTRAST`); run `target/release/silverfast-benchmark run ../../samples/Raw/ColourCompare_Silver_FullFrame.tif ../../samples/Raw/ColourCompare_Raw_FullFrame.tif ../../../mac-bench-full` and `target/release/silverfast-benchmark profile ../../samples/Raw/ColourCompare_Raw_FullFrame.tif`. Expect: Auto base (0.0747, 0.0285, 0.0110) `Estimated`, alignment scale 1.0006 offset (6, 11), ΔE mean 10.18, 95th 20.27, a\*/b\* +3.15/−7.98. Record as "Task 16: Mac, full frame" in the results file; push `docs: Mac step 47`. A difference in Auto's numbers is a finding, not a fix. Steps 45 and 46 are still owed if not done.
