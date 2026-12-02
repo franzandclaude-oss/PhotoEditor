@@ -342,3 +342,18 @@ I built the comparison tool (it lives in `spikes/silverfast-benchmark`) and ran 
 **To look yourself:** the picture is `compare.png` (SilverFast on the left, the editor in the middle, the difference on the right: grey means the same, darker means the editor is darker).
 
 **For the Mac (job for Billy, nothing for you to copy):** the two pictures (`PostiveCompare (Negative).tif` and `64_Bit_HDRi_RAW BlackandWhite.tif`) are now in git on this branch, so Billy's pull brings them into `samples/Raw` (the new black-and-white one replaces the old, bigger one). Then Billy builds, builds the tool and runs it. The numbers should match this PC's; if they don't, that is worth knowing.
+
+
+## The colour comparison with SilverFast, first run (2 December)
+
+I taught the comparison tool about colour and ran it on your two new files: `ColourCompareRaw` converted by the editor's Auto, against `ColourCompareSilver`, SilverFast's own conversion. They are the same frame at the same size, so they line up perfectly.
+
+**What it shows:** the brightness is close (the editor is only a touch darker; the black-and-white one was a whole stop out). **The colour is what differs.** The editor's picture is **cooler and flatter**: skin and highlights come out grey-blue where SilverFast gives warm orange. The shadows are the closest. The overall colour difference score is 9.1 (it was 7.9 on the black-and-white pair); for scale, below about 2 you can't see a difference and around 10 it is plainly visible side by side.
+
+**A possible reason (not tested):** this frame has no film border, so the editor had to guess the film's base colour instead of measuring it. The other suspects are how the editor balances the three colours, and the colour-space step at the end. I have not changed anything.
+
+**To look yourself:** the picture is `compare.png` in the `bench-colour` folder of my scratch area (SilverFast left, editor middle, difference right); ask me to show it again.
+
+**For the Mac (job for Billy, nothing for you to copy):** both pictures are in git. The big raw one is zipped (`ColourCompareRaw.zip`, 90 MB) because GitHub refuses single files over 100 MB; Billy unzips it, rebuilds the tool and runs it. The numbers should match this PC's. If they don't, that is worth knowing.
+
+**Your part:** whether SilverFast's warmer skin is the look you want, or the editor's cooler one, is your call.

@@ -3,7 +3,7 @@
 //! - `silverfast-benchmark export <raw scan> <out dir>`: opens the raw
 //!   negative, asks Auto for the conversion (`AutoMode::Start`, nothing else
 //!   touched), and writes `editor.tif`: the whole frame, original size,
-//!   16-bit, uncompressed, in Gray Gamma 2.2 (grey scans only for now).
+//!   16-bit, uncompressed, in Gray Gamma 2.2 (grey) or sRGB (colour).
 //! - `silverfast-benchmark compare <silverfast.tif> <editor.tif> <out dir>`:
 //!   lines the two up (the SilverFast file is cropped and may be another size:
 //!   the best match of scale and offset, found on reduced copies and refined
@@ -13,12 +13,12 @@
 //!   `compare.txt` and `compare.png` (SilverFast | editor | where they differ).
 //! - `silverfast-benchmark run <silverfast.tif> <raw scan> <out dir>`: both.
 //!
-//! Grey only for now: both sides are read as Gray Gamma 2.2 (what
+//! Grey: both sides are read as Gray Gamma 2.2 (what
 //! SilverFast's `GammaMakernotes="2.2"` says, and what the export writes),
 //! taken to CIE L* against a D50 white. For neutral colours ΔE 2000 reduces
 //! to the lightness difference over its weighting `S_L`, which is computed
 //! exactly; no profile conversion is involved, so no Little CMS. A colour
-//! version needs one (both to Lab, D50).
+//! Colour: both files are sRGB, compared in Lab (D65) with the full ΔE 2000.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -41,6 +41,7 @@ type Res<T> = Result<T, Box<dyn Error>>;
 fn main() -> Res<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["info", f] => info(Path::new(f)),
         ["export", scan, out] => export_editor(Path::new(scan), Path::new(out)),
         ["compare", sf, ed, out] => compare(Path::new(sf), Path::new(ed), Path::new(out)),
         ["run", sf, scan, out] => {
@@ -70,9 +71,7 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
     let mut src = SourceFile::open(scan_path)?;
     let opened = src.stamp()?;
     let header = src.header()?;
-    if header.image.channels != Channels::Gray {
-        return Err("colour scans are not handled yet (grey only)".into());
-    }
+    let grey = header.image.channels == Channels::Gray;
     let lin = Linearizer::identity();
     let memory = ScanMemory::new(4 << 30);
     let needed = scan_bytes_needed(&header).ok_or("too large")?;
@@ -117,7 +116,11 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
             lzw: false,
         },
         size: ExportSize::Original,
-        profile: OutputProfile::GrayGamma22,
+        profile: if grey {
+            OutputProfile::GrayGamma22
+        } else {
+            OutputProfile::Srgb
+        },
     };
     let dest = outdir.join("editor.tif");
     let expected = match destination_now(&dest, &level0) {
@@ -146,8 +149,29 @@ struct Plane {
     h: usize,
     /// Linear light Y, 0..1, row-major.
     y: Vec<f32>,
+    /// Linear sRGB (3 per pixel) for a colour file; empty for grey.
+    rgb: Vec<f32>,
 }
 
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Grey (taken as Gray Gamma 2.2) or colour (taken as sRGB: both sides of
+/// the colour comparison are written in sRGB) from an 8- or 16-bit TIFF.
 fn read_grey(path: &Path) -> Res<Plane> {
     let mut d = Decoder::new(BufReader::new(File::open(path)?))?;
     let (w, h) = d.dimensions()?;
@@ -158,13 +182,22 @@ fn read_grey(path: &Path) -> Res<Plane> {
         DecodingResult::U16(v) => v.iter().map(|&x| f32::from(x) / 65535.0).collect(),
         _ => return Err("only 8- and 16-bit files are read".into()),
     };
+    if enc.len() == 3 * w * h {
+        let rgb: Vec<f32> = enc.iter().map(|&v| srgb_to_linear(v)).collect();
+        let y = rgb
+            .chunks_exact(3)
+            .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+            .collect();
+        return Ok(Plane { w, h, y, rgb });
+    }
     if enc.len() != w * h {
-        return Err(format!("{}: not a one-channel file", path.display()).into());
+        return Err(format!("{}: neither a one- nor a three-channel file", path.display()).into());
     }
     Ok(Plane {
         w,
         h,
         y: enc.iter().map(|&v| v.powf(2.2)).collect(),
+        rgb: Vec::new(),
     })
 }
 
@@ -183,23 +216,37 @@ fn reduce(p: &Plane, f: usize) -> Plane {
             w: p.w,
             h: p.h,
             y: p.y.clone(),
+            rgb: p.rgb.clone(),
         };
     }
     let (w, h) = (p.w / f, p.h / f);
     let mut y = vec![0f32; w * h];
+    let mut rgb = vec![0f32; if p.rgb.is_empty() { 0 } else { w * h * 3 }];
     for oy in 0..h {
         for ox in 0..w {
             let mut s = 0f32;
+            let mut c = [0f32; 3];
             for j in 0..f {
                 let row = (oy * f + j) * p.w + ox * f;
                 for i in 0..f {
                     s += p.y[row + i];
+                    if !p.rgb.is_empty() {
+                        for k in 0..3 {
+                            c[k] += p.rgb[(row + i) * 3 + k];
+                        }
+                    }
                 }
             }
-            y[oy * w + ox] = s / (f * f) as f32;
+            let n = (f * f) as f32;
+            y[oy * w + ox] = s / n;
+            if !rgb.is_empty() {
+                for k in 0..3 {
+                    rgb[(oy * w + ox) * 3 + k] = c[k] / n;
+                }
+            }
         }
     }
-    Plane { w, h, y }
+    Plane { w, h, y, rgb }
 }
 
 fn to_l(p: &Plane) -> Vec<f32> {
@@ -401,6 +448,9 @@ fn compare(sf_path: &Path, ed_path: &Path, outdir: &Path) -> Res<()> {
         ed_path.display()
     );
     let (p, corr) = align(&sf, &ed)?;
+    if !sf.rgb.is_empty() && !ed.rgb.is_empty() {
+        return compare_colour(sf_path, ed_path, outdir, &sf, &ed, p, corr);
+    }
 
     // Compare at 1/4 size (grain averaged away), on the SilverFast grid.
     let f = 4;
@@ -526,6 +576,236 @@ fn compare(sf_path: &Path, ed_path: &Path, outdir: &Path) -> Res<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- colour
+
+/// Linear sRGB to CIE Lab (D65 white: both files are sRGB, so the white is
+/// the same on both sides).
+fn lab(c: [f32; 3]) -> [f32; 3] {
+    let (r, g, b) = (c[0], c[1], c[2]);
+    let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+    let f = |t: f32| {
+        if t > 216.0 / 24389.0 {
+            t.cbrt()
+        } else {
+            (24389.0 / 27.0 * t + 16.0) / 116.0
+        }
+    };
+    let (fx, fy, fz) = (f(x), f(y), f(z));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// CIE ΔE 2000 (Sharma, Wu and Dalal's formulation).
+fn de2000(l1: [f32; 3], l2: [f32; 3]) -> f32 {
+    let a = [f64::from(l1[0]), f64::from(l1[1]), f64::from(l1[2])];
+    let b = [f64::from(l2[0]), f64::from(l2[1]), f64::from(l2[2])];
+    let c1 = a[1].hypot(a[2]);
+    let c2 = b[1].hypot(b[2]);
+    let cbar = (c1 + c2) / 2.0;
+    let g = 0.5 * (1.0 - (cbar.powi(7) / (cbar.powi(7) + 25f64.powi(7))).sqrt());
+    let (a1p, a2p) = ((1.0 + g) * a[1], (1.0 + g) * b[1]);
+    let (c1p, c2p) = (a1p.hypot(a[2]), a2p.hypot(b[2]));
+    let hue = |y: f64, x: f64| {
+        if x == 0.0 && y == 0.0 {
+            0.0
+        } else {
+            let h = y.atan2(x).to_degrees();
+            if h < 0.0 { h + 360.0 } else { h }
+        }
+    };
+    let (h1p, h2p) = (hue(a[2], a1p), hue(b[2], a2p));
+    let dl = b[0] - a[0];
+    let dc = c2p - c1p;
+    let dh = if c1p * c2p == 0.0 {
+        0.0
+    } else if (h2p - h1p).abs() <= 180.0 {
+        h2p - h1p
+    } else if h2p - h1p > 180.0 {
+        h2p - h1p - 360.0
+    } else {
+        h2p - h1p + 360.0
+    };
+    let dhp = 2.0 * (c1p * c2p).sqrt() * (dh.to_radians() / 2.0).sin();
+    let lbar = (a[0] + b[0]) / 2.0;
+    let cbp = (c1p + c2p) / 2.0;
+    let hbp = if c1p * c2p == 0.0 {
+        h1p + h2p
+    } else if (h1p - h2p).abs() <= 180.0 {
+        (h1p + h2p) / 2.0
+    } else if h1p + h2p < 360.0 {
+        (h1p + h2p + 360.0) / 2.0
+    } else {
+        (h1p + h2p - 360.0) / 2.0
+    };
+    let t = 1.0 - 0.17 * (hbp - 30.0).to_radians().cos()
+        + 0.24 * (2.0 * hbp).to_radians().cos()
+        + 0.32 * (3.0 * hbp + 6.0).to_radians().cos()
+        - 0.20 * (4.0 * hbp - 63.0).to_radians().cos();
+    let dth = 30.0 * (-((hbp - 275.0) / 25.0).powi(2)).exp();
+    let rc = 2.0 * (cbp.powi(7) / (cbp.powi(7) + 25f64.powi(7))).sqrt();
+    let sl = 1.0 + 0.015 * (lbar - 50.0).powi(2) / (20.0 + (lbar - 50.0).powi(2)).sqrt();
+    let sc = 1.0 + 0.045 * cbp;
+    let sh = 1.0 + 0.015 * cbp * t;
+    let rt = -(2.0 * dth).to_radians().sin() * rc;
+    ((dl / sl).powi(2) + (dc / sc).powi(2) + (dhp / sh).powi(2) + rt * (dc / sc) * (dhp / sh))
+        .sqrt() as f32
+}
+
+fn sample_rgb(p: &Plane, x: f32, y: f32) -> Option<[f32; 3]> {
+    let (x, y) = (x - 0.5, y - 0.5);
+    if x < 0.0 || y < 0.0 || x > (p.w - 1) as f32 || y > (p.h - 1) as f32 {
+        return None;
+    }
+    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(p.w - 1), (y0 + 1).min(p.h - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let mut o = [0f32; 3];
+    for (k, v) in o.iter_mut().enumerate() {
+        let g = |xx: usize, yy: usize| p.rgb[(yy * p.w + xx) * 3 + k];
+        let a = g(x0, y0) * (1.0 - fx) + g(x1, y0) * fx;
+        let b = g(x0, y1) * (1.0 - fx) + g(x1, y1) * fx;
+        *v = a * (1.0 - fy) + b * fy;
+    }
+    Some(o)
+}
+
+fn compare_colour(
+    sf_path: &Path,
+    ed_path: &Path,
+    outdir: &Path,
+    sf: &Plane,
+    ed: &Plane,
+    p: Place,
+    corr: f32,
+) -> Res<()> {
+    let f = 4;
+    let (s4, e4) = (reduce(sf, f), reduce(ed, f));
+    let (mx, my) = (s4.w / 50, s4.h / 50);
+    let (pw, ph) = (s4.w, s4.h);
+    let mut des = Vec::new();
+    let mut worst = (0f32, 0usize, 0usize);
+    let mut sums = [0f64; 3];
+    // count, SF L*, SF chroma, editor chroma, dL, da, db, dE, by SF L*
+    let mut bins = vec![[0f64; 8]; 10];
+    let mut img = vec![0u8; pw * 3 * ph * 3];
+    let enc = |c: [f32; 3]| {
+        [
+            (linear_to_srgb(c[0]) * 255.0).round() as u8,
+            (linear_to_srgb(c[1]) * 255.0).round() as u8,
+            (linear_to_srgb(c[2]) * 255.0).round() as u8,
+        ]
+    };
+    for y in my..ph - my {
+        for x in mx..pw - mx {
+            let fx = (x as f32 + 0.5) * f as f32;
+            let fy = (y as f32 + 0.5) * f as f32;
+            let ex = (p.s * fx + p.dx) / f as f32;
+            let ey = (p.s * fy + p.dy) / f as f32;
+            let Some(e) = sample_rgb(&e4, ex, ey) else {
+                continue;
+            };
+            let o = (y * pw + x) * 3;
+            let s = [s4.rgb[o], s4.rgb[o + 1], s4.rgb[o + 2]];
+            let (ls, le) = (lab(s), lab(e));
+            let de = de2000(ls, le);
+            if de > worst.0 {
+                worst = (de, x, y);
+            }
+            des.push(de);
+            let (cs, ce) = (ls[1].hypot(ls[2]), le[1].hypot(le[2]));
+            for k in 0..3 {
+                sums[k] += f64::from(le[k] - ls[k]);
+            }
+            let t = &mut bins[((ls[0] / 10.0) as usize).clamp(0, 9)];
+            t[0] += 1.0;
+            t[1] += f64::from(ls[0]);
+            t[2] += f64::from(cs);
+            t[3] += f64::from(ce);
+            t[4] += f64::from(le[0] - ls[0]);
+            t[5] += f64::from(le[1] - ls[1]);
+            t[6] += f64::from(le[2] - ls[2]);
+            t[7] += f64::from(de);
+            let d = (de * 12.0).clamp(0.0, 255.0) as u8;
+            for (panel, rgb) in [(0usize, enc(s)), (1, enc(e)), (2, [d, d, d])] {
+                let q = (y * pw * 3 + panel * pw + x) * 3;
+                img[q..q + 3].copy_from_slice(&rgb);
+            }
+        }
+    }
+    if des.is_empty() {
+        return Err("no overlap".into());
+    }
+    let n = des.len();
+    let nf = n as f64;
+    let mean = des.iter().map(|&d| f64::from(d)).sum::<f64>() / nf;
+    let mut sorted = des.clone();
+    sorted.sort_by(f32::total_cmp);
+    let mut r = String::new();
+    writeln!(r, "SilverFast: {} ({}x{}), read as sRGB", sf_path.display(), sf.w, sf.h)?;
+    writeln!(r, "Editor:     {} ({}x{}), exported as sRGB", ed_path.display(), ed.w, ed.h)?;
+    writeln!(
+        r,
+        "Alignment: SilverFast pixel (x, y) is editor pixel ({:.4}x + {:.1}, {:.4}y + {:.1}); \
+         correlation of lightness over the overlap {:.4}",
+        p.s, p.dx, p.s, p.dy, corr
+    )?;
+    writeln!(
+        r,
+        "Compared at 1/4 size over {} pixels ({:.1}% of the frame, outer 2% left out).",
+        n,
+        100.0 * nf / (pw * ph) as f64
+    )?;
+    writeln!(
+        r,
+        "dE 2000 (colour, Lab with D65 white): mean {:.2}   95th {:.2}   99th {:.2}   worst {:.2} at ({}, {})",
+        mean,
+        percentile(&sorted, 0.95),
+        percentile(&sorted, 0.99),
+        worst.0,
+        worst.1 * f,
+        worst.2 * f
+    )?;
+    writeln!(
+        r,
+        "Mean signed difference (editor - SilverFast): L* {:+.2}   a* {:+.2}   b* {:+.2}",
+        sums[0] / nf,
+        sums[1] / nf,
+        sums[2] / nf
+    )?;
+    writeln!(r, "\nBy SilverFast lightness (L* 0 to 100, ten bins); differences are editor minus SilverFast:")?;
+    writeln!(
+        r,
+        "  SF L*      share  SF mean L*  SF chroma  editor chroma    dL*     da*     db*   mean dE"
+    )?;
+    for (i, t) in bins.iter().enumerate() {
+        if t[0] == 0.0 {
+            continue;
+        }
+        let c = t[0];
+        writeln!(
+            r,
+            "  {:>3}-{:<3}   {:>5.1}%   {:>8.1}   {:>8.1}   {:>11.1}   {:>+6.1}  {:>+6.1}  {:>+6.1}   {:>6.2}",
+            i * 10,
+            i * 10 + 10,
+            100.0 * c / nf,
+            t[1] / c,
+            t[2] / c,
+            t[3] / c,
+            t[4] / c,
+            t[5] / c,
+            t[6] / c,
+            t[7] / c
+        )?;
+    }
+    println!("{r}");
+    std::fs::write(outdir.join("compare.txt"), &r)?;
+    let png = outdir.join("compare.png");
+    write_png(&png, pw * 3, ph, 2, &img)?;
+    println!("wrote {} and compare.txt", png.display());
+    Ok(())
+}
+
 // ------------------------------------------------------------------ PNG
 
 fn crc32(data: &[u8]) -> u32 {
@@ -559,10 +839,16 @@ fn adler32(data: &[u8]) -> u32 {
 
 /// An 8-bit grey PNG with stored (uncompressed) deflate blocks.
 fn write_png_grey(path: &Path, w: usize, h: usize, pixels: &[u8]) -> Res<()> {
-    let mut raw = Vec::with_capacity((w + 1) * h);
+    write_png(path, w, h, 0, pixels)
+}
+
+/// `colour_type` 0 = grey, 2 = RGB (8-bit).
+fn write_png(path: &Path, w: usize, h: usize, colour_type: u8, pixels: &[u8]) -> Res<()> {
+    let bpp = if colour_type == 2 { 3 } else { 1 };
+    let mut raw = Vec::with_capacity((w * bpp + 1) * h);
     for y in 0..h {
         raw.push(0);
-        raw.extend_from_slice(&pixels[y * w..(y + 1) * w]);
+        raw.extend_from_slice(&pixels[y * w * bpp..(y + 1) * w * bpp]);
     }
     let mut z = vec![0x78, 0x01];
     let mut chunks = raw.chunks(65535).peekable();
@@ -584,10 +870,35 @@ fn write_png_grey(path: &Path, w: usize, h: usize, pixels: &[u8]) -> Res<()> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(w as u32).to_be_bytes());
     ihdr.extend_from_slice(&(h as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+    ihdr.extend_from_slice(&[8, colour_type, 0, 0, 0]);
     chunk(b"IHDR", &ihdr);
     chunk(b"IDAT", &z);
     chunk(b"IEND", &[]);
     File::create(path)?.write_all(&out)?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ info
+
+fn info(path: &Path) -> Res<()> {
+    let mut d = Decoder::new(BufReader::new(File::open(path)?))?;
+    let (w, h) = d.dimensions()?;
+    println!("{}: {w}x{h}, {:?}", path.display(), d.colortype()?);
+    for (name, tag) in [
+        ("ICC", tiff::tags::Tag::IccProfile),
+        ("Software", tiff::tags::Tag::Software),
+        ("ImageDescription", tiff::tags::Tag::ImageDescription),
+    ] {
+        if let Ok(v) = d.get_tag_u8_vec(tag) {
+            let txt: String = v
+                .iter()
+                .map(|&b| if (32..127).contains(&b) { b as char } else { '.' })
+                .collect();
+            let shown: String = txt.chars().take(if name == "ICC" { 400 } else { 600 }).collect();
+            println!("  {name} ({} bytes): {shown}", v.len());
+        } else if let Ok(s) = d.get_tag_ascii_string(tag) {
+            println!("  {name}: {}", s.chars().take(600).collect::<String>());
+        }
+    }
     Ok(())
 }

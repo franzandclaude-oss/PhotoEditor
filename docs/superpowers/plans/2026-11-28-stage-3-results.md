@@ -460,3 +460,31 @@ Ran Mac step 45 as written: pull, `cargo build --release` in `spikes/silverfast-
 **Identical to the PC.** Auto's line: base 0.23311208 from Border, black 0.029218655, white 0.9103425, exposure 0, contrast 0. Alignment: scale 0.9995, offset 79 right and 14 down, correlation 0.9862 (stages 1 to 3 give 80/16, 78/14, 79/14, as on the PC). ΔE 2000: mean 7.85, 95th 18.32, 99th 20.56, worst 28.51 at (3156, 2768). Mean lightness difference −10.08 L\*. The ten-bin table matches the PC's row for row (−1.8, −6.0, −8.8, −12.3, −15.5, −17.9, −19.9, −21.4, −20.4, −9.7). No difference between the machines; nothing tuned. Outputs in `Desktop/Claude/mac-bench` (outside the repo).
 
 Step 3 (whether SilverFast's lighter look is the target) is still Ste's call.
+
+
+## Task 16 step 1 and 2, colour pair (2 December, PC)
+
+**Files.** `samples/Raw/ColourCompareSilver.tif` (SilverFast's own conversion: 8-bit RGB, embedded sRGB profile, 4552 × 3061, SilverFast 9.2.9) and `samples/Raw/ColourCompareRaw.tif` (the same frame as a 16-bit raw negative, 4552 × 3061, no profile). The subject is a multiple exposure of a smiling boy (dark overall; a lot of skin). Both files are in git (the raw one as `ColourCompareRaw.zip`, 90 MB, lossless: unzip it into `samples/Raw/`; the raw `.tif` is 120 MB, over GitHub's 100 MB limit).
+
+**Method.** `spikes/silverfast-benchmark` now also handles colour: `run <SilverFast.tif> <raw.tif> <out dir>`. The editor side is exactly the grey run's route (`SourceFile::open`, `load_scan` with the identity linearizer, `Renderer::auto_conversion(.., AutoMode::Start, ..)`, nothing else touched, level 0 only) but exported as 16-bit **sRGB**, original size. Both files are read as sRGB, taken to linear light, averaged to 1/4 size, converted to CIE Lab (D65 white) and compared with the full CIE ΔE 2000. Alignment as before (it found scale 1.0005 and a 1 px shift: the frames are the same). `info <file>` prints a file's size, type, ICC profile and software. The tool was driven from the command line, not the app window: it makes the same engine call the app makes when a raw negative opens.
+
+**Auto's own result:** base (0.0731, 0.0280, 0.0108) **from `Estimated`** (the frame has no usable film border, so Auto inferred the base rather than measured it); black (0.0, 0.0024, 0.0144), white (0.3715, 0.3428, 0.4079); exposure 0, contrast 0. About 68 s on the PC.
+
+**Result (the 92.4 % of the frame inside the outer 2 %; 804 090 pixels at 1/4 size).** ΔE 2000: **mean 9.09, 95th 18.18, 99th 23.24, worst 47.19.** Mean signed difference, editor minus SilverFast: L\* −1.41, a\* +3.09, **b\* −7.87**. Correlation of lightness 0.953 at full size (0.998 at 1/16).
+
+| SilverFast L\* | share | SF L\* | SF chroma | editor chroma | dL\* | da\* | db\* | mean ΔE |
+|---|---|---|---|---|---|---|---|---|
+| 0–10 | 6.9 % | 7.7 | 11.6 | 13.5 | −0.6 | +4.5 | −2.5 | 6.51 |
+| 10–20 | 38.6 % | 15.6 | 9.0 | 12.4 | −1.2 | +5.2 | −4.9 | 7.88 |
+| 20–30 | 36.1 % | 24.0 | 7.9 | 12.6 | −1.2 | +3.9 | −7.7 | 8.69 |
+| 30–40 | 9.4 % | 34.2 | 11.2 | 15.3 | −2.0 | +1.3 | −13.1 | 11.45 |
+| 40–50 | 4.1 % | 44.5 | 20.6 | 14.7 | −3.0 | −5.0 | −16.6 | 13.92 |
+| 50–60 | 2.2 % | 54.4 | 30.1 | 15.4 | −3.3 | −10.2 | −20.0 | 16.10 |
+| 60–70 | 1.2 % | 64.7 | 39.1 | 17.0 | −3.2 | −15.1 | −23.3 | 17.53 |
+| 70–80 | 0.9 % | 74.7 | 41.0 | 16.9 | −1.9 | −14.1 | −24.8 | 17.63 |
+| 80–90 | 0.6 % | 84.5 | 39.7 | 18.0 | +0.3 | −5.9 | −23.9 | 15.30 |
+| 90–100 | 0.1 % | 92.5 | 37.3 | 17.5 | +1.6 | +0.8 | −21.3 | 11.88 |
+
+**Reading it (a hypothesis, nothing tuned).** Unlike the grey pair, **lightness is close** (editor about 1 to 3 L\* darker; the grey frame was a stop out). The difference is **colour**: Auto's picture is **bluer** (b\* lower by 5 in the shadows, by 20 to 25 from the mid tones up) and **much less saturated in the skin and highlights** (chroma 15 to 18 against SilverFast's 30 to 41). In the picture (`bench-colour/compare.png`, SilverFast | Auto | difference) SilverFast's skin is warm and orange, Auto's is cool and grey-blue; the shadows differ least. The difference panel is mostly grain, brightest on the skin highlights. Candidates, none tested: (1) Auto balances each channel's end points separately (black and white per channel), which pulls a warm subject toward neutral; SilverFast keeps the warm cast; (2) the base was `Estimated`, not measured; (3) colour management: the editor takes the converted positive as linear Adobe RGB (C2) and writes sRGB, while SilverFast's file is sRGB by its own route, so part of the gap may be the profile step. One frame; the constants are not to be moved on this alone. Whether SilverFast's warmer look is what Ste wants is his call (Task 16 step 3).
+
+**Not done:** the Mac run (step 46), Ste's side-by-side judgement, a pair with a measured film base (this frame has no border).

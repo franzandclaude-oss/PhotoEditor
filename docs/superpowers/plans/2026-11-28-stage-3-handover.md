@@ -358,3 +358,15 @@ Mac gates at the code of this commit: fmt, clippy (`-D warnings`) clean, golden 
 3. `target/release/silverfast-benchmark run "../../samples/Raw/PostiveCompare (Negative).tif" "../../samples/Raw/64_Bit_HDRi_RAW BlackandWhite.tif" ../../../mac-bench` (a folder outside the repo; writes `editor.tif`, `compare.txt`, `compare.png`; about 30 s on the PC).
 4. Compare with the PC: Auto's line (base 0.2331, black 0.0292, white 0.9103 should be identical: the engine is deterministic); the alignment (should agree to a pixel or two); ΔE mean 7.85, 95th 18.32, and the table. Write what the Mac gives in the results file under "Task 16 step 2: Mac" with the commit, push (`docs: Mac step 45`). A difference in Auto's own numbers between the machines is a finding: report it, do not fix.
 5. Look at `compare.png` (SilverFast | Auto | difference, grey = equal, darker = Auto is darker) and say whether SilverFast's lighter version is closer to what Ste wants. That judgement is Ste's (Task 16 step 3).
+
+
+## Task 16, colour pair, first run on the PC (2 December): Mac step 46 is owed
+
+**What was found (PC; full table in the results file, "Task 16 step 1 and 2, colour pair").** The tool in `spikes/silverfast-benchmark` now also does colour (exports Auto's result as sRGB, compares with ΔE 2000 in Lab). On `ColourCompareRaw.tif` against SilverFast's `ColourCompareSilver.tif` (same frame, same size): **ΔE mean 9.09, 95th 18.18**; lightness is close (editor 1 to 3 L\* darker), but **Auto is bluer and much less saturated** (b\* −7.9 on average, −20 to −25 in the mid tones and up; chroma 15 to 18 where SilverFast has 30 to 41). Auto's base was `Estimated` (no film border in this frame). Hypotheses only (per-channel end points, estimated base, the linear Adobe RGB to sRGB step); nothing tuned.
+
+**Mac step 46 (Billy):** the two files are in git. The raw one is `samples/Raw/ColourCompareRaw.zip` (90 MB; the 120 MB `.tif` is over GitHub's limit): unzip it so that `samples/Raw/ColourCompareRaw.tif` exists (the zip is lossless; the hash of the unzipped file matched on the PC).
+1. `git pull` on `stage-3-negative-conversion`, then unzip as above.
+2. `cd spikes/silverfast-benchmark && cargo build --release` (rebuild: the tool changed to handle colour; if step 45 was run first, rerun it too: its grey numbers must not change).
+3. `target/release/silverfast-benchmark run ../../samples/Raw/ColourCompareSilver.tif ../../samples/Raw/ColourCompareRaw.tif ../../../mac-bench-colour`
+4. Compare with the PC: Auto's line (base 0.0731, 0.0280, 0.0108 `Estimated`; black 0.0, 0.0024, 0.0144; white 0.3715, 0.3428, 0.4079; exposure 0, contrast 0 should be identical), alignment (scale 1.0005, shift about −1, −1), ΔE mean 9.09, 95th 18.18, a\*/b\* means +3.09/−7.87, and the table. Record under "Task 16 step 2: Mac, colour" in the results file; push `docs: Mac step 46`. A machine difference in Auto's numbers is a finding to report, not fix.
+5. Look at `compare.png` (SilverFast | Auto | difference) and say whether Auto's cooler skin is a fault or taste. That judgement is Ste's.
