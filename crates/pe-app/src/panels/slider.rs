@@ -91,7 +91,7 @@ pub const HUE: Range = Range {
 
 const TRACK_HEIGHT: f32 = 18.0;
 const HANDLE: f32 = 7.0;
-const NUMBER_WIDTH: f32 = 44.0;
+const NUMBER_WIDTH: f32 = 52.0;
 
 /// How far (in points) from the handle's centre a press still takes it.
 const GRAB: f32 = HANDLE + 2.0;
@@ -298,7 +298,12 @@ pub fn slider_row(
             true => drag_value,
             false => drag_value.range(range.min as i32..=range.max as i32),
         };
-        let field = ui.add(drag_value);
+        // Exactly the width the track left for it: a number wider than that
+        // ("-2.75") would widen the row, and the panel with it, every frame.
+        let field = ui.add_sized(
+            Vec2::new(NUMBER_WIDTH, ui.spacing().interact_size.y),
+            drag_value,
+        );
         if field.changed() {
             event = Some(SliderEvent::Set {
                 value: clamp_value(range, number as f32),
@@ -440,5 +445,27 @@ mod tests {
         // Past either end of the track: held at the end.
         assert_eq!(value_at(&PERCENT, -500.0, 10.0, 200.0), PERCENT.min);
         assert_eq!(value_at(&PERCENT, 900.0, 10.0, 200.0), PERCENT.max);
+    }
+
+    #[test]
+    fn a_wide_number_does_not_widen_the_row() {
+        let mut frames = test_support::Frames::new();
+        for value in [0.0_f32, -275.0, 300.0, -300.0] {
+            let mut widths = Vec::new();
+            for _ in 0..3 {
+                widths.push(frames.run(Vec::new(), |ui| {
+                    ui.set_max_width(260.0);
+                    let before = ui.min_rect().width();
+                    let _ = slider_row(ui, "t", "Exposure", &EXPOSURE, value, &[], None);
+                    (ui.min_rect().width(), before)
+                }));
+            }
+            for (width, _) in widths {
+                assert!(
+                    width <= 260.5,
+                    "value {value}: the row is {width} wide in 260"
+                );
+            }
+        }
     }
 }
