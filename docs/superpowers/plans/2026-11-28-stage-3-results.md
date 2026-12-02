@@ -307,3 +307,17 @@ Task 14 made the before side carry the conversion (and hold still during a conve
 | 35 mm six-frame strip | 59.8 / 59.8 / 59.4 | 59.6 / 59.6 / 59.6 |
 
 Every drag sat at the view's ceiling (30 for the frames, 60 for the strips), none drawn coarser, none with a part missing. **The held before side costs nothing measurable.** Not measured: with tone set, and the Windows laptop (the split drag was not part of PC step 42).
+
+## Task 16: infrared fixtures, Mac (2 December, S3-ENG-M2)
+
+The generator (`NegSpec::ir`, default off, so no existing file changes) and `make_raw --ir` now write a full-size 16-bit grey infrared page after the picture, as SilverFast's 64 Bit HDRi RAW has. Test `a_generated_negative_can_carry_a_full_size_infrared_page`: the page is recognised, `scan.ir` has the picture's dimensions, a plain negative has none. The IR page's content is a cheap clear-film pattern with a little noise and dust; it is for size, memory and time, not for dust-removal quality. These are **measured with the page present** (`open_bench` prints `infrared: yes`); earlier RGB-only figures are not these.
+
+Mac, release build, one process per run, cold files made just before:
+
+| Fixture (size, file) | Open to all levels | Ledger / peak, open only | Export (16-bit LZW, original size) | Peak with export |
+|---|---|---|---|---|
+| 120 frame, 5500 × 6800, 299 MB | 0.119 s | 373.7 / 376.8 MB | 1.57 s | 508.6 MB |
+| 120 three-frame strip, 5500 × 16500, 726 MB | 0.265 s | 907.5 / 910.2 MB | 4.11 s | 1044.2 MB |
+| 35 mm six-frame strip, 29000 × 3000, 696 MB | 0.244 s | 870.0 / 872.8 MB | 8.29 s | 1629.0 MB |
+
+All under the 2.5 GB target. PC figures still owed (laptop, same three files; `make_raw <kind> <out> --ir`).

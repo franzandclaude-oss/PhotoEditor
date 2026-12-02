@@ -140,6 +140,10 @@ pub struct NegSpec {
     /// the module notes); 0 for a hard edge.
     pub flare: u32,
     pub seed: u64,
+    /// Add the scanner's infrared page after the picture: a full-size 16-bit
+    /// grey page, as SilverFast's "64 Bit HDRi RAW" has. RGB output only.
+    /// Off by default, so every other negative's bytes are unchanged.
+    pub ir: bool,
 }
 
 impl NegSpec {
@@ -161,6 +165,7 @@ impl NegSpec {
             seed: 1,
             bare: 0.99,
             flare: 0,
+            ir: false,
         }
     }
 
@@ -183,7 +188,7 @@ impl NegSpec {
     /// The exact size in bytes of the file [`negative`] makes.
     pub fn file_len(&self) -> u64 {
         let head = Header::new(self);
-        u64::from(head.pixels_at) + head.pixel_bytes
+        u64::from(head.pixels_at) + head.pixel_bytes + head.ir_tail.len() as u64 + head.ir_bytes
     }
 
     /// What is where in the image and what the numbers should be.
@@ -716,6 +721,11 @@ struct Header {
     bytes: Vec<u8>,
     pixels_at: u32,
     pixel_bytes: u64,
+    /// The infrared page's directory and strip tables, written after the
+    /// picture's pixels (empty without an infrared page).
+    ir_tail: Vec<u8>,
+    /// The infrared page's pixel bytes, written after `ir_tail`.
+    ir_bytes: u64,
 }
 
 const SOFTWARE: &[u8] = b"SilverFast 9.2.9\0";
@@ -740,8 +750,20 @@ impl Header {
         let software_at = yres_at + 8;
         let xmp_at = software_at + even(SOFTWARE.len() as u32);
         let pixels_at = xmp_at + even(xmp.len() as u32);
+        let with_ir = spec.ir && nch == 3;
+        let ir_row_bytes = w * 2;
+        let ir_bytes = if with_ir {
+            u64::from(ir_row_bytes) * u64::from(h)
+        } else {
+            0
+        };
+        let ir_ifd_at = u64::from(pixels_at) + pixel_bytes;
+        let ir_fields = 13u32;
+        let ir_offsets_at = ir_ifd_at + u64::from(2 + ir_fields * 12 + 4);
+        let ir_counts_at = ir_offsets_at + u64::from(4 * h);
+        let ir_pixels_at = ir_counts_at + u64::from(4 * h);
         assert!(
-            u64::from(pixels_at) + pixel_bytes <= u64::from(u32::MAX),
+            ir_pixels_at + ir_bytes <= u64::from(u32::MAX),
             "negative does not fit in a classic (4 GiB) TIFF"
         );
 
@@ -775,7 +797,8 @@ impl Header {
         field(296, short, 1, 2);
         field(305, ascii, SOFTWARE.len() as u32, software_at);
         field(700, byte, xmp.len() as u32, xmp_at);
-        b.extend(0u32.to_le_bytes()); // no next IFD
+        // The next directory: the infrared page, or none.
+        b.extend((if with_ir { ir_ifd_at as u32 } else { 0 }).to_le_bytes());
         if nch == 3 {
             for _ in 0..3 {
                 b.extend(16u16.to_le_bytes());
@@ -795,10 +818,60 @@ impl Header {
         b.resize(xmp_at as usize, 0);
         b.extend(xmp);
         b.resize(pixels_at as usize, 0);
+        let mut tail = Vec::new();
+        if with_ir {
+            tail.extend((ir_fields as u16).to_le_bytes());
+            let mut field = |tag: u16, typ: u16, count: u32, value: u32| {
+                tail.extend(tag.to_le_bytes());
+                tail.extend(typ.to_le_bytes());
+                tail.extend(count.to_le_bytes());
+                tail.extend(value.to_le_bytes());
+            };
+            field(256, long, 1, w);
+            field(257, long, 1, h);
+            field(258, short, 1, 16);
+            field(259, short, 1, 1);
+            field(262, short, 1, 1);
+            field(
+                273,
+                long,
+                h,
+                if h == 1 {
+                    ir_pixels_at as u32
+                } else {
+                    ir_offsets_at as u32
+                },
+            );
+            field(277, short, 1, 1);
+            field(278, long, 1, 1);
+            field(
+                279,
+                long,
+                h,
+                if h == 1 {
+                    ir_row_bytes
+                } else {
+                    ir_counts_at as u32
+                },
+            );
+            field(282, rational, 1, xres_at);
+            field(283, rational, 1, yres_at);
+            field(284, short, 1, 1);
+            field(296, short, 1, 2);
+            tail.extend(0u32.to_le_bytes());
+            for i in 0..h {
+                tail.extend(((ir_pixels_at as u32) + i * ir_row_bytes).to_le_bytes());
+            }
+            for _ in 0..h {
+                tail.extend(ir_row_bytes.to_le_bytes());
+            }
+        }
         Header {
             bytes: b,
             pixels_at,
             pixel_bytes,
+            ir_tail: tail,
+            ir_bytes,
         }
     }
 }
@@ -829,6 +902,22 @@ pub fn negative_to_writer<W: Write>(spec: &NegSpec, out: &mut W) -> io::Result<(
             }
         }
         out.write_all(&row)?;
+    }
+    if head.ir_bytes > 0 {
+        out.write_all(&head.ir_tail)?;
+        // Mostly clear (about 0.93), with a little noise and dust: a
+        // plausible but cheap page. Same spec, same bytes.
+        let mut ir_row = vec![0u8; w as usize * 2];
+        for y in 0..h {
+            for x in 0..w {
+                let n = noise_unit(spec.seed ^ 0x1F, x, y, 7);
+                let dust = u32::from(x % 997 == 13 && y % 811 == 5);
+                let v = 0.93 * 65535.0 + 300.0 * f64::from(n) - 30_000.0 * f64::from(dust);
+                let counts = v.round().clamp(0.0, 65535.0) as u16;
+                ir_row[x as usize * 2..x as usize * 2 + 2].copy_from_slice(&counts.to_le_bytes());
+            }
+            out.write_all(&ir_row)?;
+        }
     }
     Ok(())
 }

@@ -4,8 +4,12 @@
 //! at a time, so memory use stays small however big the scan is.
 //!
 //! ```text
-//! cargo run --release -p pe-app --example make_raw -- <kind> <out.tif>
+//! cargo run --release -p pe-app --example make_raw -- <kind> <out.tif> [--ir]
 //! ```
+//!
+//! With `--ir` the file also carries a full-size 16-bit infrared page, as a
+//! real 64 Bit HDRi RAW does (about 181.5 MB more for `frame120`). Without
+//! it the file is RGB only and its results are labelled as such.
 //!
 //! Kinds:
 //! - `frame120`: one 120 frame with a border, 5,500 × 6,800 (about 225 MB).
@@ -54,17 +58,25 @@ fn spec(kind: &str) -> Option<NegSpec> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let ir = args.iter().any(|a| a == "--ir");
+    args.retain(|a| a != "--ir");
     let [kind, out] = args.as_slice() else {
-        eprintln!("usage: make_raw <frame120|strip120|strip35|small> <out.tif>");
+        eprintln!("usage: make_raw <frame120|strip120|strip35|small> <out.tif> [--ir]");
         return ExitCode::FAILURE;
     };
-    let Some(spec) = spec(kind) else {
+    let Some(mut spec) = spec(kind) else {
         eprintln!("unknown kind {kind:?}: frame120, strip120, strip35 or small");
         return ExitCode::FAILURE;
     };
+    spec.ir = ir;
     println!(
-        "{kind}: {} × {}, {} frame(s), {:.0} MB",
+        "{kind}{}: {} × {}, {} frame(s), {:.0} MB",
+        if ir {
+            " (with infrared page)"
+        } else {
+            " (RGB only)"
+        },
         spec.width,
         spec.height,
         spec.frames,
