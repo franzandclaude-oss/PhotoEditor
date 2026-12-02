@@ -112,6 +112,27 @@ fn expected(folder: &str, name: &str) -> Option<Expected> {
         ("35mm-colour", "64_Bit_HDRi_RAW.tif") => {
             row(Rgb, U16, Some((4569, 3018)), one, true, RawNegative, None)
         }
+        // Ste's black-and-white 16-bit HDR raw negatives (Task 15): one
+        // channel, no infrared page; read as raw negatives from SilverFast's
+        // `Negative=Yes`, `HDRScan=Yes`.
+        ("Raw", "64_Bit_HDRi_RAW BlackandWhite.tif") => row(
+            Gray,
+            U16,
+            Some((4721, 3061)),
+            Thumbnails::Exactly(2),
+            false,
+            RawNegative,
+            None,
+        ),
+        ("Raw", "64_Bit_HDRi_RAW BW Soup.tif") => row(
+            Gray,
+            U16,
+            Some((4662, 3085)),
+            Thumbnails::Exactly(2),
+            false,
+            RawNegative,
+            None,
+        ),
         ("35mm-colour", "Few.tif" | "Lots.tif") => row(Rgb, U8, None, none, false, dev, None),
         ("35mm-colour", "Edited.tif") => row(Rgb, U16, Some((3000, 2186)), none, false, dev, None),
         ("35mm-bw", "OK.tif" | "BAD_WITH_NEWTON.tif") => row(Gray, U8, None, one, false, dev, gray),
@@ -524,5 +545,92 @@ fn auto_on_the_raw_negatives_with_bare_light() {
         assert!(m.x0 >= 1_095 && m.y0 >= 60, "{name}: measured {m:?}");
         assert!(m.x0 <= 2_300 && m.y0 <= 400, "{name}: measured {m:?}");
         assert_eq!(whole_file_hash(&path), before, "{name} was changed");
+    }
+}
+
+/// Ste's two black-and-white 16-bit raw negatives (Task 15): Auto converts
+/// each (a one-channel conversion that validates), the converted photo is
+/// one channel to the end, and a 512 px export written in Gray Gamma 2.2
+/// is a grey file. The scans are left byte for byte as they were.
+#[test]
+fn auto_and_export_on_the_bw_raw_negatives() {
+    let Some(dir) = samples_dir() else {
+        println!("skipped: there is no samples/ folder here and PE_SAMPLES names none");
+        return;
+    };
+    for name in [
+        "64_Bit_HDRi_RAW BlackandWhite.tif",
+        "64_Bit_HDRi_RAW BW Soup.tif",
+    ] {
+        let path = dir.join("Raw").join(name);
+        if !path.is_file() {
+            println!("skipped: {} is not here", path.display());
+            continue;
+        }
+        let before = whole_file_hash(&path);
+        let mem = ScanMemory::new(2 << 30);
+        let scan = load(&path, &mem, &Linearizer::identity()).unwrap();
+        assert_eq!(scan.level0.channels, 1, "{name}");
+        let film = classify(&scan.meta, Channels::Gray, None);
+        assert_eq!(film.scan_type, ScanType::RawNegative, "{name}");
+        let bare = EditDoc {
+            film,
+            ..EditDoc::default()
+        };
+        let renderer = Renderer::new(scan.clone(), Arc::new(TileCache::new(64 * MIB)));
+        let start = std::time::Instant::now();
+        let auto = renderer
+            .auto_conversion(&bare, AutoMode::Start, None, true, None)
+            .unwrap();
+        println!(
+            "{name}: Auto in {:.0} ms; base {:?} from {:?}; black {:?}, white {:?}",
+            start.elapsed().as_secs_f64() * 1000.0,
+            auto.conversion.base,
+            auto.conversion.base_from,
+            auto.conversion.shadows,
+            auto.conversion.highlights,
+        );
+        auto.conversion.validate().unwrap();
+        let doc = EditDoc {
+            conversion: Some(auto.conversion),
+            ..bare
+        };
+        assert_eq!(renderer.develop(&doc).out_channels(), 1, "{name}");
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let dest = out_dir.path().join("out.tif");
+        let spec = ExportSpec {
+            format: ExportFormat::Tiff {
+                sixteen_bit: true,
+                lzw: false,
+            },
+            size: ExportSize::LongEdgePx(512),
+            profile: OutputProfile::GrayGamma22,
+        };
+        let cancel = AtomicBool::new(false);
+        let level0_only = Renderer::new(scan.level0_only(), Arc::new(TileCache::new(64 * MIB)));
+        export(
+            &level0_only,
+            &scan,
+            &doc,
+            &spec,
+            None,
+            &dest,
+            Destination::Absent,
+            &mem,
+            &progress(&cancel),
+        )
+        .unwrap();
+        let (image, _) = peek_meta(&dest).unwrap();
+        assert_eq!(
+            image.channels,
+            Channels::Gray,
+            "{name}: the export is not grey"
+        );
+        assert_eq!(
+            whole_file_hash(&path),
+            before,
+            "{name}: the sample was changed"
+        );
     }
 }
