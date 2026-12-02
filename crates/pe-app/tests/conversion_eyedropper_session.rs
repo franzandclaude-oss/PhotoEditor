@@ -390,3 +390,50 @@ fn a_sample_that_cant_be_taken_says_so() {
         );
     }
 }
+
+/// The thin-border case from the PC hand check (Task 12, Soup scan, border
+/// about 3 screen pixels): a Film base pick on every pixel across the
+/// border and into the picture either sets the base or says why not. None
+/// ends without a word.
+#[test]
+fn a_base_pick_across_a_thin_border_never_ends_silently() {
+    let mut w = World::new();
+    let spec = pe_testkit::NegSpec {
+        border: [3; 4],
+        ..pe_testkit::NegSpec::new(160, 128, FILM_BASE)
+    };
+    let path = w.scans().join("thin.tif");
+    pe_testkit::negative_to_file(&spec, &path).unwrap();
+    w.open(&path);
+    w.settle("Auto's answer", |w| {
+        let view = w.session.view();
+        view.photo
+            .is_some_and(|p| p.state.doc().conversion.is_some() && p.working.is_none())
+    });
+    let (mut set, mut said_no) = (0, 0);
+    // Along the left edge row, and down the top edge column, from the
+    // outside to 12 pixels in.
+    let points: Vec<[u32; 2]> = (0..12u32)
+        .map(|x| [x, 64])
+        .chain((0..12u32).map(|y| [80, y]))
+        .collect();
+    for at in points {
+        let before = conversion(&w);
+        w.act(Action::EndImageTools);
+        let said = click(&mut w, BASE, at);
+        let after = conversion(&w);
+        assert!(after.validate().is_ok(), "{at:?}: {after:?}");
+        if after != before {
+            set += 1;
+            w.act(Action::Undo);
+        } else {
+            assert!(
+                matches!(said, Some(Refusal::Dropper(_))),
+                "a base pick at {at:?} changed nothing and said nothing: {said:?}"
+            );
+            said_no += 1;
+        }
+    }
+    eprintln!("thin border: {set} picks set the base, {said_no} said why not");
+    assert!(set + said_no == 24);
+}

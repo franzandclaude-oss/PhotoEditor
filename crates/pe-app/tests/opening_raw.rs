@@ -839,6 +839,33 @@ fn auto_again_and_detect_are_undo_steps() {
     converted(&mut w);
 }
 
+/// Auto pressed again, or Detect, when the answer is what the photo already
+/// has (the same base, the same points): what happens to Undo is recorded
+/// here, not left to a hand check (Task 10 step 6 gap).
+#[test]
+fn auto_again_and_detect_with_nothing_new_to_say() {
+    let mut w = World::new();
+    let scan = negative(&w, "same.tif", 256, 256, true);
+    open_converted(&mut w, &scan);
+    let started = conversion(&w).unwrap();
+    assert!(!w.state().can_undo(), "Auto's opening answer is the start");
+    w.act(Action::AutoAgain);
+    converted(&mut w);
+    let after_again = conversion(&w).unwrap();
+    assert_eq!(after_again, started, "the same answer");
+    let again_undo = w.state().can_undo();
+    w.act(Action::DetectBase);
+    converted(&mut w);
+    assert_eq!(conversion(&w).unwrap(), started);
+    let detect_undo = w.state().can_undo();
+    eprintln!("can_undo after Auto again: {again_undo}, after Detect: {detect_undo}");
+    assert_eq!(
+        (again_undo, detect_undo),
+        (false, false),
+        "an answer that changes nothing adds no undo step"
+    );
+}
+
 // ---------------------------------------------------------------- frozen
 
 #[test]
