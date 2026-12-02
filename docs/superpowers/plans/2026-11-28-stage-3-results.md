@@ -452,3 +452,11 @@ No faults found.
 **Reading it (a hypothesis, nothing tuned).** The shapes match (correlation 0.986), so this is tone, not geometry. In linear light the editor holds about half of SilverFast's light through the mid and upper tones (editor Y over SilverFast Y: about 1.9 at L\* 15, 2.4 at L\* 45, 2.0 at L\* 85), and less than that only in the deepest shadows (about 1.5 at L\* 5). So Auto's picture is close to **one stop darker** than SilverFast's, with the highlights ending below white (the brightest tenth of a percent averages L\* 84 against 94). The 0.8 % of the frame in the top bin and the 11.6 % in the bottom bin are fine. Whether SilverFast's own tone is the right target is Ste's call (Task 16 step 3); the plan's levers are the print curve (C3: `RANGE`, `HEADROOM`, the pivot) and Auto's end points (C4: the 0.1 % and 99.9 % points and the 2 % margin), tuned with Ste watching and checked on the other frames. One frame, one grey scan: the constants are not to be moved on this alone.
 
 **Not done:** the same for the Soup (no SilverFast version of it), a colour pair (no SilverFast conversion of a colour frame yet), step 2b (fit-view against full-size conversion), and the Mac run of the tool.
+
+## Task 16 step 2: Mac (2 December, M1 Pro, at `bf6c66b`)
+
+Ran Mac step 45 as written: pull, `cargo build --release` in `spikes/silverfast-benchmark` (18 s), then `run` on the palm trees pair (13 s).
+
+**Identical to the PC.** Auto's line: base 0.23311208 from Border, black 0.029218655, white 0.9103425, exposure 0, contrast 0. Alignment: scale 0.9995, offset 79 right and 14 down, correlation 0.9862 (stages 1 to 3 give 80/16, 78/14, 79/14, as on the PC). ΔE 2000: mean 7.85, 95th 18.32, 99th 20.56, worst 28.51 at (3156, 2768). Mean lightness difference −10.08 L\*. The ten-bin table matches the PC's row for row (−1.8, −6.0, −8.8, −12.3, −15.5, −17.9, −19.9, −21.4, −20.4, −9.7). No difference between the machines; nothing tuned. Outputs in `Desktop/Claude/mac-bench` (outside the repo).
+
+Step 3 (whether SilverFast's lighter look is the target) is still Ste's call.
