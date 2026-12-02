@@ -356,3 +356,32 @@ These agree with the headless bench (0.25, 0.19, 0.35 s open; the generated fram
 **Zoom:** with the pointer parked on the readout, eight Cmd+= and eight Cmd+- presses showed the drawing cost at **0.7 to 0.9 ms a frame**; the frames-per-second and gap lines were limited by how fast the keys could be sent, so they are not a speed result. **Pan: not measured.** The readout is a rolling one-second window and a drag needs the pointer, so a reading taken after a drag (45 frames in the last second, about 0.6 s after a 4 s drag) is not a steady rate. The headless bench's drag figures stand for drawing speed; a pan-specific bench would be needed for more. The readout's "longest gap" sat at 251 to 254 ms in every reading, including at rest, so it reflects the app idling between redraws, not a stall.
 
 Plan item "pan and zoom, the app's own export timing, the `--debug` lines" is therefore **done for open, zoom cost, export and memory; pan stays open** (Ste's call whether a pan bench is wanted).
+
+## PC step 43: infrared fixtures, drag speed and pan (2 December, laptop, release build, code as at `f281872`)
+
+The laptop: AMD Ryzen 5 5500U (12 threads), 7.4 GB of RAM, AMD Radeon graphics, screen 1920 × 1080 at 60 Hz. Gates first (step 42): fmt, clippy (`-D warnings`), licences (bans, licenses, sources) pass; `git diff --exit-code crates/pe-engine/tests/golden/` gives no output; `cargo test --workspace --no-fail-fast`: **1387 passed, 0 failed, 8 ignored** (Mac 1405/0/14; the 18 Mac-only tests again). Fixtures made with `make_raw ... --ir` in `..\t16` (outside the repo): `frame120-ir.tif` 299 MB, `strip120-ir.tif` 726 MB, `strip35-ir.tif` 696 MB; each `infrared: yes`.
+
+**Open and export (`open_bench`, one process per run).**
+
+| File | Open to all levels | Ledger | Peak, open only | Export (16-bit LZW, full size) | Peak with export |
+|---|---|---|---|---|---|
+| frame120 (5500 × 6800) | 0.21 s | 373.7 MB | 379 MB | 5.65 s (183 MB) | 479 MB |
+| strip120 (5500 × 16500) | 0.55 s | 907.5 MB | 912 MB | 9.10 s (446 MB) | 1014 MB |
+| strip35 (29000 × 3000) | 0.41 s | 870.0 MB | 875 MB | 13.49 s (481 MB) | 1121 MB |
+
+**Conversion drag (`redraw_bench --raw`, three drags each, edits a second drawn; whole output kept in `..\t16\bench-*.txt`, not committed).**
+
+| File, setup | Fit view | Open to sharp | Drag 1 / 2 / 3 | Drawn coarser (of ~290 or ~140) | Peak |
+|---|---|---|---|---|---|
+| frame120 | level 2, 12 tiles | 0.35 s | 57.6 / 58.4 / 58.4 | 281 / 288 / 288 | 442 MB |
+| frame120, tone | level 2, 12 tiles | 0.35 s | 28.8 / 27.6 / 28.2 | 142 / 136 / 139 | 445 MB |
+| strip120 | level 4, 3 tiles | 0.55 s | 59.8 / 59.8 / 59.8 | 0 | 935 MB |
+| strip120, tone | level 4, 3 tiles | 0.55 s | 30.0 / 30.0 / 30.0 | 0 | 937 MB |
+| strip35 | level 4, 4 tiles | 0.65 s | 59.8 / 59.8 / 59.8 | 0 | 930 MB |
+| strip35, tone | level 4, 4 tiles | 0.63 s | 30.0 / 30.0 / 30.0 | 0 | 930 MB |
+
+No drag had a part missing. The ceiling line: the frame's fit level is 30 (12 tiles, 8 uploads a frame at 60 Hz), its coarser level 60; the strips' fit level is 60.
+
+**Pan on a raw strip (3c).** `pe-app --debug`, Ctrl+1 for 100 %, Space held and the left button dragged back and forth for about 4.5 s (a PowerShell driver sending a mouse move every 16 ms), the `--debug` overlay cropped three times during the drag: `strip120-ir.tif` **60, 60, 61 frames in the last second; longest gap 18, 80, 63 ms**; `frame120-ir.tif` **61 and 59 frames in the last second; longest gap 27 and 78 ms** (first and third readings; the middle capture was not read). Drawing cost 1.9 to 2.4 ms a frame. The gaps over about 60 ms coincide with the readings the driver itself took (a window capture mid-drag stalls the window); a gap that large did not show in the first reading of either file, taken as the first capture. So I cannot separate the capture's own stall from the app's: **a finding to look at, not tuned**, as the plan says. The frame rate is 30 or better by a factor of two.
+
+**Reading it.** Every target holds: peak memory under 2.5 GB (worst 1.12 GB, with an export of the 35 mm strip), open to sharp under 6 s (worst 0.65 s), every drag at least 15 a second (lowest 27.6, the 120 frame with tone set, drawn coarser; same cause as the Mac's 28.8 and decision 215: tone's full redraw against the 8-uploads-a-frame ceiling of 30).
