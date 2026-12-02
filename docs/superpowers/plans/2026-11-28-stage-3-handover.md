@@ -306,6 +306,6 @@ Unchanged so far: see the stage 2 handover's table. Task 14 adds any new ones.
 
 **Calls.** (1) A discrete conversion change also shows the old before picture for up to 150 ms, then updates (Opus: acceptable). (2) No new badge code. (3) The "profile notice" in the fit test is the hand-marked-raw notice.
 
-**Not tested.** Hand check; Windows; the real-GPU look of the held before side; Task 9's `--split` measurement of it (still owed). The two new pacing tests were not run against the old code to see them fail.
+**Not tested.** Hand check; Windows; the real-GPU look of the held before side; the real-GPU look of it (Task 9's `--split` measurement is done, 2 December, in the results file: no cost). The two new pacing tests were not run against the old code to see them fail.
 
 **PC step 42 (Task 14 gates, laptop):** `git checkout stage-3-negative-conversion`, `git pull` (code as at `57c5361`). `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo deny check bans licenses sources`; `git diff --exit-code crates/pe-engine/tests/golden/` (nothing printed); `cargo test --workspace --no-fail-fast`. Expect Mac 1395; PC about 1377 (18 Mac-only tests). Record counts in the handover.

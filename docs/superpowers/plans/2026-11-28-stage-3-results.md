@@ -293,3 +293,17 @@ Release build at `de686d4`, run through the real app with mouse control, on copi
 | 11 No profile picker in Film Setup | Pass |
 
 ### PC step 38: done 1 December (1294 passed, 0 failed, 8 ignored at `ba767c2`); same hand-check results as the Mac, details in the handover.
+
+## Task 9 closed: split view with the held before side (2 December, Mac, at `57c5361`)
+
+Task 14 made the before side carry the conversion (and hold still during a conversion drag), so the split-view numbers had to be taken again. Release `redraw_bench --raw <scan> --split` and the same without `--split`, all five scans (Ste's 35 mm and 120, generated 120 frame, three-frame 120 strip, six-frame 35 mm strip), no tone set, 60 Hz, nothing else running. Edits drawn a second (exposure / contrast / red black point):
+
+| Scan | Split view | Not split |
+|---|---|---|
+| 35 mm raw (Ste's) | 29.8 / 29.8 / 29.8 | 29.8 / 29.8 / 29.8 |
+| 120 raw (Ste's) | 29.8 / 29.8 / 29.8 | 29.8 / 29.8 / 29.8 |
+| 120 frame | 29.8 / 29.8 / 29.8 | 29.8 / 29.8 / 29.8 |
+| 120 three-frame strip | 59.6 / 59.8 / 59.8 | 59.8 / 59.8 / 59.8 |
+| 35 mm six-frame strip | 59.8 / 59.8 / 59.4 | 59.6 / 59.6 / 59.6 |
+
+Every drag sat at the view's ceiling (30 for the frames, 60 for the strips), none drawn coarser, none with a part missing. **The held before side costs nothing measurable.** Not measured: with tone set, and the Windows laptop (the split drag was not part of PC step 42).
