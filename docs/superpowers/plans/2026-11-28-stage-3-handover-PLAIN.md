@@ -285,3 +285,18 @@ Open copies of two **raw negative colour scans** (the 120 frame and the 35 mm fr
 8. **Auto alone doesn't count.** Open a fresh raw negative you have not touched (Auto sets its colour on its own), then go to another photo and try Copy from previous: it should say no other photo has been edited yet (or not offer that photo).
 
 Tell Billy which steps pass. After that comes one short step for the laptop.
+
+### Billy's Mac hand-check results for job 13 (2 December, on copies of scans)
+
+Billy drove the mouse; Ste watched nothing and touched nothing. Two colour raw negatives (copies of the same 35 mm scan), one grey raw negative (Soup copies), one raw positive.
+
+1. Save a film stock: **pass**. Both new ticks start unticked; ticked Negative conversion, saved "Test stock".
+2. Apply the stock: **pass**. Exposure 1.60 and Contrast 41 arrived, film base label unchanged, one Cmd+Z undid it.
+3. Save a film base: **pass**.
+4. Apply the base: **pass**. Label changed to "from a preset", Exposure untouched, one Cmd+Z undid it. (Both photos were copies of one scan, so the swatch colour could not visibly differ. The roll setting was not checked by eye.)
+5. Estimated stays estimated: **pass, weak**. Saved the estimated base from one grey negative and applied it to another: label stayed "estimated". Both already had the same base, so nothing changed (Undo stayed greyed). Unit tests cover the real case.
+6. Wrong kind: **pass**. Colour base on a grey negative: skipped with "it fits only a raw negative of the same kind (colour or black-and-white)". On the raw positive: skipped with "this photo isn't a raw negative".
+7. Copy from previous: **pass**. The window offered "Negative conversion (with film base)"; copying moved Exposure 0.70 and Contrast 41 across; one Cmd+Z undid it. "Previous photo" means the photo you looked at just before. **Keeps its own trim** was not tried (no trimmed photo set up); unit tests cover it.
+8. Auto alone doesn't count: **pass**. After looking at an untouched photo, Copy from previous was greyed with "No other photo has been edited yet."
+
+No faults found. The laptop step is PC step 41, already done (1367/0/8).
