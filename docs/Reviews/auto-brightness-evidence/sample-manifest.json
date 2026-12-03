@@ -1,0 +1,74 @@
+[
+  {
+    "name": "PostiveCompare (Negative).tif",
+    "size": [
+      4552,
+      3061
+    ],
+    "mode": "L",
+    "pages": 1,
+    "icc_description": null,
+    "bytes": 8280814,
+    "sha256": "5ef1c780837a3e579ea79bc9b7e61aa56a4777191ed2991f774d856a957c2422"
+  },
+  {
+    "name": "ColourCompare_Silver_FullFrame.tif",
+    "size": [
+      4719,
+      3084
+    ],
+    "mode": "RGB",
+    "pages": 2,
+    "icc_description": "sRGB IEC61966-2.1",
+    "bytes": 48201872,
+    "sha256": "2a3ecf48e788df578ef22f14013f19bc3ea865cb42cc0bf8c327af2e2d24c4c0"
+  },
+  {
+    "name": "ColourCompare_Raw_FullFrame.tif",
+    "size": [
+      4732,
+      3103
+    ],
+    "mode": "RGB",
+    "pages": 3,
+    "icc_description": null,
+    "bytes": 126678996,
+    "sha256": "6717fa61af909371690d228590139154fa0dfc553887ce6427db9628ae1b3616"
+  },
+  {
+    "name": "64_Bit_HDRi_RAW BlackandWhite.tif",
+    "size": [
+      4721,
+      3061
+    ],
+    "mode": "I;16",
+    "pages": 1,
+    "icc_description": null,
+    "bytes": 40076552,
+    "sha256": "bb7298d6029624ef41b5ab73d23e7315cac97e59f4857fc52041fc0d8fe8221a"
+  },
+  {
+    "name": "ColourCompare_Silver_FullFrame_II.tif",
+    "size": [
+      4696,
+      3085
+    ],
+    "mode": "RGB",
+    "pages": 2,
+    "icc_description": "sRGB IEC61966-2.1",
+    "bytes": 48001832,
+    "sha256": "30e06ff53904b32fb4bad8560986f2b8dc1321bf60502f6001520b556e752b2b"
+  },
+  {
+    "name": "ColourCompare_Raw_FullFrame_II.tif",
+    "size": [
+      4696,
+      3085
+    ],
+    "mode": "RGB",
+    "pages": 3,
+    "icc_description": null,
+    "bytes": 125111948,
+    "sha256": "278de7971229d8c8abc17748707d798b868f336041e8d5e83f5324a2ad802b43"
+  }
+]

@@ -1,0 +1,15 @@
+[package]
+name = "auto-brightness-review-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pe-engine = { path = "../snapshot/crates/pe-engine" }
+pe-io = { path = "../snapshot/crates/pe-io" }
+pe-color = { path = "../snapshot/crates/pe-color" }
+
+[profile.release]
+opt-level = 3

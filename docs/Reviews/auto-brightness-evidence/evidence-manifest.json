@@ -1,0 +1,52 @@
+[
+  {
+    "path": "README-evidence.md",
+    "sha256": "29894eb0cbeb1eb551181306280ee0ec346e8b9a1df0907f6d7d003b1f1e2153",
+    "bytes": 2993
+  },
+  {
+    "path": "probe/Cargo.toml",
+    "sha256": "98b712b080b3976d85fbfa47636ba1d72d56f37f8faace929f4d33d83b945872",
+    "bytes": 313
+  },
+  {
+    "path": "probe/Cargo.lock",
+    "sha256": "7bf6cbfb56884c3e104fd7da3dc0bf5cf84dcc255743f9367cc6bf494fc47f49",
+    "bytes": 10017
+  },
+  {
+    "path": "probe/src/main.rs",
+    "sha256": "dd6ef3b8364002f4a3e0fa76fad04ca8988bef878469fb21ab3a7ae0c5685821",
+    "bytes": 3918
+  },
+  {
+    "path": "probe-results.tsv",
+    "sha256": "7f275db2fbcdf970e4de01fa453249b7af4e1c4dd7a6e4c2797762c913df2d9e",
+    "bytes": 1276
+  },
+  {
+    "path": "probe-results.json",
+    "sha256": "6b8034558d6feed231587a84efa5dc9162450500f4993fc18d70f5a8a177e006",
+    "bytes": 5008
+  },
+  {
+    "path": "supplemental-results.json",
+    "sha256": "fab3afc3e527161e2fe6cd0fc7c86be9d0d3eb4b569e16a08d756aaf72dadff1",
+    "bytes": 1294
+  },
+  {
+    "path": "identity.json",
+    "sha256": "15c77e505a3ca43e3d8c7aa53717b5391995d9a19743d0b13e67bb2b41cb2ee8",
+    "bytes": 1212
+  },
+  {
+    "path": "sample-manifest.json",
+    "sha256": "4512422b72991841f46d6aed5ab1338350c2df1720c00c33b9172f97e8bc52e1",
+    "bytes": 1653
+  },
+  {
+    "path": "PhotoEditor-stage-3-auto-brightness-response.md",
+    "sha256": "b6fdc8c24f29a56968a97c1def947cb2238f0ae5f56c89ce0ab545293fdfb8d1",
+    "bytes": 20639
+  }
+]

@@ -609,3 +609,24 @@ Ste said the first colour frame is a bad sample (guessed base, nothing bright in
 | +1.4 | | +3.12 | 4.66 | +2.78 |
 
 Both frames are closest to SilverFast at about **+1.1 to +1.2 stops** (lightness difference near 0 at about +1.1). The grey frame then differs from SilverFast by a mean dE of 1.3 (95th 3.0): nearly identical. Colour II still has 4.0 (the fit says the rest is mostly the shape of the curve in the shadows and the three channels' small differences). **A single shift of about +1.1 stops in Auto's starting picture does most of the work.** Where to put it is a design call (Billy and Ste): Auto's start exposure, or the print curve (C3), which would be a new recipe because stored edits and the golden tests depend on recipe 1. Not changed.
+
+## Task 16: reviewer's answer on Auto brightness, and the review sheet (3 December, Mac)
+
+**The reviewer's answer** (`docs/Reviews/PhotoEditor-stage-3-auto-brightness-response.md`, evidence in `docs/Reviews/auto-brightness-evidence/`, pinned at `e2cce29`): try option A (a start exposure of +1.1 for a first ordinary Auto only) as an experiment; no permanent default and no recipe change yet; B only if the highlights need a different curve; C not as the first lever; about 18 frames (12 to explore, 6 held back) before a permanent default. New finding: at +1.1 the share of output pixels at white (any channel) rises from 0.42% to 5.75% on colour II.
+
+**New tool command** `silverfast-benchmark sheet <silverfast.tif> <raw scan> <out dir>` (spike only, engine untouched): exports Auto at exposure 0, +0.7, +1.0, +1.1, +1.2; **aligns once** (on exposure 0) and keeps that placement and mask for every row; counts output at white at native size (every 8th pixel, outer 2% left out) for the editor **and for SilverFast itself**; writes `sheet.txt`, an overview (1/6 size) and two native-size crops (where +1.1 clips most, where SilverFast is brightest), each plain and with pixels at white marked magenta. PNGs are sRGB-tagged and show true output brightness (the grey frame is drawn from Gray Gamma 2.2 light, not L\* × 2.55). Pictures are in `Desktop/Claude/mac-sheet-grey`, `mac-sheet-colour2`, `mac-sheet-colour1`.
+
+| Frame | Exposure | mean dE | mean dL\* | editor at white (any) | SilverFast at white (any) |
+|---|---|---|---|---|---|
+| Grey | 0 / +1.0 / +1.1 / +1.2 | 7.73 / 1.51 / **1.28** / 1.33 | -9.94 / -0.89 / +0.13 / +1.17 | 0.10 / 0.81 / 0.93 / 1.06 % | 0.017 % |
+| Colour II | 0 / +1.0 / +1.1 / +1.2 | 10.67 / 4.46 / 4.12 / **4.01** | -12.13 / -1.79 / -0.67 / +0.46 | 0.42 / 5.30 / 5.76 / 6.19 % | 0.049 % |
+| Colour I | 0 / +1.0 / +1.1 / +1.2 | **10.18** / 13.25 / 13.84 / 14.48 | -1.16 / +8.57 / +9.66 / +10.76 | 0.38 / 1.97 / 2.23 / 2.50 % | 0.054 % |
+
+Reading it:
+- With the alignment fixed, the earlier scores hold (grey 1.28 at +1.1; colour II 4.0 to 4.1). So the reviewer's alignment worry changed nothing here.
+- **At the brightness that matches SilverFast, the editor has about 20 to 100 times more output at white than SilverFast** (grey 0.93% against 0.017%; colour II 5.8% against 0.05%). Exposure alone matches the middle tones but not SilverFast's highlights.
+- Colour II's overview and crop: the yellow petals are the clipped area. SilverFast keeps petal texture; the editor at +0.7 already loses much of it in the crop and at +1.0 to +1.2 the petals are mostly white in the red and green channels. At exposure 0 the petals still show texture.
+- **Colour I gets clearly worse with any lift** (dE 10.18 to 13.84, L\* +9.7). Its alignment is poor (lightness correlation 0.927 against 0.98 for the others), so its scores are less certain.
+- The magenta strip along the top of every overview panel is the film border at white, not the picture.
+
+**What this suggests (for Ste and the reviewer, not decided):** a plain +1.1 lift matches the mid-tones on two frames but gives up highlight detail SilverFast keeps and makes the third frame worse. That points toward option B (a curve with a softer shoulder) rather than A as the final answer, with A as a quick stand-in only. The sheet is for Ste's eye first.

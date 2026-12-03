@@ -1,0 +1,46 @@
+{
+  "commit": "e2cce2996578929b4126c9b58dd41246ea3a0c9d",
+  "archive_sha256": "4eb73545ffbe5574d8ce3a9b9d5f539b8d4f7111821567754fd1c9076f20a736",
+  "archive_bytes": 471481256,
+  "archive_members": 448,
+  "selected_text_files": 358,
+  "archive_comment": "e2cce2996578929b4126c9b58dd41246ea3a0c9d",
+  "large_members": [
+    {
+      "path": "samples/Raw/64_Bit_HDRi_RAW BlackandWhite.tif",
+      "bytes": 40076552
+    },
+    {
+      "path": "samples/Raw/ColourCompareRaw.zip",
+      "bytes": 94068680
+    },
+    {
+      "path": "samples/Raw/ColourCompareSilver.tif",
+      "bytes": 46339922
+    },
+    {
+      "path": "samples/Raw/ColourCompare_Raw_FullFrame.zip",
+      "bytes": 99006864
+    },
+    {
+      "path": "samples/Raw/ColourCompare_Raw_FullFrame_II.zip.part1",
+      "bytes": 55843376
+    },
+    {
+      "path": "samples/Raw/ColourCompare_Raw_FullFrame_II.zip.part2",
+      "bytes": 55843377
+    },
+    {
+      "path": "samples/Raw/ColourCompare_Silver_FullFrame.tif",
+      "bytes": 48201872
+    },
+    {
+      "path": "samples/Raw/ColourCompare_Silver_FullFrame_II.tif",
+      "bytes": 48001832
+    },
+    {
+      "path": "samples/Raw/PostiveCompare (Negative).tif",
+      "bytes": 8280814
+    }
+  ]
+}
