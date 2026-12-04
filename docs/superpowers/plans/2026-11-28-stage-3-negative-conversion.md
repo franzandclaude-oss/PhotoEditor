@@ -141,17 +141,17 @@ The outside reviewer's letter of 28 November, after S2-FIN1. The Mac's `Lots.tif
 
 **Files:** `crates/pe-engine/src/tone/stage.rs`, `crates/pe-engine/src/render.rs`, `crates/pe-app/examples/redraw_bench.rs`; the stage 3 handover (new).
 
-- [ ] **Step 1:** Start `docs/superpowers/plans/2026-11-28-stage-3-handover.md` and its PLAIN version, copying the stage 2 handover's sections (state, decisions numbered from 199, Open items, On the PC). Record Ste's decisions of 28 November there (the calls, colour-only Auto, long scans). Add the warning *(C13)*: from Task 2, anything this build saves is format 4 and opens read-only on `main` and on the PC until the PC is on this branch; hand checks and the Drive round trip use copies. Commit: `docs: stage 3 handover`.
-- [ ] **Step 2:** Profile the `Lots.tif` five-tool drag with Instruments (Time Profiler, `xctrace record --template 'Time Profiler' --launch -- target/release/examples/redraw_bench …`), release build with debug symbols (`CARGO_PROFILE_RELEASE_DEBUG=true`). Record where the time goes, by function, in the results file. No code change.
-- [ ] **Step 3:** Try the row block size (decision 194's 64 pixels) at 32, 128 and 256. Keep a size only if the drag is quicker on three runs each, the output identical (hash of every display tile of the bench).
-- [ ] **Step 4:** The letter's main suggestion: **while Levels is dragged, the balance and encode before it don't change.** Cache the encoded values at Levels' input for the tiles being drawn, so each drag step starts from Levels *(S3-P5, A8, B10, C11)*:
+- [x] **Step 1:** Start `docs/superpowers/plans/2026-11-28-stage-3-handover.md` and its PLAIN version, copying the stage 2 handover's sections (state, decisions numbered from 199, Open items, On the PC). Record Ste's decisions of 28 November there (the calls, colour-only Auto, long scans). Add the warning *(C13)*: from Task 2, anything this build saves is format 4 and opens read-only on `main` and on the PC until the PC is on this branch; hand checks and the Drive round trip use copies. Commit: `docs: stage 3 handover`.
+- [x] *(Not run: Task 1 closed at measurement, decision 199.)* **Step 2:** Profile the `Lots.tif` five-tool drag with Instruments (Time Profiler, `xctrace record --template 'Time Profiler' --launch -- target/release/examples/redraw_bench …`), release build with debug symbols (`CARGO_PROFILE_RELEASE_DEBUG=true`). Record where the time goes, by function, in the results file. No code change.
+- [x] *(Not run: Task 1 closed at measurement, decision 199.)* **Step 3:** Try the row block size (decision 194's 64 pixels) at 32, 128 and 256. Keep a size only if the drag is quicker on three runs each, the output identical (hash of every display tile of the bench).
+- [x] *(Not run: Task 1 closed at measurement, decision 199.)* **Step 4:** The letter's main suggestion: **while Levels is dragged, the balance and encode before it don't change.** Cache the encoded values at Levels' input for the tiles being drawn, so each drag step starts from Levels *(S3-P5, A8, B10, C11)*:
   - **Two levels of addressing** *(M1)*. A **generation key** holds everything before Levels: the scan's opening, the whole `Geometry` (turns, and from Task 6 the trim), `film`, the input profile, the balance, and from Task 5 the conversion. **Entries** inside a generation are addressed by `(level, TileId)`, so drawing tile B never evicts tile A.
   - **The generation's document fields come from one shared helper**, `EditDoc::before_levels_key()`, which `same_levels_input` also uses for its own fields (`film`, `input_profile`, `tone.balance`: `doc.rs:86-90`; it leaves geometry out on purpose, as a turn doesn't change what the histogram counts), so the two cannot drift apart. The cache adds the opening and the geometry *(IH2-N5)*.
   - **One generation is kept.** When a request's generation key differs, every entry is dropped before anything is drawn from the cache. There is no drag-end signal in the engine (`pacing.rs:166-171`), so lifetime is by generation, not by drag.
   - **Its bytes are charged** to the tile cache's byte budget, including entries borrowed by tiles still drawing; when the budget refuses, the uncached path is used (identical output).
   - Test first: `levels_drag_reuses_the_encoded_input` (over at least two tiles and two steps: the second step of a Levels-only drag encodes nothing; the tiles are byte-identical to the uncached path, compared by hash over a 20-step drag on every stage 2 test tone, *M1*); `a_change_before_levels_drops_the_reused_input` (mid-drag: a turn, a balance change, a profile change, a version switch, and at another zoom level; Task 5 adds a conversion change and Task 6 a trim change; each gives tiles identical to the uncached path, *IH2-S11, IH2-N5*).
-- [ ] **Step 5:** Measure again (`redraw_bench`, three runs, on battery and on mains), **the full five-tool drag**, not Levels alone. Record before and after. If 30 is reached and every output is identical: decision 199, commit `perf(tone): reuse the encoded Levels input while Levels is dragged`. If not: record it, keep only what is identical and quicker, and put the numbers to Ste.
-- [ ] **Step 6:** One Opus check of the change; fixes; push.
+- [x] *(Not run: Task 1 closed at measurement, decision 199.)* **Step 5:** Measure again (`redraw_bench`, three runs, on battery and on mains), **the full five-tool drag**, not Levels alone. Record before and after. If 30 is reached and every output is identical: decision 199, commit `perf(tone): reuse the encoded Levels input while Levels is dragged`. If not: record it, keep only what is identical and quicker, and put the numbers to Ste.
+- [x] *(Not run: Task 1 closed at measurement, decision 199.)* **Step 6:** One Opus check of the change; fixes; push.
 
 ---
 
@@ -245,8 +245,8 @@ impl Trim {
 
 `PhotoState::apply_edit` (`photo_state.rs:683`) calls `Conversion::make_valid` and `Trim::make_valid` (against the scan's size) next to `Tone::make_valid` *(C2)*.
 
-- [ ] **Step 1: The fixture** *(C6)*. On `main` (`71d216e`), a throwaway test writes `format3_stage2.pedit` with the stage 2 code, for the scan `pe_testkit::hdri_raw(160, 128)` (a raw negative, reproducible, at least 128 px each way so a trim can exist), with that scan's real fingerprint and whole-file hash, so the app opens it as a match, not as "fingerprint differs". Two versions, both with tone set (Levels, Curves points, saturation). Tasks 2 and 8 make the identical scan bytes. Record how it was made in the test's comment and in the handover (as `format2_stage1.pedit`; there is no `tests/data` README, *C-M6*).
-- [ ] **Step 2: The failing tests** (`crates/pe-sidecar/tests/format4.rs`):
+- [x] **Step 1: The fixture** *(C6)*. On `main` (`71d216e`), a throwaway test writes `format3_stage2.pedit` with the stage 2 code, for the scan `pe_testkit::hdri_raw(160, 128)` (a raw negative, reproducible, at least 128 px each way so a trim can exist), with that scan's real fingerprint and whole-file hash, so the app opens it as a match, not as "fingerprint differs". Two versions, both with tone set (Levels, Curves points, saturation). Tasks 2 and 8 make the identical scan bytes. Record how it was made in the test's comment and in the handover (as `format2_stage1.pedit`; there is no `tests/data` README, *C-M6*).
+- [x] **Step 2: The failing tests** (`crates/pe-sidecar/tests/format4.rs`):
   - `a_format_3_file_written_by_the_stage_2_code_opens_and_saves_as_format_4`: loads; in **both** versions `conversion` is `None`, `trim` is `None`, the three ticks are false, and the tone equals what the stage 2 code wrote; saved, it is format 4 and loads back equal.
   - `format_1_and_2_files_still_open` (the two existing fixtures and their `.bak`, through to format 4, tone default as before).
   - `new_fields_in_an_older_file_are_ignored`: a format 3 file carrying a `conversion` and a `trim` under those names reads with both `None`.
@@ -263,9 +263,9 @@ impl Trim {
   - `every_conversion_the_editor_can_make_is_valid`: the panel's own steps (Task 10's step sizes) at every extreme.
   - `an_edit_makes_the_conversion_and_trim_valid` (`crates/pe-app/tests/`, *C2*): `apply_edit` with base 0 and a trim past the scan gives a document every save accepts.
   - `doc_json_shape_is_pinned` and the `FORMAT_VERSION` tests updated to format 4.
-- [ ] **Step 3:** Run them: FAIL (the fields don't exist).
-- [ ] **Step 4:** Implement: the fields, `FORMAT_VERSION = 4`, the 3 → 4 arm in `migrate.rs` with the tone reset moved inside arms 1 and 2 and the four new fields reset for 1 to 3; decision 200 in the handover; the checks in the reader (bounded as before: the conversion's arrays are fixed-size, so nothing grows); `apply_edit`.
-- [ ] **Step 5:** PASS; the four gates; golden files unchanged. Commit: `feat(sidecar): edits files format 4 (film ticks, conversion, trim)`.
+- [x] **Step 3:** Run them: FAIL (the fields don't exist).
+- [x] **Step 4:** Implement: the fields, `FORMAT_VERSION = 4`, the 3 → 4 arm in `migrate.rs` with the tone reset moved inside arms 1 and 2 and the four new fields reset for 1 to 3; decision 200 in the handover; the checks in the reader (bounded as before: the conversion's arrays are fixed-size, so nothing grows); `apply_edit`.
+- [x] **Step 5:** PASS; the four gates; golden files unchanged. Commit: `feat(sidecar): edits files format 4 (film ticks, conversion, trim)`.
 
 ---
 
@@ -273,12 +273,12 @@ impl Trim {
 
 **Files:** `crates/pe-engine/src/classify.rs`, `crates/pe-app/src/panels/film_setup.rs`, `crates/pe-app/src/session.rs` (`remember_film`), `crates/pe-app/src/notices.rs`, `crates/pe-app/src/app/top_bar.rs`, `crates/pe-app/tests/remembered_film.rs`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `classify` takes `redscale` and `cross_processed` from the folder default as it takes `souped` (`classify_takes_every_tick_from_the_folder`).
   - `remember_film` writes the folder memory when any of the three ticks, or the film, changes (`ticking_redscale_is_remembered_for_the_folder`, `ticking_cross_processed_is_remembered_for_the_folder`). Today it compares only `film` and `souped` (`session.rs` about line 1800).
   - **The notice** *(B11)*. Today `p.notice` is one `pe_engine::Notice` from profile resolution and `notice_text` returns fixed text; Souped is a separate badge built as text (`SOUPED_TEXT`, `top_bar.rs:175-179`). A souped raw scan needs a profile notice and the new one at once, and the new one's words depend on the ticks, so it is **a session-owned badge built as a `String`**, like Souped's, not a `pe_engine::Notice` variant: `colour_kept_text(&FilmSetup) -> Option<String>` ("Souped and redscaled: colour kept as shot, no automatic correction"). It replaces the Souped badge. `notice_names_every_tick`; `a_profile_notice_and_the_colour_kept_badge_show_together`.
   - The panel offers the three ticks side by side; more than one can be ticked (`film_setup_offers_three_ticks`).
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): Redscale and Cross-processed ticks (design 6.2, amended 27 November)`.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): Redscale and Cross-processed ticks (design 6.2, amended 27 November)`.
 
 ---
 
@@ -334,7 +334,7 @@ impl ConversionPlan {
 
 **Building a plan** *(A1, S3-P7, A18)*: on the calling thread, **sequentially**, with **no lock held**; `LOG_V[k] = log10(max((k as f32 / 65535.0) as f64, V_FLOOR))` for every `k` is a table made once for the process (so `LOG_V[0] = log10(V_FLOOR)`), and each entry is `log10(base_c) − LOG_V[k]`, exactly the reference's form (*IH2-M1*), and one power: about 200,000 powers per plan. `trace` uses the same form for a value off the grid. Task 5 publishes plans with a checked insert.
 
-- [ ] **Step 1: Failing tests** (`crates/pe-engine/tests/convert.rs`):
+- [x] **Step 1: Failing tests** (`crates/pe-engine/tests/convert.rs`):
   - `the_formula_by_hand`: eight hand-worked values (the working in the test's comments), for colour and grey, at contrast −100, 0 and 100 and exposure −3, 0 and 3, through `reference_channel`, to 1e-12. This is what checks the maths.
   - `the_table_indexes_the_reference`: for 40 conversions (every field at its ends and middle, grey and colour, a base of `BASE_MIN`), all 65,536 inputs of every channel: the table entry equals `reference_channel` at `k as f32 / 65535.0`, bit for bit. (This checks indexing; `the_formula_by_hand` checks the maths, *A11*.)
   - `conversion_matches_the_f64_chain` *(S3-P1)*: the reviewer's codes `[25164, 24815, 57679]` (base 1, shadows 0.1, highlights 2, the rest 0) and 10,000 triples (fixed seed: random, near-cancelling matrix sums, and every channel at 0, the base and 65,535): `ConversionPlan::apply` equals the f64 references times the f64 matrix, summed in the same order, rounded once, bit for bit. (The half through `Develop` and a strong Levels is Task 5's, as it needs `Develop`, *IH2-S4*.)
@@ -345,7 +345,7 @@ impl ConversionPlan {
   - `the_matrix_is_the_profile`: `matrix_of(linear_adobe_rgb)` times 1,000 random triples equals `ToWorking::apply_u16` on them within 1e-6; `matrix_of(srgb)` is `None`.
   - `the_plan_is_small`: three tables, 1.5 MiB. `the_plan_is_quick_to_build` (under 10 ms on the Mac) is `#[ignore = "timing: run by hand in release"]`, as the repo's other timings are (`pe-app/tests/persistence.rs:2021`) *(C8, A16)*; Task 9 measures it on both machines.
   - `off_is_no_plan`: `ConversionPlan::new` with `on: false` is `None`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement `reference.rs` (the f64 formula, nothing else), `plan.rs` (the tables from it, built sequentially, `LOG_V` once), `matrix_of`. **Step 4:** PASS; gates. Commit: `feat(engine): the negative conversion maths, f64 to one rounding`. **Step 5:** One Opus check (the formula against the hand-worked values; the rounding boundary); fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement `reference.rs` (the f64 formula, nothing else), `plan.rs` (the tables from it, built sequentially, `LOG_V` once), `matrix_of`. **Step 4:** PASS; gates. Commit: `feat(engine): the negative conversion maths, f64 to one rounding`. **Step 5:** One Opus check (the formula against the hand-worked values; the rounding boundary); fixes; push.
 
 ---
 
@@ -396,8 +396,8 @@ impl Renderer {
 
 `display_tile_and_path_with`, `sample`, `render_preview`, `count_histograms` and `export` use `Develop`. `tone_stage` stays as `Develop`'s tone part and for Task 1's cache.
 
-- [ ] **Step 0: The baseline, recorded first** *(C4)*. Before any rendering change, in a temporary worktree of `main` at `71d216e`: record, for a raw positive (`pe_testkit::hdri_raw` as a slide), a developed 8-bit scan, a developed 16-bit scan, a grey scan and every stage 2 tone case of `golden.rs`, the hash of every display tile at every level, of the 16-bit and 8-bit exports, of the histogram counts and of the stored preview; dev and release; into `crates/pe-engine/tests/data/stage2_hashes_{macos,windows}.txt`. The Mac's now; **the PC's as a PC step in the handover, before this task's code is pushed** (an empty table for a system fails, `golden.rs:805`). Commit: `test(engine): stage 2 output hashes, recorded from the stage 2 code`.
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 0: The baseline, recorded first** *(C4)*. Before any rendering change, in a temporary worktree of `main` at `71d216e`: record, for a raw positive (`pe_testkit::hdri_raw` as a slide), a developed 8-bit scan, a developed 16-bit scan, a grey scan and every stage 2 tone case of `golden.rs`, the hash of every display tile at every level, of the 16-bit and 8-bit exports, of the histogram counts and of the stored preview; dev and release; into `crates/pe-engine/tests/data/stage2_hashes_{macos,windows}.txt`. The Mac's now; **the PC's as a PC step in the handover, before this task's code is pushed** (an empty table for a system fails, `golden.rs:805`). Commit: `test(engine): stage 2 output hashes, recorded from the stage 2 code`.
+- [x] **Step 1: Failing tests.**
   - `no_conversion_leaves_every_stage_2_output_alone`: every hash of Step 0 is equal (the identity hashes, the five golden files and the existing tests stay as well).
   - `a_raw_negatives_cached_values_are_whole_steps`: every value `x` of every cached tile of a generated 16-bit raw negative, at every level, with an Adobe RGB profile embedded and with sRGB chosen: `k = (x × 65535).round()` gives `(k as f32 / 65535.0).to_bits() == x.to_bits()` *(A15, C12)*.
   - `a_raw_negative_ignores_its_profile`: the same tiles with no profile, an embedded Adobe RGB, a chosen sRGB and an unusable embedded profile.
@@ -414,8 +414,8 @@ impl Renderer {
   - `the_levels_and_curves_graphs_count_the_positive` *(A2)*: on a converted raw negative, `levels_input` equals the histogram of the converted, balanced values, and `curves_input` that of `apply_with_curves_input`'s product; the expected bins worked out in the test.
   - `a_tone_eyedropper_averages_the_positive` *(S3-P3)*: the reviewer's patch (12 pixels at 52056, 13 at 655): a Levels sample's working mean equals the mean of the 25 converted pixels; a base sample's scanner mean equals the mean of the 25 scanner values. Also at a tile edge, turned, and after a conversion change.
   - `samples.rs`: `64_Bit_HDRi_RAW.tif` still opens and classifies as `RawNegative`; its notice changes in Task 8 (until then, the old one).
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; release golden and samples; `git diff --exit-code crates/pe-engine/tests/golden/`. Commit: `feat(engine): raw negatives cached as scanned; one develop path for every output`.
-- [ ] **Step 5:** One Opus check (the five call sites, the cache key, the grid, the locks, the two sample products). Fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; release golden and samples; `git diff --exit-code crates/pe-engine/tests/golden/`. Commit: `feat(engine): raw negatives cached as scanned; one develop path for every output`.
+- [x] **Step 5:** One Opus check (the five call sites, the cache key, the grid, the locks, the two sample products). Fixes; push.
 
 ---
 
@@ -450,7 +450,7 @@ Every production caller of the three old functions moves to `placed`: six `sourc
 
 **A replaced scan** *(C1)*. When a scan's fingerprint changes and the user keeps the edits (*Keep edits*, *Use them*: `photo_state.rs:815-850`), every version's trim goes through `Trim::make_valid` against the new scan's size (or becomes `None`) in the same step, so the new fingerprint and its trims always agree and every save is accepted. Until the user answers, a trim drawn on a scan it doesn't fit is clamped by `Placed` and never panics.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `no_trim_changes_nothing`: for 40 sizes (every size from 1 × 1 to 9 × 9, plus a few up to 23,651 wide), each turn and each level, `placed` with no trim gives what the old functions gave: every pixel for the small sizes, the four corners, the edges and 1,000 seeded pixels for the large ones *(C8, A16)*; and Task 5's hashes are unchanged.
   - `trim_and_turn_map_every_pixel_once`: for random trims and every turn and level, every output pixel's source lies inside the level's trim, no two output pixels share a source, and `output_of(source_of(p)) == Some(p)`.
   - `a_reduced_level_shows_no_border` *(A6)*: a trim with `x0 mod 2ⁿ ≠ 0` on every side; at every level, no output pixel's source square at level 0 reaches outside the trim, except a side kept at one pixel.
@@ -461,7 +461,7 @@ Every production caller of the three old functions moves to `placed`: six `sourc
   - `keeping_edits_for_a_resized_scan_keeps_the_file_saveable` and `a_trim_past_the_scan_draws_without_panic` *(C1)*.
   - `a_speck_on_a_trim_edge_stays_bounded` *(S3-P8, IH2-S11)*: an opaque pixel on, and one pixel inside, each trim edge, tone neutral and tone set: the 16-bit export and the stored preview stay inside the bound, as in Task 5's speck test.
   - `a_change_before_levels_drops_the_reused_input` (Task 1's test) gains a trim change *(IH2-N5)*.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement; move every caller. **Step 4:** PASS; release golden and samples unchanged. Commit: `feat(engine): the film-border trim in the geometry`. **Step 5:** One Opus check; fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement; move every caller. **Step 4:** PASS; release golden and samples unchanged. Commit: `feat(engine): the film-border trim in the geometry`. **Step 5:** One Opus check; fixes; push.
 
 ---
 
@@ -500,8 +500,8 @@ impl Renderer {
 
 **4. What else is set** (call C11, Ste 28 November). First Auto: exposure, contrast and the balances 0. Auto pressed again (`AutoMode::Again`): the base and the black and white points are worked out again, and exposure, contrast and the balances are kept from `current`. `DetectBase`: only the base and `base_from` change.
 
-- [ ] **Step 1: The generated negatives** (`pe-testkit`): `negative(NegSpec)`: a scene of known linear values (a grey ramp, three colour patches, noise of known spread) made into a negative with a known base and density curve per channel, 16-bit, untagged, with SilverFast's `Negative=Yes`, `Gamma=1` XMP. `NegSpec` gives the size, the base, `border: [u32; 4]` (per side, 0 for none), `holder: Holder::{None, Opaque(u32), Open(u32)}`, `sprockets: bool` (35 mm holes of bare light in the long-edge borders), `frames: u8` with `overlap: u32` (a strip of frames whose scenes add in density where they overlap, as Ste's double exposures, pictures running off both ends), and `channels: 1 | 3`.
-- [ ] **Step 2: Failing tests.**
+- [x] **Step 1: The generated negatives** (`pe-testkit`): `negative(NegSpec)`: a scene of known linear values (a grey ramp, three colour patches, noise of known spread) made into a negative with a known base and density curve per channel, 16-bit, untagged, with SilverFast's `Negative=Yes`, `Gamma=1` XMP. `NegSpec` gives the size, the base, `border: [u32; 4]` (per side, 0 for none), `holder: Holder::{None, Opaque(u32), Open(u32)}`, `sprockets: bool` (35 mm holes of bare light in the long-edge borders), `frames: u8` with `overlap: u32` (a strip of frames whose scenes add in density where they overlap, as Ste's double exposures, pictures running off both ends), and `channels: 1 | 3`.
+- [x] **Step 2: Failing tests.**
   - `auto_recovers_a_known_negative`: base within 1 % (`Border`); converted, the grey ramp is neutral (the three channels within 2 % of each other at every step) and runs from black to white.
   - `auto_reads_a_strip_with_border_on_the_long_edges_only`: a three-frame 120 strip (proportions 56 × 175, overlapping frames, border on the long edges only, pictures off both ends): base within 1 % (`Border`); the black and white points within 2 % of Auto's on the same picture with the border cut away.
   - `auto_ignores_an_open_holder_and_sprocket_holes` *(R2, IH2-S1)*: the reviewer's case (160 × 128, a 10-pixel full-scale open margin, film `[0.6, 0.4, 0.2]`) and open margins of 2, 10 and 30 pixels, with neutral and coloured film, all-round and long-edge-only borders, and a 35 mm border with sprocket holes: the base within 1 % of the film's and `Border`, never `[1, 1, 1]`; an open margin with no film border: `Estimated` (or `Roll`), never `Border`.
@@ -517,7 +517,7 @@ impl Renderer {
   - `auto_without_align_keeps_the_film_colour`: `align: false` gives `neutral(base, base_from)`, whatever the scene.
   - `auto_is_quick`: under 300 ms in release on the Mac for a 120 frame at the design's size (about 5,500 × 6,800) for a three-frame 120 strip (about 5,500 × 16,500) and for the six-frame 35 mm strip (about 29,000 × 3,000): `#[ignore = "timing: run by hand in release"]` *(C8)*; Task 9 measures both machines.
   - `samples.rs` (when `samples/` is there): on `64_Bit_HDRi_RAW.tif`, Auto gives a valid result; its base source and measured area are written out for Billy to look at (no expected value: the sample's border is thin and uneven).
-- [ ] **Step 3:** FAIL. **Step 4:** Implement. **Step 5:** PASS; gates. Commit: `feat(engine): Auto: the film base and the black and white points`. **Step 6:** One Opus check; fixes; push.
+- [x] **Step 3:** FAIL. **Step 4:** Implement. **Step 5:** PASS; gates. Commit: `feat(engine): Auto: the film base and the black and white points`. **Step 6:** One Opus check; fixes; push.
 
 ---
 
@@ -539,7 +539,7 @@ impl Renderer {
 - **The start-up path** (stage 2 open item): a scan named on the command line is made absolute (`std::path::absolute`) before anything uses it, so the strip lists its folder however it was named.
 - **Thumbnails** (call C14): a raw negative's thumbnail in the strip shows the negative, marked "not yet converted", until it has a saved conversion; then its stored preview (converted) as for any edited scan. A failed or dropped Auto is not mistaken for a conversion.
 
-- [ ] **Step 1: Failing tests** (`opening_raw.rs`, on the test `World` of `persistence.rs`, with Task 7's generated negatives, at least 128 px each way):
+- [x] **Step 1: Failing tests** (`opening_raw.rs`, on the test `World` of `persistence.rs`, with Task 7's generated negatives, at least 128 px each way):
   - `a_raw_negative_opens_converted`: no edits file: after the worker answers, the document has a conversion and **no trim**; `can_undo()` is false; an edits file is written, hidden, holding the conversion.
   - `a_read_only_raw_negative_is_converted_but_not_saved` *(C7)*.
   - `a_raw_negative_with_no_conversion_set_gets_auto_once`: from `format3_stage2.pedit`: Auto runs; its tone (the curve) is kept (Ste, call C16); reopened, Auto does not run again.
@@ -559,7 +559,7 @@ impl Renderer {
   - `a_frozen_photo_is_never_asked_for_auto` *(IH2-N10)*.
   - `a_relative_start_path_still_lists_the_folder`.
   - `samples.rs`: `64_Bit_HDRi_RAW.tif`'s notice is no longer `RawNegativeNotConverted`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates; golden and samples. Commit: `feat(app): Auto when a raw negative opens; the roll setting for special film`. **Step 5:** One Opus check; fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates; golden and samples. Commit: `feat(app): Auto when a raw negative opens; the roll setting for special film`. **Step 5:** One Opus check; fixes; push.
 
 ---
 
@@ -567,10 +567,10 @@ impl Renderer {
 
 **Files:** `crates/pe-app/examples/redraw_bench.rs`, `crates/pe-app/src/debug.rs`, the results file.
 
-- [ ] **Step 1:** `redraw_bench` gains `--raw <scan>` and conversion drags (exposure −3 → 3 over 100 steps; contrast; one channel's black point), and an open-to-sharp run for a raw negative (`--open-raw`) that **opens through a `Session`**, so Auto is asked in the session's own order, not by the bench driving the `Worker` directly (`redraw_bench.rs:160-176`) *(B9)*. The open-to-sharp time runs from the open to the first sharp frame drawn **with the conversion set** (the reduced level, Auto, the plan and the sharp tiles included); `--debug`'s `SharpTimer` (`debug.rs:67-79`) counts only such frames, so "Working out…" or a negative never stops it. `--debug`'s readout counts conversion drags like tone drags. `--split` runs the conversion drag with the split view open *(B5)*.
-- [ ] **Step 2:** Mac: the raw sample, a generated 120 frame (about 5,500 × 6,800), a generated three-frame 120 strip (about 5,500 × 16,500) and a generated six-frame 35 mm strip with sprocket holes (about 29,000 × 3,000, *IH2-S2*), all as 64 Bit HDRi RAW: edits drawn a second during each drag, with and without tone set, and with the split view; the plan's build time per step; open to first sharp converted view; **peak memory**. Record in `2026-11-28-stage-3-results.md` (new; and PLAIN).
-- [ ] **Step 3:** If a drag is under target (30 on the Mac), look at where the time goes before changing anything (with tone set, a conversion drag re-runs the whole tone stage, and Task 1's cache can't help it, so 30 with tone set may not be met: the number is reported, *A18*). Plans are reused for an unchanged conversion (Task 5). Any change keeps every output identical (hash of every tile).
-- [ ] **Step 4: PC step** (handover): the gates, golden, samples, and the same bench on the laptop, including the plan's build time *(reviewer)*: target 15; open to sharp under 6 s with a 120 HDRi RAW frame (Ste's if supplied by then, else the generated one); both strips' open time, drag rate and peak memory (under 2.5 GB) recorded.
+- [x] **Step 1:** `redraw_bench` gains `--raw <scan>` and conversion drags (exposure −3 → 3 over 100 steps; contrast; one channel's black point), and an open-to-sharp run for a raw negative (`--open-raw`) that **opens through a `Session`**, so Auto is asked in the session's own order, not by the bench driving the `Worker` directly (`redraw_bench.rs:160-176`) *(B9)*. The open-to-sharp time runs from the open to the first sharp frame drawn **with the conversion set** (the reduced level, Auto, the plan and the sharp tiles included); `--debug`'s `SharpTimer` (`debug.rs:67-79`) counts only such frames, so "Working out…" or a negative never stops it. `--debug`'s readout counts conversion drags like tone drags. `--split` runs the conversion drag with the split view open *(B5)*.
+- [x] **Step 2:** Mac: the raw sample, a generated 120 frame (about 5,500 × 6,800), a generated three-frame 120 strip (about 5,500 × 16,500) and a generated six-frame 35 mm strip with sprocket holes (about 29,000 × 3,000, *IH2-S2*), all as 64 Bit HDRi RAW: edits drawn a second during each drag, with and without tone set, and with the split view; the plan's build time per step; open to first sharp converted view; **peak memory**. Record in `2026-11-28-stage-3-results.md` (new; and PLAIN).
+- [x] **Step 3:** If a drag is under target (30 on the Mac), look at where the time goes before changing anything (with tone set, a conversion drag re-runs the whole tone stage, and Task 1's cache can't help it, so 30 with tone set may not be met: the number is reported, *A18*). Plans are reused for an unchanged conversion (Task 5). Any change keeps every output identical (hash of every tile).
+- [x] **Step 4: PC step** (handover): the gates, golden, samples, and the same bench on the laptop, including the plan's build time *(reviewer)*: target 15; open to sharp under 6 s with a 120 HDRi RAW frame (Ste's if supplied by then, else the generated one); both strips' open time, drag rate and peak memory (under 2.5 GB) recorded.
 - [x] **Step 5: The milestone check** (above), with Ste, on both machines. **Done 30 November: all four pass on the Mac and on the laptop** (results file, "Task 9: milestone check"). Next: the independent engine milestone review.
 
 ---
@@ -588,7 +588,7 @@ impl Renderer {
 - **Drags** are one undo step, through stage 2's drag tokens. Typing a number is one step.
 - **The histogram:** Task 5 added `conversion` and the trim to `same_levels_input` and `same_curves_input`.
 
-- [ ] **Step 1: Failing tests** (window tests on `curve_keys::Window` with a 160 × 128 raw negative, as stage 2's panels):
+- [x] **Step 1: Failing tests** (window tests on `curve_keys::Window` with a 160 × 128 raw negative, as stage 2's panels):
   - `the_panel_is_there_for_raw_negatives_only`, including a grey raw negative; `it_comes_after_film_setup`; `cmd_shift_n_on_a_positive_does_nothing` (with Task 14).
   - `a_conversion_drag_is_one_undo_step`; `typing_a_number_is_one_step`.
   - `off_shows_the_negative_and_on_brings_it_back`; `reset_keeps_the_base_and_trim`.
@@ -596,7 +596,7 @@ impl Renderer {
   - `use_for_this_roll_writes_the_roll_setting_once`.
   - `a_conversion_change_makes_the_graphs_stale` and `a_trim_change_makes_the_graphs_stale` *(B16)*: `shown_levels_histogram()` and `shown_curves_histogram()` stop being current (`session.rs:495-527`), then become current again with new counts.
   - `balance_rows_are_hidden_for_a_grey_scan`; `the_profile_picker_is_hidden_for_raw_negatives`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): the Negative Conversion panel`. **Step 5:** One Opus check; fixes; push. **Step 6:** Ste's Mac hand check (Billy writes the steps, on copies, *C13*); PC step.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): the Negative Conversion panel`. **Step 5:** One Opus check; fixes; push. **Step 6:** Ste's Mac hand check (Billy writes the steps, on copies, *C13*); PC step.
 
 ---
 
@@ -617,14 +617,14 @@ Grey is left to Levels' grey eyedropper and Colour Balance (call C7).
 
 The trace is in f64 through the reference (Task 4), so an averaged sample between steps is exact. Samples carry the tool use and a sequence number (stage 2's rules): a sample after Esc, another tool, a switch or a version change makes no edit; an ordinary click whose sample comes after the release still completes once (S2-M3-R1).
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `conversion_eyedroppers_at_the_extremes_stay_valid`: a black pixel, a pixel brighter than the base, a pixel equal to the base, the holder's opaque edge, a patch half dark and half light, a grey scan: a valid conversion or a refusal, every time.
   - `the_black_eyedropper_makes_the_sample_black`, `the_white_eyedropper_makes_the_sample_white`: through `trace_scanner`, each channel's `t` within 1e-5 of 0 or 1 (the f32 storage of densities up to 4 gives about 2.4e-7 / span, 4.8e-6 at `MIN_SPAN`, *IH2-N2*), at spans of `MIN_SPAN`, 0.5 and 2.0; with exposure and contrast 0, the output within 1e-5 of 0 or 1; the white sample's output within 1e-5 of `2^exposure` at exposure −3 and +3 *(IH2-S11)*.
   - `an_end_that_cant_be_set_is_refused` *(IH2-N3)*: a black point not darker than the white less `MIN_SPAN`; a white point not lighter than the black plus `MIN_SPAN`; a black sample clearer than the base: no change, the message, each.
   - `an_eyedropper_point_survives_save_and_reopen`.
   - `the_base_eyedropper_reaches_the_border_outside_the_trim`: a trim that cuts the border away, at every turn: a click on the border is accepted and the base is the border's; the trim is unchanged.
   - `the_base_eyedropper_refuses_the_picture`; `a_base_sample_after_a_switch_makes_no_edit`; `a_base_eyedropper_click_completes_after_release`; `the_eyedroppers_are_off_while_auto_works`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): film base, black and white eyedroppers`. **Step 5:** One Opus check; fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): film base, black and white eyedroppers`. **Step 5:** One Opus check; fixes; push.
 
 ---
 
@@ -644,8 +644,8 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
 - Turned photos: the handles work in what is seen; the trim is stored unturned.
 - Arrow keys while the tool is in use do not step the strip (stage 2, B3).
 
-- [ ] **Step 1: Failing tests** (on `Window` with a 160 × 128 raw negative, *B12*). `the_whole_scan_shows_while_trimming`; `the_whole_scan_view_goes_sharp_and_stays`; `enter_commits_one_step`; `enter_in_a_text_field_does_not_commit`; `esc_changes_nothing`; `undo_while_trimming_ends_the_tool_without_committing`; `a_switch_while_trimming_changes_nothing`; `split_view_closes_while_trimming`; `space_drag_pans_over_a_handle`; `handles_work_on_a_turned_photo`; `the_trim_stays_inside_the_scan_and_at_least_64`; `no_trim_tool_on_a_scan_under_64`; `arrows_while_trimming_do_not_change_photo`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): the trim on the image`. **Step 5:** One Opus check; fixes; push; Ste's hand check (on copies).
+- [x] **Step 1: Failing tests** (on `Window` with a 160 × 128 raw negative, *B12*). `the_whole_scan_shows_while_trimming`; `the_whole_scan_view_goes_sharp_and_stays`; `enter_commits_one_step`; `enter_in_a_text_field_does_not_commit`; `esc_changes_nothing`; `undo_while_trimming_ends_the_tool_without_committing`; `a_switch_while_trimming_changes_nothing`; `split_view_closes_while_trimming`; `space_drag_pans_over_a_handle`; `handles_work_on_a_turned_photo`; `the_trim_stays_inside_the_scan_and_at_least_64`; `no_trim_tool_on_a_scan_under_64`; `arrows_while_trimming_do_not_change_photo`.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): the trim on the image`. **Step 5:** One Opus check; fixes; push; Ste's hand check (on copies).
 
 ---
 
@@ -664,7 +664,7 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
 
 **Copy from previous photo** *(B4)*: `PreviousPhoto` (`session/presets.rs:21-48`) gains the conversion, the scan type and the channel count, and is no longer `None` just because the tone is identity. A photo counts as edited (`take_tone_edited`, `photo_state.rs:682, 690`; `session.rs:1827-1831`) after any edit by the user, the conversion's included; Auto's starting point doesn't count. Copy includes the whole conversion (base and `base_from` as they were; never the trim) when both photos are raw negatives with the same channel count (design 5.4: "the one-conversion-per-roll case"); otherwise tone only, as now.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `a_format_1_preset_still_loads` (the fixture written by the stage 2 code).
   - `a_tone_only_preset_is_written_as_format_1`; `a_preset_with_a_conversion_group_is_format_2`.
   - `a_film_stock_preset_has_no_base_or_trim`; `a_film_base_preset_keeps_the_base_and_its_source`; `an_estimated_base_stays_estimated_through_a_preset`.
@@ -673,7 +673,7 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
   - `auto_alone_does_not_make_a_photo_previous`.
   - `applying_a_preset_leaves_the_roll_setting_alone`.
   - `bad_preset_files_are_refused` extended: a conversion group with `1e39`, base 0, black above white (and `NaN` through the check directly, *C-M1*).
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): film-stock and film-base presets; Copy from previous carries the conversion`. **Step 5:** One Opus check; fixes; push.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): film-stock and film-base presets; Copy from previous carries the conversion`. **Step 5:** One Opus check; fixes; push.
 
 ---
 
@@ -688,7 +688,7 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
 - **Shortcuts** (design 11.3; the full table is the stage plan's): none of Photoshop's apply to a negative conversion. New: `Cmd/Ctrl+Shift+N` opens and scrolls to Negative Conversion (the fold-on-second-press rule of decision 163), offered on any raw negative, grey ones included (`show_panel`'s `offered` check, `app.rs:555-559`, allows only Levels and Curves on grey scans today), and doing nothing on anything else *(B15)*. No clash: there is no Cmd+N, and `matches_logically` needs the Shift. The trim tool has no key until stage 7's crop (`C`).
 - **Top bar:** the new badges (base estimated, Auto failed, colour kept, roll setting stored) fit the one-row bar (decision 161); `top_bar_layout` tests extended with each, and with a profile notice and the colour-kept badge at once.
 
-- [ ] **Step 1: Failing tests.** `before_keeps_the_conversion`; `before_follows_a_conversion_change`; `before_holds_still_during_a_conversion_drag`; `cmd_shift_n_opens_negative_conversion`, on a colour and a grey raw negative; `cmd_shift_n_on_a_positive_does_nothing`; `the_new_badges_fit_one_row`. **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): before/after, shortcut and badges for the conversion`.
+- [x] **Step 1: Failing tests.** `before_keeps_the_conversion`; `before_follows_a_conversion_change`; `before_holds_still_during_a_conversion_drag`; `cmd_shift_n_opens_negative_conversion`, on a colour and a grey raw negative; `cmd_shift_n_on_a_positive_does_nothing`; `the_new_badges_fit_one_row`. **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS; gates. Commit: `feat(app): before/after, shortcut and badges for the conversion`.
 
 ---
 
@@ -698,9 +698,9 @@ The trim is **set by hand only** (Ste, 28 November). There is no *Detect* for th
 
 The maths, cache, develop, Auto and panel already work on one channel (Tasks 4 to 13 test the grey case alongside). This task checks it end to end and with Ste's scan.
 
-- [ ] **Step 1: Failing tests.** `a_bw_raw_negative_is_one_channel_everywhere` (a generated grey negative: one channel in the cache, the conversion, the tone stage until toning, the export written grey when chosen, the preview); `a_bw_raw_negative_toned_becomes_rgb` (stage 2's rule A2).
-- [ ] **Step 2:** FAIL or PASS (record which; anything failing is fixed).
-- [ ] **Step 3: The sample rows** *(C10)*. `samples.rs`'s `expected()` has catch-all rows (`("35mm-bw", _)`, `("120-bw", _)`: grey, 8-bit, developed; `("souped-colour", _)`: RGB, 8-bit, developed; `samples.rs:121-131`). Each new RAW scan gets a **named row ahead of the catch-alls** (16-bit, `RawNegative`, its badge), so the existing scans' rows and `every_sample_opens_and_is_left_untouched` keep passing.
+- [x] **Step 1: Failing tests.** `a_bw_raw_negative_is_one_channel_everywhere` (a generated grey negative: one channel in the cache, the conversion, the tone stage until toning, the export written grey when chosen, the preview); `a_bw_raw_negative_toned_becomes_rgb` (stage 2's rule A2).
+- [x] **Step 2:** FAIL or PASS (record which; anything failing is fixed).
+- [x] **Step 3: The sample rows** *(C10)*. `samples.rs`'s `expected()` has catch-all rows (`("35mm-bw", _)`, `("120-bw", _)`: grey, 8-bit, developed; `("souped-colour", _)`: RGB, 8-bit, developed; `samples.rs:121-131`). Each new RAW scan gets a **named row ahead of the catch-alls** (16-bit, `RawNegative`, its badge), so the existing scans' rows and `every_sample_opens_and_is_left_untouched` keep passing.
 - [ ] **Step 4: Waits for Ste's B&W 16-bit HDR RAW:** `samples/120-bw` or `35mm-bw`, with its named row; the sample check classifies it, opens it converted, exports it; Ste looks at it on both machines.
 
 ---
