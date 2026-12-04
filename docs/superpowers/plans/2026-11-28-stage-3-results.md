@@ -630,3 +630,12 @@ Reading it:
 - The magenta strip along the top of every overview panel is the film border at white, not the picture.
 
 **What this suggests (for Ste and the reviewer, not decided):** a plain +1.1 lift matches the mid-tones on two frames but gives up highlight detail SilverFast keeps and makes the third frame worse. That points toward option B (a curve with a softer shoulder) rather than A as the final answer, with A as a quick stand-in only. The sheet is for Ste's eye first.
+
+## Task 17 step 4: the Google Drive round trip (4 December, Mac half)
+
+A converted raw negative (`1_26_7_KodakPro100_1(Raw).tif`, a copy, with its Auto export) came back through the Drive website as `DriveRoundTrip_II-20261204T100915Z-1-001.zip`, and Billy checked it on the Mac at `17bbffa` (release build rebuilt). **Passes.**
+- The zip tests clean. The raw scan's blake3 whole-file hash and its sample hash both equal the ones stored in the edits file (`2d0a43b1...`, `70a9343c...`), and its length (125,634,544) matches: the scan is byte-identical to the one the edits were saved against.
+- The edits file is format 4, save_count 10, with the conversion (colour negative, trim top 27 px) and its `.bak` (save_count 6) from the same lineage.
+- The Auto export is 4690 x 3076 (the raw's height less the 27 px trim), 16-bit, Adobe RGB profile.
+- Opened in the app on a copy: the conversion, "Film base: from the border" and the trim arrived; no "this scan has changed" and no read-only notice in the top bar; the edits files did not show in the file list. Afterwards only `scan_modified_ms` (now the Mac copy's time) and `save_count` (+1, to 11) changed; the new `.bak` equals the pre-open edits file field for field; neither TIFF was written (SHA-256 unchanged).
+- Not looked at: the notices menu. The zip's file times are 8 hours off the stored scan time (the zip's own time stamp); it had no effect.
