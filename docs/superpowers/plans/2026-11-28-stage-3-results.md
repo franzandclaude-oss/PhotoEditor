@@ -680,3 +680,18 @@ Averages over the 10: Auto mean dE 16.96, dL -10.88; +1.1 mean dE 15.73, dL +5.2
 - **Roll 1_26_7 also has a colour cast:** editor b\* is +12 to +19 yellower than SilverFast on five of six frames (Auto alone), and +1.1 makes it more so. Roll 1_26_6 is +7 to +8 on b\* on three frames and -3 on 6_1.
 - Alignment is weaker than on the earlier frames (corr 0.88 to 0.98); 7_3 at +1.1 is lowest, 0.878, so its numbers are the least trustworthy. Per-pair alignment scale and shift are in the tool's `compare.txt`, not copied here.
 - Not judged: why the two rolls differ (exposure on the roll, scene, development, the scan), and whether SilverFast's own settings differed between them. **No single start exposure fits both rolls.** Ste to look at the pictures and decide. The reviewer's request (about 18 frames, 12 + 6 held out, look at highlight clipping) is not yet met: 10 pairs, one stock, two rolls.
+
+## Task 13 hand check on the PC (6 December; release build at `8185335`, code as at `c2f1268`; Claude drove the window with Ste's hands-off, on copies of scans)
+
+Copies: two colour raw negatives (`1_26_6_KodakPro100_Raw_2` as roll A and `_Raw_3` as roll B), the grey `64_Bit_HDRi_RAW BlackandWhite.tif`, and the positive `35mm-colour/Few.tif`. Presets read back from `Documents\PhotoEditor\Presets` and the hidden `.pedit` sidecars.
+
+**Pass:**
+1. Save settings on a raw negative: Negative conversion and Film base unticked, the five tone groups ticked. On the positive neither of the two is offered.
+2. A preset saved with only tone groups is written as **format 1**; applying it back gives no error bar. A preset with the conversion group is **format 2**.
+3. Film stock (Negative conversion only, saved from roll A) applied to roll B: black and white points, balances, exposure and contrast become the stock's (identical to the digit in the sidecar); roll B's own base stays (`Estimated`), trim stays null. The saved stock holds no base and no trim.
+4. Film base: a base saved from `Border` applied to roll B gives "Film base: from a preset" and the notice goes. A base saved as `Estimated` applied to roll A stays "Film base: estimated" and the notice stays.
+5. Colour stock applied to the grey negative: nothing changes (Undo greyed) and the bar says "The film stock or film base was left out: it fits only a raw negative of the same kind (colour or black-and-white)." On the positive the bar says "...this photo isn't a raw negative."
+6. Copy from previous photo (roll B, previous roll A): one tick, "Negative conversion (with film base)", plus the five tone groups, all ticked. After Copy, roll B holds roll A's conversion including its `Estimated` base and the notice returns. With roll A's conversion switched off, copying switches roll B's off.
+7. With only Auto's conversion on roll A, Copy from previous is greyed ("No other photo has been edited yet"); after presets were applied to roll B it becomes available.
+
+**Not driven (covered by tests only):** the trim being left out of Copy (no trim was set on the previous photo); Auto-again that changes the conversion counting as an edit. No failures found. My four test presets were deleted afterwards; the three that were there before (PC colour only, Test 1, TestC) were left.
