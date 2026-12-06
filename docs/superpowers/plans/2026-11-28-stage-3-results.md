@@ -695,3 +695,5 @@ Copies: two colour raw negatives (`1_26_6_KodakPro100_Raw_2` as roll A and `_Raw
 7. With only Auto's conversion on roll A, Copy from previous is greyed ("No other photo has been edited yet"); after presets were applied to roll B it becomes available.
 
 **Not driven (covered by tests only):** the trim being left out of Copy (no trim was set on the previous photo); Auto-again that changes the conversion counting as an edit. No failures found. My four test presets were deleted afterwards; the three that were there before (PC colour only, Test 1, TestC) were left.
+
+**Closed on Ste's word (6 December):** the Task 11 hand check (conversion eyedroppers) and the PC half of the Google Drive round trip (Task 17 step 4) have both been passed. Reported by Ste; I did not see either run, and no figures are recorded here.
