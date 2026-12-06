@@ -639,3 +639,44 @@ A converted raw negative (`1_26_7_KodakPro100_1(Raw).tif`, a copy, with its Auto
 - The Auto export is 4690 x 3076 (the raw's height less the 27 px trim), 16-bit, Adobe RGB profile.
 - Opened in the app on a copy: the conversion, "Film base: from the border" and the trim arrived; no "this scan has changed" and no read-only notice in the top bar; the edits files did not show in the file list. Afterwards only `scan_modified_ms` (now the Mac copy's time) and `save_count` (+1, to 11) changed; the new `.bak` equals the pre-open edits file field for field; neither TIFF was written (SHA-256 unchanged).
 - Not looked at: the notices menu. The zip's file times are 8 hours off the stored scan time (the zip's own time stamp); it had no effect.
+
+## Task 16 step 2b: fit view against full size (6 December, PC)
+
+New spike subcommand `silverfast-benchmark levels <raw scan>`: Auto runs once on the full scan; the picture is then drawn from each reduced level (1 to 4) and from level 0, all made the size of the smallest level's long edge (`render_preview`, sRGB), and compared as ΔE 2000 (mean, 95th percentile). Where rounding leaves the two a pixel apart, the common top-left part is compared. 14 new raw scans in `samples/NewSamples` (Kodak Pro 100 rolls 1_26_6 and 1_26_7, Azure, Purple).
+
+| Level drawn from | Mean ΔE, average over 14 | Mean ΔE, worst | 95th percentile, average | 95th percentile, worst |
+|---|---|---|---|---|
+| 1 (about half size) | 1.54 | 4.26 | 3.23 | 7.54 |
+| 2 | 2.52 | 5.71 | 5.43 | 10.03 |
+| 3 | 3.03 | 6.26 | 6.56 | 11.02 |
+| 4 (smallest: the stored preview) | 3.38 | 7.02 | 7.36 | 12.72 |
+
+The worst frames are `1_26_7_KodakPro100_Raw_5` (mean 4.26 at level 1 to 7.02 at level 4) and `_Raw_6` (2.84 to 5.63). The best frames stay under 1 at level 1 and about 1 to 2 at level 4. The difference grows steadily as the level gets smaller, so part of it is plain resampling of fine detail, but this was not separated from any real difference in the conversion. **Not judged here:** whether these sizes matter on screen. Per the plan, a large difference on textured scenes goes to Ste with pictures before the constants settle; no pictures made yet. Nothing in the engine changed.
+
+**Step 2b, the blue shift (6 December, PC; added after looking at pictures).** `levels` now also prints the signed mean difference (reduced level minus level 0, middle of the picture, 5% border off) in 8-bit R, G, B and in L\*, a\*, b\*, and with an output folder writes `<scan>-levels.png` (level 0 | level 1 | smallest level | difference x4, each shown 3x larger). The pictures are not in the repository (6 MB each); remake with `silverfast-benchmark levels <raw scan> <out dir>`. Looked at two frames:
+- `1_26_6_KodakPro100_Raw_2` (daisies, dE 1.1 at level 4): the three pictures look the same; the difference is faint edge halos. Blue -0.7 (level 1) to -1.7 (level 4) of 255.
+- `1_26_7_KodakPro100_Raw_5` (crowd and trees, dE 7.0 at level 4): the three look the same side by side, but the difference picture has a blue tint over the whole frame, flat sky included. Measured: blue **-16** (level 1), **-23** (level 2), **-26** (level 4) of 255; green -1.8 to -4.1; red about 0; L\* -0.8 to -1.6; b\* **+8.1 to +12.2**. So most of that frame's dE is a steady blue shift (reduced levels yellower), already there at level 1, not edge detail. `_Raw_6` was not looked at. Cause **not verified**: the reduced levels are averaged before the conversion and level 0 is converted then shrunk; the conversion is non-linear, so the orders differ, perhaps most where the blue channel is dense. Untested. Nothing in the engine changed.
+
+## Task 16: the 10 new Kodak pairs, Auto alone and Auto with start exposure +1.1 (6 December, PC)
+
+`run <silverfast.tif> <raw scan> <out>` on the 10 same-size pairs in `samples/NewSamples` (`1_26_6_KodakPro100_1` to `_4`, `1_26_7_KodakPro100_1` to `_6`; `1_26_6_KodakPro100_5`/`_6`, the Azure pair and the Purple pair differ in size or format and were **not run**). Second run with `SF_EXPOSURE=1.1`. dL, da, db are editor minus SilverFast (L\* negative = editor darker). corr is the alignment correlation.
+
+| Pair | Auto: mean dE / 95th | dL | da | db | corr | +1.1: mean dE / 95th | dL | da | db | corr |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 6_1 | 13.22 / 20.58 | -12.14 | +2.49 | -3.17 | 0.981 | 7.87 / 15.31 | +1.13 | +2.33 | -4.44 | 0.986 |
+| 6_2 | 22.62 / 30.35 | -24.64 | -2.82 | +8.25 | 0.946 | 12.89 / 18.20 | -9.80 | -4.38 | +11.09 | 0.974 |
+| 6_3 | 24.16 / 31.50 | -25.99 | -1.24 | +6.77 | 0.937 | 13.28 / 18.69 | -11.30 | -2.19 | +9.64 | 0.967 |
+| 6_4 | 22.80 / 30.24 | -25.60 | -1.13 | +6.59 | 0.944 | 12.25 / 17.15 | -10.27 | -2.44 | +9.70 | 0.970 |
+| 7_1 | 13.18 / 19.89 | -6.35 | +5.15 | +11.85 | 0.970 | 15.78 / 21.94 | +11.49 | +3.68 | +16.74 | 0.972 |
+| 7_2 | 13.91 / 23.71 | -10.47 | -3.94 | +12.03 | 0.956 | 14.01 / 25.07 | +8.67 | -5.93 | +18.17 | 0.968 |
+| 7_3 | 20.77 / 34.30 | +11.54 | -9.91 | +18.89 | 0.910 | 32.14 / 47.07 | +31.57 | -11.94 | +23.61 | 0.878 |
+| 7_4 | 12.53 / 22.02 | -4.65 | -0.53 | +14.20 | 0.958 | 17.53 / 27.08 | +12.50 | -2.24 | +19.76 | 0.960 |
+| 7_5 | 16.05 / 27.90 | -4.60 | -5.51 | +16.12 | 0.939 | 20.50 / 32.47 | +11.64 | -7.10 | +22.01 | 0.944 |
+| 7_6 | 10.38 / 19.41 | -5.85 | +3.55 | -3.86 | 0.968 | 11.02 / 19.60 | +7.07 | +4.84 | -4.81 | 0.970 |
+
+Averages over the 10: Auto mean dE 16.96, dL -10.88; +1.1 mean dE 15.73, dL +5.27. **The average hides a split by roll:**
+- **Roll 1_26_6:** Auto is 12 to 26 L\* too dark; +1.1 helps a lot (mean dE 13 to 24 down to 8 to 13), still about 10 L\* dark on three of four.
+- **Roll 1_26_7:** Auto is only 5 to 12 L\* dark (7_3 is 11.5 too bright); +1.1 overshoots by 7 to 32 L\* and makes the dE **worse** on all six.
+- **Roll 1_26_7 also has a colour cast:** editor b\* is +12 to +19 yellower than SilverFast on five of six frames (Auto alone), and +1.1 makes it more so. Roll 1_26_6 is +7 to +8 on b\* on three frames and -3 on 6_1.
+- Alignment is weaker than on the earlier frames (corr 0.88 to 0.98); 7_3 at +1.1 is lowest, 0.878, so its numbers are the least trustworthy. Per-pair alignment scale and shift are in the tool's `compare.txt`, not copied here.
+- Not judged: why the two rolls differ (exposure on the roll, scene, development, the scan), and whether SilverFast's own settings differed between them. **No single start exposure fits both rolls.** Ste to look at the pictures and decide. The reviewer's request (about 18 frames, 12 + 6 held out, look at highlight clipping) is not yet met: 10 pairs, one stock, two rolls.

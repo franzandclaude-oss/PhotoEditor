@@ -29,10 +29,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use pe_engine::{
-    AutoMode, Destination, DestinationNow, EditDoc, ExportFormat, ExportSize, ExportSpec,
-    Linearizer, OutputProfile, Progress, Renderer, ScanMemory, SourceFile, TileCache, cache_budget,
-    classify, destination_now, export, load_scan, scan_bytes_needed,
+    AutoMode, Destination, DestinationNow, Develop, EditDoc, ExportFormat, ExportSize, ExportSpec,
+    LevelAt, Linearizer, OutputProfile, Progress, Renderer, Scan, ScanMemory, SourceFile,
+    TileCache, cache_budget, classify, destination_now, export, load_scan, render_preview,
+    scan_bytes_needed,
 };
+use pe_color::IccProfile;
 use pe_io::Channels;
 use tiff::decoder::{Decoder, DecodingResult};
 
@@ -44,6 +46,8 @@ fn main() -> Res<()> {
         ["info", f] => info(Path::new(f)),
         ["profile", f] => profile(Path::new(f)),
         ["fit", sf, ed] => fit(Path::new(sf), Path::new(ed)),
+        ["levels", f] => levels(Path::new(f), None),
+        ["levels", f, dir] => levels(Path::new(f), Some(Path::new(dir))),
         ["export", scan, out] => export_editor(Path::new(scan), Path::new(out)),
         ["compare", sf, ed, out] => compare(Path::new(sf), Path::new(ed), Path::new(out)),
         ["run", sf, scan, out] => {
@@ -67,9 +71,10 @@ fn main() -> Res<()> {
 
 // ---------------------------------------------------------------- export
 
-fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
-    std::fs::create_dir_all(outdir)?;
-    let outdir = outdir.canonicalize()?;
+/// Opens the scan and runs Auto (with the SF_* experiment variables).
+/// Returns the scan, the document with Auto's conversion, whether the scan
+/// is grey, and the memory budget and source that loading used.
+fn prepare(scan_path: &Path) -> Res<(Scan, EditDoc, bool, Arc<ScanMemory>)> {
     let mut src = SourceFile::open(scan_path)?;
     let opened = src.stamp()?;
     let header = src.header()?;
@@ -129,6 +134,18 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
         conversion: Some(auto.conversion),
         ..bare
     };
+    Ok((scan, doc, grey, memory))
+}
+
+fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
+    std::fs::create_dir_all(outdir)?;
+    let outdir = outdir.canonicalize()?;
+    let (scan, doc, grey, memory) = prepare(scan_path)?;
+    let cancel = AtomicBool::new(false);
+    let progress = Progress {
+        report: &|_| {},
+        cancel: &cancel,
+    };
     let level0 = scan.level0_only();
     let level0_renderer = Renderer::new(
         level0.clone(),
@@ -163,6 +180,113 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
         &progress,
     )?;
     println!("wrote {}", dest.display());
+    Ok(())
+}
+
+/// Step 2b: the picture drawn from each reduced level against the one drawn
+/// from level 0, both made the same size (the smallest level's long edge),
+/// as ΔE 2000 mean and 95th percentile.
+fn levels(scan_path: &Path, out: Option<&Path>) -> Res<()> {
+    let (scan, doc, _grey, _memory) = prepare(scan_path)?;
+    let srgb = IccProfile::srgb();
+    let small = scan.smallest_level();
+    let edge = small.width.max(small.height);
+    let draw = |n: u8| -> Res<(u32, u32, Vec<u8>)> {
+        let raster = scan.level(n);
+        let at = if n == 0 {
+            LevelAt::of_level0(raster)
+        } else {
+            LevelAt { number: n, scan_size: (scan.level0.width, scan.level0.height) }
+        };
+        let develop = Develop::build(&doc, raster.channels);
+        Ok(render_preview(raster, at, &srgb, &doc, &develop, edge)?)
+    };
+    let (w0, h0, base) = draw(0)?;
+    // With an output folder: level 0 | level 1 | smallest level | the
+    // smallest level's difference from level 0 (4x, as grey), each shown
+    // 3x larger (nearest) so the detail can be seen.
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir)?;
+        let last = scan.level_count() - 1;
+        let (w1, h1, l1) = draw(1)?;
+        let (wl, hl, ll) = draw(last)?;
+        let (cw, chh) = (w0.min(w1).min(wl) as usize, h0.min(h1).min(wl.min(w0)).min(hl) as usize);
+        let ch = base.len() / (w0 as usize * h0 as usize);
+        let z = 3;
+        let mut img = vec![0u8; cw * 4 * z * chh * z * 3];
+        let stride = cw * 4 * z;
+        for y in 0..chh * z {
+            for x in 0..cw * z {
+                let (sx, sy) = (x / z, y / z);
+                let get = |v: &[u8], w: u32, c: usize| v[(sy * w as usize + sx) * ch + if ch == 1 { 0 } else { c }];
+                for c in 0..3 {
+                    let (a, b, d) = (get(&base, w0, c), get(&l1, w1, c), get(&ll, wl, c));
+                    img[(y * stride + x) * 3 + c] = a;
+                    img[(y * stride + cw * z + x) * 3 + c] = b;
+                    img[(y * stride + 2 * cw * z + x) * 3 + c] = d;
+                    let diff = (i32::from(a) - i32::from(d)).unsigned_abs().min(63) as u8 * 4;
+                    img[(y * stride + 3 * cw * z + x) * 3 + c] = diff;
+                }
+            }
+        }
+        let name = scan_path.file_stem().unwrap().to_string_lossy().to_string();
+        write_png(&dir.join(format!("{name}-levels.png")), cw * 4 * z, chh * z, 2, &img)?;
+    }
+    let ch = base.len() / (w0 as usize * h0 as usize);
+    let px = |v: &[u8], i: usize| -> [f32; 3] {
+        let g = |k: usize| srgb_to_linear(f32::from(v[i * ch + if ch == 1 { 0 } else { k }]) / 255.0);
+        [g(0), g(1), g(2)]
+    };
+    println!("{scan_path:?}: {} levels, compared at {w0}x{h0}", scan.level_count());
+    for n in 1..scan.level_count() {
+        let (w, h, rgb) = draw(n)?;
+        // Rounding can leave the two a pixel apart: compare the common
+        // top-left part, and say so.
+        let (cw, chh) = (w.min(w0) as usize, h.min(h0) as usize);
+        let note = if (w, h) != (w0, h0) { format!(" (sizes {w}x{h} vs {w0}x{h0}, common part)") } else { String::new() };
+        let mut des: Vec<f32> = (0..cw * chh)
+            .map(|k| {
+                let (x, y) = (k % cw, k / cw);
+                de2000(
+                    lab(px(&base, y * w0 as usize + x)),
+                    lab(px(&rgb, y * w as usize + x)),
+                )
+            })
+            .collect();
+        // Signed mean (level n minus level 0): encoded 8-bit R, G, B and
+        // Lab L*, a*, b*; over everything, and over the middle (5% border off).
+        let mut sums = [[0f64; 6]; 2];
+        let mut counts = [0f64; 2];
+        for k in 0..cw * chh {
+            let (x, y) = (k % cw, k / cw);
+            let (i0, i1) = (y * w0 as usize + x, y * w as usize + x);
+            let (l0, l1) = (lab(px(&base, i0)), lab(px(&rgb, i1)));
+            let mid = x >= cw / 20 && x < cw - cw / 20 && y >= chh / 20 && y < chh - chh / 20;
+            for (s, on) in [(0, true), (1, mid)] {
+                if !on {
+                    continue;
+                }
+                counts[s] += 1.0;
+                for c in 0..3 {
+                    let e = |v: &[u8], i: usize| f64::from(v[i * ch + if ch == 1 { 0 } else { c }]);
+                    sums[s][c] += e(&rgb, i1) - e(&base, i0);
+                    sums[s][3 + c] += f64::from(l1[c] - l0[c]);
+                }
+            }
+        }
+        for (s, name) in [(0, "all"), (1, "middle")] {
+            let m: Vec<f64> = sums[s].iter().map(|v| v / counts[s]).collect();
+            println!(
+                "level {n} signed mean, {name}: R {:+.2} G {:+.2} B {:+.2} (of 255); L* {:+.2} a* {:+.2} b* {:+.2}",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
+        }
+        let mean = des.iter().sum::<f32>() / des.len() as f32;
+        des.sort_by(f32::total_cmp);
+        let p95 = des[des.len() * 95 / 100];
+        let r = scan.level(n);
+        println!("level {n} ({}x{}): dE2000 mean {mean:.3}, 95th {p95:.3}{note}", r.width, r.height);
+    }
     Ok(())
 }
 
