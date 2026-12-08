@@ -50,6 +50,7 @@ fn main() -> Res<()> {
         ["levels", f, dir] => levels(Path::new(f), Some(Path::new(dir))),
         ["export", scan, out] => export_editor(Path::new(scan), Path::new(out)),
         ["compare", sf, ed, out] => compare(Path::new(sf), Path::new(ed), Path::new(out)),
+        ["sheet", sf, scan, out] => sheet(Path::new(sf), Path::new(scan), Path::new(out)),
         ["run", sf, scan, out] => {
             export_editor(Path::new(scan), Path::new(out))?;
             compare(
@@ -62,7 +63,8 @@ fn main() -> Res<()> {
             eprintln!(
                 "usage: silverfast-benchmark export <raw scan> <out dir>\n       \
                  silverfast-benchmark compare <silverfast.tif> <editor.tif> <out dir>\n       \
-                 silverfast-benchmark run <silverfast.tif> <raw scan> <out dir>"
+                 silverfast-benchmark run <silverfast.tif> <raw scan> <out dir>\n       \
+                 silverfast-benchmark sheet <silverfast.tif> <raw scan> <out dir>"
             );
             std::process::exit(2);
         }
@@ -72,9 +74,14 @@ fn main() -> Res<()> {
 // ---------------------------------------------------------------- export
 
 /// Opens the scan and runs Auto (with the SF_* experiment variables).
+/// `exposure` (when given) replaces Auto's exposure after Auto has run, as
+/// `SF_EXPOSURE` does, and takes precedence over it.
 /// Returns the scan, the document with Auto's conversion, whether the scan
 /// is grey, and the memory budget and source that loading used.
-fn prepare(scan_path: &Path) -> Res<(Scan, EditDoc, bool, Arc<ScanMemory>)> {
+fn prepare(
+    scan_path: &Path,
+    exposure: Option<f32>,
+) -> Res<(Scan, EditDoc, bool, Arc<ScanMemory>)> {
     let mut src = SourceFile::open(scan_path)?;
     let opened = src.stamp()?;
     let header = src.header()?;
@@ -124,8 +131,29 @@ fn prepare(scan_path: &Path) -> Res<(Scan, EditDoc, bool, Arc<ScanMemory>)> {
         c.shadows = [lo; 3];
         c.highlights = [hi; 3];
     }
+    // Experiment: SF_BLACK = zero | min | mean and SF_WHITE = min | mean | max
+    // give all three channels the same black / white density (zero puts the
+    // black at the film base).
+    {
+        let c = &mut auto.conversion;
+        let m = |v: [f32; 3], how: &str| match how {
+            "zero" => 0.0,
+            "min" => v.iter().copied().fold(f32::MAX, f32::min),
+            "max" => v.iter().copied().fold(f32::MIN, f32::max),
+            _ => v.iter().sum::<f32>() / 3.0,
+        };
+        if let Ok(h) = std::env::var("SF_BLACK") {
+            c.shadows = [m(c.shadows, &h); 3];
+        }
+        if let Ok(h) = std::env::var("SF_WHITE") {
+            c.highlights = [m(c.highlights, &h); 3];
+        }
+    }
     if let Ok(t) = std::env::var("SF_EXPOSURE") {
         auto.conversion.exposure = t.parse().unwrap();
+    }
+    if let Some(e) = exposure {
+        auto.conversion.exposure = e;
     }
     if let Ok(t) = std::env::var("SF_CONTRAST") {
         auto.conversion.contrast = t.parse().unwrap();
@@ -138,9 +166,13 @@ fn prepare(scan_path: &Path) -> Res<(Scan, EditDoc, bool, Arc<ScanMemory>)> {
 }
 
 fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
+    export_editor_at(scan_path, outdir, None)
+}
+
+fn export_editor_at(scan_path: &Path, outdir: &Path, exposure: Option<f32>) -> Res<()> {
     std::fs::create_dir_all(outdir)?;
     let outdir = outdir.canonicalize()?;
-    let (scan, doc, grey, memory) = prepare(scan_path)?;
+    let (scan, doc, grey, memory) = prepare(scan_path, exposure)?;
     let cancel = AtomicBool::new(false);
     let progress = Progress {
         report: &|_| {},
@@ -187,7 +219,7 @@ fn export_editor(scan_path: &Path, outdir: &Path) -> Res<()> {
 /// from level 0, both made the same size (the smallest level's long edge),
 /// as ΔE 2000 mean and 95th percentile.
 fn levels(scan_path: &Path, out: Option<&Path>) -> Res<()> {
-    let (scan, doc, _grey, _memory) = prepare(scan_path)?;
+    let (scan, doc, _grey, _memory) = prepare(scan_path, None)?;
     let srgb = IccProfile::srgb();
     let small = scan.smallest_level();
     let edge = small.width.max(small.height);
@@ -1020,6 +1052,10 @@ fn write_png(path: &Path, w: usize, h: usize, colour_type: u8, pixels: &[u8]) ->
     ihdr.extend_from_slice(&(h as u32).to_be_bytes());
     ihdr.extend_from_slice(&[8, colour_type, 0, 0, 0]);
     chunk(b"IHDR", &ihdr);
+    if colour_type == 2 {
+        // Tagged sRGB (perceptual intent), so a viewer shows what is meant.
+        chunk(b"sRGB", &[0]);
+    }
     chunk(b"IDAT", &z);
     chunk(b"IEND", &[]);
     File::create(path)?.write_all(&out)?;
@@ -1359,5 +1395,250 @@ fn fit(sf_path: &Path, ed_path: &Path) -> Res<()> {
             we[k][3]
         );
     }
+    Ok(())
+}
+
+// ----------------------------------------------------------------- sheet
+
+/// The exposures tried (Auto's own is 0). Auto's other settings are unchanged.
+const SWEEP: [f32; 5] = [0.0, 0.7, 1.0, 1.1, 1.2];
+/// Linear output at or above this counts as "at white" (16-bit full scale
+/// is 1.0; allows for the 8-bit and rounding noise of a read-back).
+const WHITE: f32 = 0.999;
+
+fn pix(p: &Plane, i: usize) -> [f32; 3] {
+    if p.rgb.is_empty() {
+        [p.y[i]; 3]
+    } else {
+        [p.rgb[i * 3], p.rgb[i * 3 + 1], p.rgb[i * 3 + 2]]
+    }
+}
+
+fn sample_px(p: &Plane, x: f32, y: f32) -> Option<[f32; 3]> {
+    if !p.rgb.is_empty() {
+        return sample_rgb(p, x, y);
+    }
+    let g = Grid { l: &p.y, w: p.w, h: p.h };
+    sample(&g, x, y).map(|v| [v; 3])
+}
+
+fn nearest(p: &Plane, x: f32, y: f32) -> Option<[f32; 3]> {
+    let (xi, yi) = (x.floor(), y.floor());
+    if xi < 0.0 || yi < 0.0 || xi >= p.w as f32 || yi >= p.h as f32 {
+        return None;
+    }
+    Some(pix(p, yi as usize * p.w + xi as usize))
+}
+
+fn at_white(c: [f32; 3]) -> (bool, bool) {
+    (
+        c.iter().any(|&v| v >= WHITE),
+        c.iter().all(|&v| v >= WHITE),
+    )
+}
+
+/// Native-resolution counts of output at white, on a grid of every 8th
+/// pixel in each direction with the outer 2% left out: (any channel, all).
+fn saturation(p: &Plane) -> (f64, f64, usize) {
+    let (mx, my) = (p.w / 50, p.h / 50);
+    let (mut any, mut all, mut n) = (0usize, 0usize, 0usize);
+    let mut y = my;
+    while y < p.h - my {
+        let mut x = mx;
+        while x < p.w - mx {
+            let (a, b) = at_white(pix(p, y * p.w + x));
+            any += usize::from(a);
+            all += usize::from(b);
+            n += 1;
+            x += 8;
+        }
+        y += 8;
+    }
+    (100.0 * any as f64 / n as f64, 100.0 * all as f64 / n as f64, n)
+}
+
+fn enc8(c: [f32; 3]) -> [u8; 3] {
+    [0, 1, 2].map(|k| (linear_to_srgb(c[k]) * 255.0).round() as u8)
+}
+
+/// Panels laid out 3 across: SilverFast, then one per exposure. A SilverFast
+/// region `(x0, y0, w, h)` (its own full-size pixels) shown at 1/`f`; the
+/// editor is read through the same fixed placement. `marked` paints output
+/// at white (any channel, in the native pixel) magenta.
+#[allow(clippy::too_many_arguments)]
+fn panels(
+    path: &Path,
+    sf: &Plane,
+    eds: &[Plane],
+    p: Place,
+    (x0, y0, w, h): (usize, usize, usize, usize),
+    f: usize,
+    marked: bool,
+) -> Res<()> {
+    let (pw, ph) = (w / f, h / f);
+    let gap = 6;
+    let cols = 3;
+    let n = 1 + eds.len();
+    let rows = n.div_ceil(cols);
+    let (tw, th) = (cols * pw + (cols - 1) * gap, rows * ph + (rows - 1) * gap);
+    let mut img = vec![90u8; tw * th * 3];
+    let (sf_r, ed_r): (Option<Plane>, Vec<Option<Plane>>) = if f == 1 {
+        (None, eds.iter().map(|_| None).collect())
+    } else {
+        (Some(reduce(sf, f)), eds.iter().map(|e| Some(reduce(e, f))).collect())
+    };
+    for k in 0..n {
+        let (col, row) = (k % cols, k / cols);
+        let (ox0, oy0) = (col * (pw + gap), row * (ph + gap));
+        for oy in 0..ph {
+            for ox in 0..pw {
+                let fx = (x0 + ox * f) as f32 + f as f32 / 2.0;
+                let fy = (y0 + oy * f) as f32 + f as f32 / 2.0;
+                let (colour, white) = if k == 0 {
+                    let c = match &sf_r {
+                        Some(r) => nearest(r, fx / f as f32, fy / f as f32),
+                        None => nearest(sf, fx, fy),
+                    };
+                    let nat = nearest(sf, fx, fy).map(|c| at_white(c).0);
+                    (c, nat)
+                } else {
+                    let (ex, ey) = (p.s * fx + p.dx, p.s * fy + p.dy);
+                    let c = match &ed_r[k - 1] {
+                        Some(r) => sample_px(r, ex / f as f32, ey / f as f32),
+                        None => sample_px(&eds[k - 1], ex, ey),
+                    };
+                    (c, nearest(&eds[k - 1], ex, ey).map(|c| at_white(c).0))
+                };
+                let rgb = match (colour, white) {
+                    (Some(_), Some(true)) if marked => [255, 0, 255],
+                    (Some(c), _) => enc8(c),
+                    _ => [40, 40, 40],
+                };
+                let q = ((oy0 + oy) * tw + ox0 + ox) * 3;
+                img[q..q + 3].copy_from_slice(&rgb);
+            }
+        }
+    }
+    write_png(path, tw, th, 2, &img)
+}
+
+fn sheet(sf_path: &Path, scan: &Path, out: &Path) -> Res<()> {
+    std::fs::create_dir_all(out)?;
+    let sf = read_grey(sf_path)?;
+    let mut eds = Vec::new();
+    for e in SWEEP {
+        let d = out.join(format!("exposure{e:+.1}"));
+        export_editor_at(scan, &d, Some(e))?;
+        eds.push(read_grey(&d.join("editor.tif"))?);
+    }
+    // One placement, found on Auto's own picture and kept for the sweep, and
+    // one mask (SilverFast's interior), so every row scores the same area.
+    let (p, corr) = align(&sf, &eds[0])?;
+    let f = 4;
+    let s4 = reduce(&sf, f);
+    let (mx, my) = (s4.w / 50, s4.h / 50);
+    let mut r = String::new();
+    writeln!(r, "SilverFast: {} ({}x{})", sf_path.display(), sf.w, sf.h)?;
+    writeln!(r, "Raw scan:   {}", scan.display())?;
+    writeln!(
+        r,
+        "Placement (fixed for every row, found on Auto at exposure 0): s {:.4}, dx {:.1}, dy {:.1}, lightness correlation {:.4}",
+        p.s, p.dx, p.dy, corr
+    )?;
+    writeln!(
+        r,
+        "Colour difference at 1/4 size over the same SilverFast interior (outer 2% left out), CIE dE 2000 in Lab (D65), both read as sRGB (grey as Gray Gamma 2.2).\n\
+         Saturation: output at white (linear >= {WHITE}), native pixels, every 8th pixel each way, outer 2% of that picture left out; 'any' = at least one channel, 'all' = every channel."
+    )?;
+    let (sa, sl, sn) = saturation(&sf);
+    writeln!(r, "SilverFast itself: any {sa:.3}%  all {sl:.3}%  ({sn} samples)\n")?;
+    writeln!(r, "Exposure   mean dE   95th dE   mean dL*   sat any   sat all   samples")?;
+    for (i, e) in SWEEP.iter().enumerate() {
+        let e4 = reduce(&eds[i], f);
+        let (mut des, mut dl) = (Vec::new(), 0f64);
+        for y in my..s4.h - my {
+            for x in mx..s4.w - mx {
+                let fx = (x as f32 + 0.5) * f as f32;
+                let fy = (y as f32 + 0.5) * f as f32;
+                let (ex, ey) = ((p.s * fx + p.dx) / f as f32, (p.s * fy + p.dy) / f as f32);
+                let Some(c) = sample_px(&e4, ex, ey) else {
+                    continue;
+                };
+                let (a, b) = (lab(pix(&s4, y * s4.w + x)), lab(c));
+                des.push(de2000(a, b));
+                dl += f64::from(b[0] - a[0]);
+            }
+        }
+        if des.is_empty() {
+            return Err("no overlap".into());
+        }
+        let mean = des.iter().map(|&d| f64::from(d)).sum::<f64>() / des.len() as f64;
+        des.sort_by(f32::total_cmp);
+        let (any, all, n) = saturation(&eds[i]);
+        writeln!(
+            r,
+            "{e:>+7.1}   {mean:>8.2}  {:>8.2}  {:>+9.2}  {any:>7.3}%  {all:>7.3}%  {n}",
+            percentile(&des, 0.95),
+            dl / des.len() as f64
+        )?;
+    }
+    println!("{r}");
+    // Where to look closely: the SilverFast region whose picture at +1.1
+    // has the most output at white, and the region SilverFast shows brightest.
+    let (cell, win) = (50usize, 6usize);
+    let (cx, cy) = (sf.w / cell, sf.h / cell);
+    let hot = SWEEP.iter().position(|&e| (e - 1.1).abs() < 1e-3).unwrap_or(0);
+    let mut sat = vec![0u32; cx * cy];
+    let mut bright = vec![0f32; cx * cy];
+    for j in 0..cy {
+        for i in 0..cx {
+            let (mut s, mut b) = (0u32, 0f32);
+            for v in (0..cell).step_by(5) {
+                for u in (0..cell).step_by(5) {
+                    let (fx, fy) = ((i * cell + u) as f32, (j * cell + v) as f32);
+                    if let Some(c) = nearest(&eds[hot], p.s * fx + p.dx, p.s * fy + p.dy) {
+                        s += u32::from(at_white(c).0);
+                    }
+                    b += sf.y[(j * cell + v) * sf.w + i * cell + u];
+                }
+            }
+            sat[j * cx + i] = s;
+            bright[j * cx + i] = b;
+        }
+    }
+    let best = |score: &dyn Fn(usize) -> f64| {
+        let mut b = (f64::MIN, 0usize, 0usize);
+        for j in 2..cy.saturating_sub(win + 2) {
+            for i in 2..cx.saturating_sub(win + 2) {
+                let t: f64 = (0..win)
+                    .flat_map(|v| (0..win).map(move |u| (j + v) * cx + i + u))
+                    .map(score)
+                    .sum();
+                if t > b.0 {
+                    b = (t, i, j);
+                }
+            }
+        }
+        b
+    };
+    let w = win * cell;
+    let (_, hi, hj) = best(&|k| f64::from(sat[k]));
+    let (_, bi, bj) = best(&|k| f64::from(bright[k]));
+    panels(&out.join("overview.png"), &sf, &eds, p, (0, 0, sf.w / 6 * 6, sf.h / 6 * 6), 6, false)?;
+    panels(&out.join("overview-marked.png"), &sf, &eds, p, (0, 0, sf.w / 6 * 6, sf.h / 6 * 6), 6, true)?;
+    for (name, (i, j)) in [("clipped", (hi, hj)), ("brightest", (bi, bj))] {
+        let region = (i * cell, j * cell, w, w);
+        panels(&out.join(format!("crop-{name}.png")), &sf, &eds, p, region, 1, false)?;
+        panels(&out.join(format!("crop-{name}-marked.png")), &sf, &eds, p, region, 1, true)?;
+        writeln!(r, "crop-{name}: SilverFast pixels x {}..{}, y {}..{}", region.0, region.0 + w, region.1, region.1 + w)?;
+    }
+    writeln!(
+        r,
+        "\nPictures (sRGB-tagged PNG): panels run left to right, top to bottom: SilverFast, then Auto at exposure {:?}. \
+         Magenta = output at white in at least one channel. overview = whole frame at 1/6; crops = native pixels.",
+        SWEEP
+    )?;
+    std::fs::write(out.join("sheet.txt"), &r)?;
+    println!("wrote sheet.txt and the pictures in {}", out.display());
     Ok(())
 }
